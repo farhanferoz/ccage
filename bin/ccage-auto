@@ -2522,6 +2522,10 @@ class Watcher:
         id and the same tasks-dir layout the Stop hook itself used
         (share/hooks/stop_continuation_guard.sh's _scratch_root/tasks_dir),
         is the only way this class of job is ever seen landing."""
+        # Each job's own `path` first (2026-11-28): after /clear the Stop hook's
+        # launch id no longer names the directory the harness writes to, so it
+        # records the path the harness stated; the launch-id path is the fallback
+        # for a record written before that.
         tasks = os.path.join(tempfile.gettempdir(), "claude-%d" % os.getuid(),
                              cwd_slug(self.cwd), rec.get("launch_id") or "",
                              "tasks")
@@ -2529,9 +2533,9 @@ class Watcher:
             jid = j.get("id") if isinstance(j, dict) else None
             if not jid:
                 continue
+            path = j.get("path") or os.path.join(tasks, jid + ".output")
             try:
-                with open(os.path.join(tasks, jid + ".output"),
-                         errors="replace") as fh:
+                with open(path, errors="replace") as fh:
                     body = fh.read()
             except OSError:
                 continue

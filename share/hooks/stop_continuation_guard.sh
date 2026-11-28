@@ -61,10 +61,6 @@ import tempfile
 import time
 
 MODE = os.environ.get("CCLAUDE_STOPGUARD_MODE", "enforce")
-try:
-    MAX_BLOCKS = int(os.environ.get("CCLAUDE_STOPGUARD_MAX", "2"))
-except ValueError:
-    MAX_BLOCKS = 2
 
 # Every window, cap and limit below is read from CCAGE_STOPGUARD_<NAME> (docs/FEATURES.md
 # lists them); the two rules shared with bin/ccage-auto read ITS variable, so the pair
@@ -132,6 +128,18 @@ TAIL_CHARS = _setting("CCAGE_STOPGUARD_TAIL_CHARS", 1200)
 LOG_LINES = max(1, _setting("CCAGE_STOPGUARD_LOG_LINES", 500))   # fact: the log keeps at least this line
 GIT_TIMEOUT_S = _setting("CCAGE_STOPGUARD_GIT_TIMEOUT_S", 5)
 
+# Consecutive blocks, with NO assistant tool call in between, after which this guard
+# yields (2026-11-28). Counted by this guard's own counter, never by the platform's
+# stop_hook_active flag (that flag is set when ANY Stop hook blocked the previous stop).
+# Autonomous: nobody to re-prompt, so more pushes; attended: a present user, fewer.
+MAX_BLOCKS_AUTONOMOUS = int(_setting("CCAGE_STOPGUARD_MAX_BLOCKS_AUTONOMOUS", 3))
+MAX_BLOCKS_ATTENDED = int(_setting("CCAGE_STOPGUARD_MAX_BLOCKS_ATTENDED", 2))
+# Seconds allowed to `ccage-watch list` (a local read of the watch dir); how many uncarried
+# plan items a refusal names, and how many characters of each.
+WATCH_TIMEOUT_S = _setting("CCAGE_STOPGUARD_WATCH_TIMEOUT_S", 5)
+MAX_UNCARRIED_SHOWN = int(_setting("CCAGE_STOPGUARD_MAX_UNCARRIED_SHOWN", 8))
+UNCARRIED_TEXT_CHARS = int(_setting("CCAGE_STOPGUARD_UNCARRIED_TEXT_CHARS", 70))
+
 # Every way the harness records that a background job has ENDED. Closed set, so
 # it is a named constant rather than a magic string inline: `[exited with code N]`
 # for a job that ran to completion, `[killed]` for one stopped with `TaskStop`.
@@ -194,8 +202,9 @@ AUTONOMOUS = os.environ.get("CCAGE_AUTONOMOUS", "") in ("1", "true", "yes")
 # typing throughout. The marker says how the run was LAUNCHED; whether a human
 # is present right now is a different question, and answerable.
 ATTENDED = False
-if not AUTONOMOUS:
-    MAX_BLOCKS = 1          # nudge once, never nag an attended user
+# Attended (a non-autonomous session, or a present user: resolved below) only LOWERS how
+# many blocks in a row are pushed; it no longer switches any trigger off (2026-11-28).
+MAX_BLOCKS = MAX_BLOCKS_AUTONOMOUS if AUTONOMOUS else MAX_BLOCKS_ATTENDED
 
 try:
     p = json.loads(sys.argv[1])
@@ -255,6 +264,49 @@ def read_count():
         return 0
 
 
+BLOCKPOS = os.path.join(state_dir, session_id + ".blockpos")
+TRANSCRIPT = os.path.join(config, "projects", slug, session_id + ".jsonl")
+
+
+def write_block_position():
+    """Record how far the transcript had been written when this guard last blocked."""
+    try:
+        size = os.path.getsize(TRANSCRIPT)
+        os.makedirs(state_dir, exist_ok=True)
+        with open(BLOCKPOS, "w") as f:
+            f.write(str(size))
+    except OSError:
+        pass
+
+
+def tool_call_since_last_block():
+    """True if the transcript shows an assistant tool call after this guard's last block.
+
+    Real work happened since the block, so the consecutive-block streak is over. No
+    recorded position or no transcript reads as False (the streak stands): an
+    unmeasurable condition never resets the counter, so the guard still cannot loop."""
+    try:
+        with open(BLOCKPOS) as f:
+            pos = int(f.read().strip() or "0")
+        with open(TRANSCRIPT, "rb") as f:
+            f.seek(pos)
+            tail_lines = f.read().decode("utf-8", "replace").splitlines()
+    except (OSError, ValueError):
+        return False
+    for line in tail_lines:
+        if "tool_use" not in line:
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        content = (row.get("message") or {}).get("content")
+        if row.get("type") == "assistant" and isinstance(content, list) and any(
+                isinstance(c, dict) and c.get("type") == "tool_use" for c in content):
+            return True
+    return False
+
+
 def write_count(n):
     try:
         os.makedirs(state_dir, exist_ok=True)
@@ -265,7 +317,7 @@ def write_count(n):
 
 
 def _unfinished_task_outputs():
-    """Yield (id, body) for every task output that has NOT recorded an exit.
+    """Yield (id, body, path) for every task output that has NOT recorded an exit.
 
     ONE definition of "an unfinished job", because there are two consumers and
     they must not drift. They differ only in what they do with the result:
@@ -292,33 +344,100 @@ def _unfinished_task_outputs():
     processes `pgrep` proved were gone. That is the cry-wolf direction: a guard
     that fires on a fact anyone can check and lose is one people learn to route
     around."""
-    tasks = os.path.join(_scratch_root(launch_session_id()), "tasks")
     now = time.time()
-    try:
-        names = sorted(os.listdir(tasks))
-    except OSError:
-        return
-    for name in names:
-        if not name.endswith(".output"):
-            continue
-        path = os.path.join(tasks, name)
+    seen = set()
+    for tasks in task_dirs():
         try:
-            if now - os.path.getmtime(path) > STALE_JOB_S:
-                continue
-            with open(path, errors="replace") as f:
-                body = f.read()
+            names = sorted(os.listdir(tasks))
         except OSError:
             continue
-        if any(m in body[-JOB_TAIL_CHARS:] for m in TERMINAL_JOB_MARKERS):
-            continue
-        yield name[:-len(".output")], body
+        for name in names:
+            if not name.endswith(".output") or name in seen:
+                continue
+            seen.add(name)
+            path = os.path.join(tasks, name)
+            body = _unfinished_body(path, now)
+            if body is not None:
+                yield name[:-len(".output")], body, path
+
+
+def _unfinished_body(path, now):
+    """The output so far of a task that has NOT ended, or None (ended, stale or unreadable)."""
+    try:
+        if now - os.path.getmtime(path) > STALE_JOB_S:
+            return None
+        with open(path, errors="replace") as f:
+            body = f.read()
+    except OSError:
+        return None
+    if any(m in body[-JOB_TAIL_CHARS:] for m in TERMINAL_JOB_MARKERS):
+        return None
+    return body
+
+
+# THE TASKS DIRECTORY IS READ FROM THE TRANSCRIPT, NOT ONLY FROM THE LAUNCH ID (measured
+# 2026-11-28 ~23:30 UTC, Claude Code 2.1.332): after /clear CLAUDE_CODE_SESSION_ID is the NEW
+# transcript's id (b72af06b) while the process keeps writing background tasks under its FIRST
+# id (ae7f81e9/tasks/), so the launch-id directory did not exist and every background job read
+# as absent. The harness states each task's output path in the launch's tool result; those
+# directories are read, the launch-id one kept as a fallback.
+BG_RESULT = re.compile(r"running in background with ID: ([A-Za-z0-9_-]+)\.\s*"
+                       r"Output is being written to: (\S+?\.output)")
+_BG_LAUNCHES = None
+
+
+def bg_launches():
+    """{task_id: (command, output_path)} for every background shell call in THIS transcript,
+    or None when the transcript cannot be read. Read once a stop. Only rows that can hold a
+    launch are parsed (a substring test first: the transcript also stores whole request
+    bodies, which are large)."""
+    global _BG_LAUNCHES
+    if _BG_LAUNCHES is not None:
+        return _BG_LAUNCHES if _BG_LAUNCHES is not False else None
+    commands, out = {}, {}
+    try:
+        with open(TRANSCRIPT, errors="replace") as f:
+            for line in f:
+                if '"run_in_background"' not in line and "running in background with ID" not in line:
+                    continue
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if row.get("type") not in ("assistant", "user"):
+                    continue
+                content = (row.get("message") or {}).get("content")
+                for c in content if isinstance(content, list) else []:
+                    if not isinstance(c, dict):
+                        continue
+                    if c.get("type") == "tool_use" and (c.get("input") or {}).get("run_in_background"):
+                        commands[c.get("id")] = str((c.get("input") or {}).get("command") or "")
+                    elif c.get("type") == "tool_result" and c.get("tool_use_id") in commands:
+                        text = c.get("content")
+                        if isinstance(text, list):
+                            text = " ".join(str(x.get("text") or "") for x in text if isinstance(x, dict))
+                        m = BG_RESULT.search(str(text or ""))
+                        if m:
+                            out[m.group(1)] = (commands[c["tool_use_id"]], m.group(2))
+    except OSError:
+        _BG_LAUNCHES = False                    # unreadable: remembered, not re-tried
+        return None
+    _BG_LAUNCHES = out
+    return out
+
+
+def task_dirs():
+    """Every directory that can hold this process's task outputs (see BG_RESULT above)."""
+    dirs = [os.path.dirname(path) for _cmd, path in (bg_launches() or {}).values()]
+    dirs.append(os.path.join(_scratch_root(launch_session_id()), "tasks"))
+    return list(dict.fromkeys(dirs))
 
 
 def job_snapshot():
     """[{id, size}] for the watcher. No liveness verdict — that needs two
     samples and only the watcher can take the second."""
-    return [{"id": i, "size": len(b)}
-            for i, b in _unfinished_task_outputs()][:MAX_SNAPSHOT]
+    return [{"id": i, "size": len(b), "path": path}
+            for i, b, path in _unfinished_task_outputs()][:MAX_SNAPSHOT]
 
 
 def write_parked():
@@ -377,6 +496,81 @@ def live_agents():
     except OSError:
         return []
     return live
+
+
+AGENT_STALE_S = _setting("CCAGE_STOPGUARD_AGENT_STALE_S", 1800)
+
+
+def _last_row(path):
+    """The last complete JSON row of a transcript (a partly written row is skipped)."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - 262144))
+            lines = f.read().splitlines()
+    except OSError:
+        return None
+    for raw in reversed(lines):
+        raw = raw.strip()
+        if not raw:
+            continue
+        try:
+            row = json.loads(raw)
+        except ValueError:
+            continue
+        if isinstance(row, dict):
+            return row
+    return None
+
+
+def _turn_finished(row):
+    """True when a worker's last row is an assistant turn that ended with no tool call."""
+    msg = row.get("message")
+    if not isinstance(msg, dict) or msg.get("role") != "assistant":
+        return False
+    if msg.get("stop_reason") != "end_turn":
+        return False
+    return not any(isinstance(c, dict) and c.get("type") == "tool_use"
+                   for c in (msg.get("content") or []))
+
+
+def working_agent_names():
+    """Names and ids of this session's workers that are still working, read from disk.
+
+    MEASURED 28 Nov 2026: the Stop payload lists agent-team workers as `teammate` entries
+    without saying whether they run (kinds=teammate:3 with two finished), so an `agent`
+    carrier judged from the payload alone was never live. Ground truth: a worker's
+    transcript ends with an assistant `end_turn` row once it has finished, and its meta
+    file names it. Live = not finished and written within AGENT_STALE_S (a worker that
+    died stops writing).
+    """
+    sub = os.path.join(config, "projects", slug, session_id, "subagents")
+    names = []
+    try:
+        files = os.listdir(sub)
+    except OSError:
+        return names
+    now = time.time()
+    for fn in files:
+        if not (fn.startswith("agent-") and fn.endswith(".jsonl")):
+            continue
+        path = os.path.join(sub, fn)
+        try:
+            if now - os.path.getmtime(path) > AGENT_STALE_S:
+                continue
+        except OSError:
+            continue
+        row = _last_row(path)
+        if row is None or _turn_finished(row):
+            continue
+        try:
+            with open(path[:-len(".jsonl")] + ".meta.json") as f:
+                meta = json.load(f)
+        except (OSError, ValueError):
+            meta = {}
+        names += [str(meta[k]) for k in ("name", "agentType") if meta.get(k)]
+        names.append(fn[len("agent-"):-len(".jsonl")])
+    return names
 
 
 def user_recently_typed():
@@ -455,7 +649,7 @@ def serial_gate_active():
 # Kept cheap: one tail read of this session's own transcript.
 if AUTONOMOUS and user_recently_typed():
     ATTENDED = True
-    MAX_BLOCKS = 1          # present user: nudge once, never nag
+    MAX_BLOCKS = MAX_BLOCKS_ATTENDED
 
 # ---------------------------------------------------------------- shape A
 # Conservative: an explicit first-person commitment to a NEXT action. Deliberately
@@ -545,13 +739,11 @@ DEFERRED_ITEM = re.compile(
 )
 
 
-def plan_open_items():
-    """(open_count, plan_path) for the governing plan, or (0, None).
+def _plan_files():
+    """Yield (path, body) for each plan document RESUME's `### Plan` names, in order.
 
-    Counts unticked `- [ ]` boxes. A plan with NO checkboxes at all returns
-    (0, path) — it is unstructured, so its completion is UNVERIFIABLE, and this
-    guard must not manufacture a verdict from silence. That case is reported by
-    the session-start autoloader, not blocked here."""
+    The ONE resolution of "the governing plan", shared by plan_open_items() (a count)
+    and plan_boxes() (per-item judgement), so the two can never read different files."""
     # SLOT-AWARE, or the contract in the comment above is a lie. A slotted
     # session (CCAGE_SLOT) owns RESUME.<slot>.md, so reading the plain file
     # counts ANOTHER workstream's checkboxes: a false block on items that are
@@ -564,12 +756,12 @@ def plan_open_items():
     name = "RESUME.%s.md" % SLOT if SLOT else "RESUME.md"
     resume = os.path.join(project, name) if project else ""
     if not resume or not os.path.isfile(resume):
-        return 0, None
+        return
     try:
         with open(resume, errors="replace") as f:
             lines = f.read().splitlines()
     except OSError:
-        return 0, None
+        return
     refs, inplan = [], False
     for ln in lines:
         if re.match(r"^###\s+Plan\s*$", ln):
@@ -587,14 +779,244 @@ def plan_open_items():
             continue
         try:
             with open(path, errors="replace") as f:
-                body = f.read()
+                yield path, f.read()
         except OSError:
             continue
+
+
+def plan_open_items():
+    """(open_count, plan_path) for the governing plan, or (0, None).
+
+    Counts unticked `- [ ]` boxes. A plan with NO checkboxes at all returns
+    (0, path) — it is unstructured, so its completion is UNVERIFIABLE, and this
+    guard must not manufacture a verdict from silence. That case is reported by
+    the session-start autoloader, not blocked here."""
+    for path, body in _plan_files():
         open_n = sum(1 for ln in re.findall(r"^[ \t]*-[ \t]*\[ \].*$", body, re.M)
                      if not DEFERRED_ITEM.search(ln))
         if open_n:
             return open_n, path
     return 0, None
+
+
+# ------------------------------------------------ trigger 0: THE PLAN'S STATE
+# (2026-11-28). Every open box in the governing plan must be WORKED or CARRIED, on every
+# stop, attended or not, whatever the reply says. Judged on STATE (the plan file, armed
+# watchers, running agents), never on the reply's wording: every earlier version keyed on
+# wording and was walked past on the day it was reported (rule-history.md).
+#
+# A box is CARRIED when its block holds `Carrier: <token>[, <token>...]` and one token is
+# live. The block is the checkbox line plus its continuation lines, up to the next
+# checkbox at the same or a lower indent (so a parent's block includes its nested boxes).
+#   job <id>      an armed `ccage-watch` watcher whose condition holds <id> as a whole token
+#                 AND a live in-session waiter naming <id> (see in_session_waiters)
+#   agent <name>  a running background task (payload) or live subagent with that name
+#   after <item>  that item is open and itself carried (chains followed; a cycle is uncarried)
+#                 AND the item's own text names it
+#   owner         this message asks a question AND names the item's id
+#
+# BOTH ADDITIONS ARE FROM 28 Nov 22:08-23:09 UTC, a session idle for an hour with the owner
+# present (ARFC list 1.22; owner 23:25 'Stop idling. I thought we fixed this?'). (1) A watcher
+# outlives the session but never WAKES it: it writes to RESUME and nothing else, so two jobs
+# ended (22:24, 23:13) and sat unread while every `job` carrier looked live. What wakes a live
+# session is one of its own background tasks ending, so a job carrier also needs that waiter.
+# (2) An item workable since 20:47 was carried by `after 1.6`, an item it never depended on;
+# the chain was live, so the stop passed. A dependency the item's own text never states is not
+# a dependency the guard can trust.
+CHECKBOX = re.compile(r"^([ \t]*)-[ \t]*\[([ xX])\][ \t]*(.*)$")
+CARRIER_LINE = re.compile(r"^[ \t]*Carrier:[ \t]*(.+?)[ \t]*$", re.I | re.M)
+NESTED_ID = re.compile(r"^\(([A-Za-z0-9]+)\)")
+ITEM_NUM = re.compile(r"\d+(?:\.\d+)*")
+RULING_ID = re.compile(r"\bD\d+\b")
+TOKEN_FORM = re.compile(r"^(job|agent|after)\s+(.+)$|^(owner)$", re.I)
+
+
+def _norm_id(text):
+    return re.sub(r"\s+", " ", text.strip().lower())
+
+
+def plan_boxes():
+    """(plan_path, boxes) for the first plan document with an open box, or (None, []).
+
+    A box is a dict: id, text, open, block. Reuses _plan_files() (the one plan
+    resolution); the only new parsing is the checkbox structure, which that function
+    never needed. A DEFERRED_ITEM box stays out ONLY when its own line also cites a
+    ruling (D<number>): a deferral with no ruling is open work like any other."""
+    for path, body in _plan_files():
+        lines = body.splitlines()
+        marks = []                                  # (line_no, indent, is_open, text)
+        for n, ln in enumerate(lines):
+            m = CHECKBOX.match(ln.expandtabs(4))
+            if m:
+                marks.append((n, len(m.group(1)), m.group(2) == " ", m.group(3)))
+        boxes = []
+        for i, (n, indent, is_open, text) in enumerate(marks):
+            end = len(lines)
+            for n2, indent2, _o, _t in marks[i + 1:]:
+                if indent2 <= indent:
+                    end = n2
+                    break
+            parent = next((marks[j] for j in range(i - 1, -1, -1)
+                           if marks[j][1] < indent), None)
+            nested = NESTED_ID.match(text)
+            if nested and parent:
+                pnum = ITEM_NUM.search(parent[3])
+                bid = ("%s (%s)" % (pnum.group(0), nested.group(1))) if pnum else "L%d" % (n + 1)
+            else:
+                num = ITEM_NUM.search(text)
+                bid = num.group(0) if num else "L%d" % (n + 1)
+            exempt = bool(DEFERRED_ITEM.search(lines[n])) and bool(RULING_ID.search(lines[n]))
+            boxes.append({"id": bid, "text": text, "open": is_open and not exempt,
+                          "block": "\n".join(lines[n:end])})
+        if any(b["open"] for b in boxes):
+            return path, boxes
+    return None, []
+
+
+def armed_watch_conditions():
+    """(conditions, verifiable): the condition text of every armed `ccage-watch` watcher.
+
+    `ccage-watch list` reads the local watch dir only (no ssh). A DEAD row is not armed; a
+    HELD row has no condition. If the command is absent, fails or times out the watchers
+    cannot be read: verifiable is False and a `job` carrier is then taken as live and
+    logged as such, because an unmeasurable condition must not manufacture a block."""
+    if not ccage_watch_available():
+        return [], False
+    try:
+        r = subprocess.run(["ccage-watch", "list"], capture_output=True, text=True,
+                           timeout=WATCH_TIMEOUT_S, cwd=project if os.path.isdir(project) else None)
+    except Exception:
+        return [], False
+    if r.returncode != 0:
+        return [], False
+    conds = []
+    for ln in r.stdout.splitlines()[1:]:
+        f = ln.split(None, 4)
+        if len(f) == 5 and f[1] not in ("DEAD", "HELD"):
+            conds.append(f[4])
+    return conds, True
+
+
+def in_session_waiters():
+    """(texts, verifiable): one text per live background shell task of THIS session, its
+    command plus its output so far; a `job <id>` carrier is waited on when one names <id>.
+
+    Liveness comes from the Stop payload's running task list when Claude Code sends it (the
+    authoritative source, as for agents), else from the task's output file having no
+    terminal marker. The command comes from this transcript (bg_launches); a task started
+    before /clear is not in it, so it is re-armed after a /clear (cheap, and the refusal says
+    how). An unreadable transcript with no payload list: not verifiable, the carrier is taken
+    as live and logged, because an unmeasurable condition must not manufacture a block."""
+    launches = bg_launches()
+    if isinstance(_bg, list):
+        texts = []
+        for t in _running:
+            if t.get("type") in (TASK_KIND_SUBAGENT, TASK_KIND_TEAMMATE):
+                continue
+            tid = str(t.get("id") or "")
+            cmd, path = (launches or {}).get(tid, ("", ""))
+            body = _unfinished_body(path, time.time()) if path else None
+            texts.append(" ".join([cmd, str(t.get("description") or ""),
+                                   str(t.get("command") or ""), body or ""]))
+        return texts, True
+    if launches is None:
+        return [], False
+    now = time.time()
+    texts = []
+    for cmd, path in launches.values():
+        body = _unfinished_body(path, now)
+        if body is not None:
+            texts.append(cmd + "\n" + body)
+    return texts, True
+
+
+def _names_job(text, job):
+    """True if `text` holds job id `job` as a whole token (8946070 is not 89460700)."""
+    return bool(re.search(r"(?<!\w)" + re.escape(job) + r"(?!\w)", text))
+
+
+def _id_named(text, bid):
+    """True if `text` names item id `bid` as a whole token (2.3 does not match 12.3 or 2.35)."""
+    pat = r"\s*".join(re.escape(part) for part in bid.split(" "))
+    return bool(re.search(r"(?<![\w.])" + pat + r"(?![\w]|\.\d)", text))
+
+
+def judge_plan(boxes, *, running_names, asked_question, message):
+    """([(id, text)] uncarried, ["id:token", ...] carried, [note, ...]) for the open boxes.
+
+    A note says why a carrier that looks live is refused (a watched job no waiter names, an
+    `after` the item never states), so the refusal names the remedy, not just the item."""
+    by_id = {_norm_id(b["id"]): b for b in boxes}
+    conds, watch_ok = armed_watch_conditions()
+    waiters, wait_ok = in_session_waiters()
+    names = {_norm_id(n) for n in running_names}
+    cache = {}
+    notes = []
+
+    def live_token(box, tok, visiting):
+        m = TOKEN_FORM.match(tok.strip())
+        if not m:
+            return False
+        kind = (m.group(1) or m.group(3)).lower()
+        arg = (m.group(2) or "").strip()
+        if kind == "job":
+            if watch_ok and not any(_names_job(c, arg) for c in conds):
+                return False
+            if wait_ok and not any(_names_job(w, arg) for w in waiters):
+                notes.append((box["id"], "nowaiter:" + arg,
+                              "%s: job %s has no live in-session waiter naming it (nothing "
+                              "wakes this session when it ends)" % (box["id"], arg)))
+                return False
+            return True
+        if kind == "agent":
+            return _norm_id(arg) in names
+        if kind == "after":
+            target = by_id.get(_norm_id(arg))
+            if not (target and target["open"]):
+                return False
+            # (A parent naming its own nested box needs no exemption: the parent's block holds
+            # that box's Carrier lines, so it is carried whenever the nested box is.)
+            if not _id_named(CARRIER_LINE.sub("", box["block"]), target["id"]):
+                notes.append((box["id"], "unstated:%s>%s" % (box["id"], target["id"]),
+                              "%s: 'after %s' is not stated anywhere in the item's own text"
+                              % (box["id"], target["id"])))
+                return False
+            return bool(carried(target, visiting))
+        return asked_question and _id_named(message, box["id"])        # owner
+
+    def carried(box, visiting=()):
+        key = _norm_id(box["id"])
+        if key in visiting:
+            return None                                                 # cycle: uncarried
+        if key in cache:
+            return cache[key]
+        live = None
+        for line in CARRIER_LINE.findall(box["block"]):
+            for tok in line.split(","):
+                if live_token(box, tok, visiting + (key,)):
+                    live = tok.strip()
+                    break
+            if live:
+                break
+        if not visiting:
+            cache[key] = live
+        return live
+
+    uncarried, carried_ok = [], []
+    for b in boxes:
+        if not b["open"]:
+            continue
+        tok = carried(b)
+        if tok:
+            carried_ok.append("%s:%s" % (b["id"], tok.replace(" ", "_")))
+        else:
+            uncarried.append((b["id"], b["text"]))
+    # Only a refusal that left its item uncarried explains anything; one on an item another
+    # token carries is noise. A nested box's refusal also explains its uncarried parent.
+    open_ids = {_norm_id(i) for i, _t in uncarried}
+    kept = [(code, text) for bid, code, text in notes
+            if _norm_id(bid) in open_ids]
+    return uncarried, carried_ok, list(dict.fromkeys(kept))
 
 
 # ------------------------------------------------------- trigger 3 (issue 5)
@@ -683,7 +1105,7 @@ def live_background_jobs():
     # observation channel, not a solved problem. The trade is deliberate: a
     # false "still running" makes the supervisor sit silent in exactly the case
     # it exists for, which is worse than missing a job that has produced nothing.
-    return [i for i, body in _unfinished_task_outputs() if body.strip()]
+    return [i for i, body, _path in _unfinished_task_outputs() if body.strip()]
 
 
 def detached_logs():
@@ -781,6 +1203,9 @@ else:
     jobs = live_background_jobs()
 
 LOG_PATH = os.path.join(config, "stop_continuation_guard.log")
+# The plan-state judgement (filled in below, after the mode-off check) is logged on EVERY
+# decision, allows included.
+CARRIED_LOG, UNCARRIED, CARRIER_NOTES = [], [], []
 
 
 def append_log(line):
@@ -804,9 +1229,12 @@ def log_decision(verdict, path):
     set came from the payload or from disk inference. `kinds` counts the running
     tasks by their payload type: on 2026-11-22 "jobs=5" with nothing running
     was five idle agent-team teammates, and no field said so."""
-    append_log("%s %s DECISION=%s path=%s src=%s agents=%d jobs=%d kinds=%s" % (
+    append_log("%s %s DECISION=%s path=%s src=%s agents=%d jobs=%d kinds=%s "
+               "stop_hook_active=%d refused=%s carried=%s uncarried=%s" % (
         time.strftime("%Y-%m-%dT%H:%M:%S"), MODE.upper(), verdict, path, SRC,
-        len(agents), len(jobs), KINDS))
+        len(agents), len(jobs), KINDS, int(bool(p.get("stop_hook_active"))),
+        ";".join(c for c, _t in CARRIER_NOTES) or "-",
+        ";".join(CARRIED_LOG) or "-", ",".join(i for i, _t in UNCARRIED) or "-"))
 
 
 # Every stop, allow or block. A record that only appeared on refusals would be
@@ -819,20 +1247,70 @@ if MODE == "off":
     log_decision("allow", "mode-off")
     allow()
 
-# The platform's own anti-loop flag: this hook already blocked the previous stop.
-# Yield — the supervisor, not another refusal, owns what happens next. Placed
-# beside the kill switch and after write_parked() for the same reason: the record
-# is observation and must survive every path that silences the verdict.
-if p.get("stop_hook_active"):
-    log_decision("allow", "stop-hook-active")
-    allow()
+# `stop_hook_active` is LOGGED, NEVER OBEYED (2026-11-28). The platform sets it when ANY Stop
+# hook blocked the previous stop and does not say which; obeying it let open_item_guard or
+# report_gap_guard switch THIS guard off for the re-stop (28 Nov 20:00:40 and 20:12:00,
+# `allow path=stop-hook-active`, with 14 plan items open). Anti-loop is this guard's own
+# counter, below: it counts only its own blocks and resets when real work happened.
+
+# Plan state, judged on every stop (see trigger 0 above).
+_plan_path, _boxes = plan_boxes()
+if _boxes:
+    _names = [str(t.get(k)) for t in (_bg if isinstance(_bg, list) else [])
+              if isinstance(t, dict) and t.get("status") == TASK_RUNNING
+              for k in ("name", "id", "description", "agent_type") if t.get(k)]
+    if not isinstance(_bg, list):
+        _names += live_agents()
+    _names += working_agent_names()
+    UNCARRIED, CARRIED_LOG, CARRIER_NOTES = judge_plan(
+        _boxes, running_names=_names, asked_question=asked, message=last_msg)
 
 reason = None
 open_items, plan_path = (plan_open_items() if CLAIMS_DONE.search(tail) else (0, None))
+
+# A CHECKPOINT HAND-OVER IS NOT IDLING (28 Nov 2026 ~21:05 UTC): the auto-checkpoint asks the
+# session to update RESUME, print CHECKPOINTED and stop, and ccage-auto then clears and resumes
+# from RESUME at once, so the open items are carried by the next context. Without this the guard
+# refused that stop over workable items and would fight every overnight checkpoint. Ground truth,
+# not wording alone: the reply ENDS with the token AND RESUME was written within the window.
+CHECKPOINT_WINDOW_S = _setting("CCAGE_STOPGUARD_CHECKPOINT_WINDOW_S", 600)
+_resume_name = "RESUME.%s.md" % SLOT if SLOT else "RESUME.md"
+try:
+    _resume_age = time.time() - os.path.getmtime(os.path.join(project, _resume_name)) if project else None
+except OSError:
+    _resume_age = None
+# The token is ccage-auto's own setting (CCAGE_AUTOCK_SENTINEL, default SENTINEL_DEFAULT there), read
+# here with the same default so the two cannot drift: a renamed sentinel must not make the guard fight
+# every checkpoint again.
+CHECKPOINT_TOKEN = os.environ.get("CCAGE_AUTOCK_SENTINEL") or "CHECKPOINTED"
+if (UNCARRIED and re.search(r"(?m)^\s*" + re.escape(CHECKPOINT_TOKEN) + r"\s*$", tail[-200:])
+        and _resume_age is not None and _resume_age <= CHECKPOINT_WINDOW_S):
+    log_decision("allow", "checkpoint-handover")
+    allow()
 open_tasks = 0
 
 
-if open_items and not asked:
+if UNCARRIED:
+    _shown = "\n".join(
+        "  %s: %s" % (i, t[len(i):].lstrip()[:UNCARRIED_TEXT_CHARS] if t.startswith(i)
+                      else t[:UNCARRIED_TEXT_CHARS])
+        for i, t in UNCARRIED[:MAX_UNCARRIED_SHOWN])
+    reason = (
+        "The governing plan (%s) has %d open item(s) that nothing carries:\n%s%s\n%s"
+        "DO NOW: work them. If a job, a worker, an earlier item or a question to the "
+        "owner truly carries one, write that in its `Carrier:` line (job <id> with an "
+        "armed watcher AND a live in-session waiter: a background shell loop started this "
+        "session that names the job id and ends when the job leaves the queue; agent <name>; "
+        "after <item>, with the dependence stated in the item's own text; owner with the "
+        "question asked in this message naming the item). An item with no live carrier is "
+        "workable work, and ending the turn over it is the failure this refuses."
+        % (os.path.basename(_plan_path), len(UNCARRIED), _shown,
+           "\n  ... and %d more" % (len(UNCARRIED) - MAX_UNCARRIED_SHOWN)
+           if len(UNCARRIED) > MAX_UNCARRIED_SHOWN else "",
+           "Carriers refused:\n%s\n" % "\n".join("  " + n[1] for n in CARRIER_NOTES[:MAX_UNCARRIED_SHOWN])
+           if CARRIER_NOTES else "")
+    )
+elif open_items and not asked:
     # Ground truth beats a claim: the plan on disk says otherwise.
     reason = (
         "Your final message claims the work is complete, but the governing plan "
@@ -861,10 +1339,10 @@ if open_items and not asked:
 # LIVE_WINDOW_S is -- an un-refreshed marker from a wait that is long over
 # must decay back to the default behaviour, not sit there disabling the
 # guard forever.
-elif agents and not asked and not serial_gate_active() and not ATTENDED:
+elif agents and not asked and not serial_gate_active():
     reason = (
-        "You are ending this turn with %d subagent(s) still running (%s) during an "
-        "AUTONOMOUS run, and your final message contains no work of your own.\n"
+        "You are ending this turn with %d subagent(s) still running (%s), and your "
+        "final message contains no work of your own.\n"
         "Their completion will re-invoke you, so this is not a deadlock — it is a "
         "SERIALISATION: the window while they work is being spent idle, turning a "
         "parallel plan into a sequential one.\n"
@@ -1013,17 +1491,26 @@ if reason is None:
     allow()
 
 count = read_count()
+# REAL WORK RESETS THE STREAK (2026-11-28). The streak used to clear only on a clean stop,
+# so one block switched the guard off for the rest of a chain even when the session then
+# did hours of work and stopped again over open items. Now the transcript is read from the
+# position recorded at this guard's last block: an assistant tool call after it is work.
+if count and tool_call_since_last_block():
+    count = 0
+    write_count(0)
 if count >= MAX_BLOCKS:
-    # Yield, and STAY yielded. Do NOT reset here: resetting on yield produces a
-    # block/block/allow CYCLE that can still pin a session in a loop indefinitely
-    # (measured 2026-08-10 — attempt 4 blocked again). The streak is cleared only
-    # by a clean stop above, which is the genuine signal that progress resumed.
+    # Yield after MAX_BLOCKS consecutive blocks with no tool call between them. Do NOT reset
+    # here: resetting on yield produces a block/block/allow CYCLE that can still pin a
+    # session in a loop indefinitely (measured 2026-08-10 — attempt 4 blocked again). The
+    # streak is cleared by a clean stop above, or by a tool call (real work) just above.
     log_decision("allow", "yield-after-max-blocks")
     allow()
 
 try:
     stamp = time.strftime("%Y-%m-%dT%H:%M:%S")
-    if open_tasks:
+    if UNCARRIED:
+        kind = "PLAN_ITEM_UNCARRIED"
+    elif open_tasks:
         kind = "OPEN_WORK_UNDECLARED"
     elif open_items:
         kind = "PLAN_ITEMS_OPEN"
@@ -1045,6 +1532,7 @@ if MODE != "enforce":
     allow()
 
 write_count(count + 1)
+write_block_position()
 log_decision("block", kind)
 print(json.dumps({"decision": "block", "reason": reason}))
 sys.exit(0)
