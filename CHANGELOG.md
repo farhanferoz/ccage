@@ -2,6 +2,24 @@
 
 All notable changes to ccage. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.28.0] — 2026-11-29
+
+Minor: the Stop guard judges the plan's state on every stop, and a job counts as carried only while something in the session will wake it when the job ends.
+
+### Changed
+
+- **The Stop guard judges the governing plan's state on every stop, attended or not.** Every open checkbox needs a live `Carrier:` line: `job <id>`, `agent <name>`, `after <item>` or `owner` (with the question asked in that message naming the item). Before, open boxes were counted only when the reply claimed the work was done, so "waiting on jobs" never looked at them, and any question to a present user cleared the stop.
+- **A `job <id>` carrier needs a live in-session waiter as well as an armed watcher.** A `ccage-watch` watcher outlives the session but never wakes it, so jobs ended unread. Now a background task of this session must name the job id in its command or output (liveness from the Stop payload's task list, else the output's exit marker).
+- **An `after <item>` carrier counts only when the item's own text names that item.** A dependency the item never states is refused and named in the refusal.
+- **`stop_hook_active` is logged, never obeyed.** Claude Code sets it when any Stop hook blocked the previous stop, so obeying it let another guard switch this one off. The guard's own counter ends a run of blocks: 3 in an autonomous session, 2 with a user present, reset by an assistant tool call. A present user no longer switches any trigger off.
+- **An `agent <name>` carrier is read from the worker's transcript on disk**, because agent-team workers carry no running status in the payload.
+- **The auto-checkpoint's hand-over is allowed:** a reply ending with ccage-auto's sentinel (`CCAGE_AUTOCK_SENTINEL`, default `CHECKPOINTED`) with `RESUME.md` written in the last 10 minutes.
+
+### Fixed
+
+- **Background tasks are found after `/clear`.** `CLAUDE_CODE_SESSION_ID` now follows the new transcript while the harness keeps writing tasks under the process's first id, so the Stop guard and ccage-auto read a tasks folder that did not exist. The guard takes each output path from the launch's tool result and records it in the parked snapshot; ccage-auto reads that path, with the launch-id path as a fallback.
+- **The shipped guard matches the installed one.** `share/hooks/stop_continuation_guard.sh` was still the 22 Nov version while every 28 Nov fix lived only in the installed copy, so a reinstall would have reverted them. Its tests (`tests/test_stop_guard_state.py`) now live beside it.
+
 ## [0.27.0] — 2026-11-26
 
 Minor: keep-warm now pings before Claude Code's own idle compaction and lasts through a night, and a hold's default lapse matches what the supervisor honours.
