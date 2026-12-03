@@ -80,7 +80,8 @@ jobs:
           printf 'suite running under: '; bash --version | head -1
           # Parallel bats needs GNU parallel. Measured 2026-12-03 on a 20-core machine:
           # 594 tests in 68 s with 16 jobs against about 9 min serial, same results.
-          # One job per CPU the runner reports; serial if the install fails.
+          # Four jobs per CPU: the tests mostly wait on timers. Measured 2026-12-03 on 4 CPUs:
+          # 16 jobs 75 s, 4 jobs 234 s, 594 of 594 passing in both. Serial if the install fails.
           if [ "$RUNNER_OS" = macOS ]; then
             brew install parallel >/dev/null 2>&1 || true
             cpus=$(sysctl -n hw.ncpu)
@@ -89,7 +90,7 @@ jobs:
             cpus=$(nproc)
           fi
           if command -v parallel >/dev/null 2>&1; then
-            export BATS_NUMBER_OF_PARALLEL_JOBS="$cpus"
+            export BATS_NUMBER_OF_PARALLEL_JOBS=$((cpus * 4))
           fi
           echo "bats jobs: ${BATS_NUMBER_OF_PARALLEL_JOBS:-1}"
           ./tests/bats/bin/bats tests/
