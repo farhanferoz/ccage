@@ -4,6 +4,15 @@ All notable changes to ccage. Format follows [Keep a Changelog](https://keepacha
 
 ## [Unreleased]
 
+## [0.29.1] — 2026-12-03
+
+Patch: an attended session no longer reads as unattended, so the Stop guard stops pushing `/checkpoint --final` at an owner mid-conversation.
+
+### Fixed
+
+- **"Did the owner type?" is one reader, and it reads back by time.** The Stop guard, `ccage-auto`'s hold check and (new) `checkpoint-init.sh mark-done` each had their own copy, and all three got it wrong in the same ways: they read only the last 400 KB of the transcript, so a turn typed 15 minutes earlier in a busy session was out of view; they stopped at the newest human-origin row even when it was another session's `--say`, instead of skipping it; and they ignored messages typed while the session was working (queued-command rows). On 3 Dec this let the guard push `--final` at an owner who had typed 15 minutes earlier, and `ccage-auto` then closed the session mid-conversation. `lib/ccage_typed.py` now reads backwards in chunks until a row older than the attended window, skips `ccage-auto`'s injected rows, and counts queued-command rows. It is installed beside `ccage_plan.py`. `CCAGE_AUTOCK_TYPED_SCAN_BYTES` is retired. A missing reader counts the session as attended.
+- **`mark-done` refuses `--final` while the owner is present.** Within the attended window the marker is refused and the message names a plain `/checkpoint` as the remedy. The owner's own `/checkpoint final` is let through. Every decision is logged in `<config>/checkpoint_mark_done.log`.
+
 ## [0.29.0] — 2026-12-03
 
 Minor: the personal session log is `HISTORY.md`, so it can no longer write into a project's own tracked `CHANGELOG.md`.
