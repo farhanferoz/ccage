@@ -826,7 +826,9 @@ def plan_open_items():
 CHECKBOX = re.compile(r"^([ \t]*)-[ \t]*\[([ xX])\][ \t]*(.*)$")
 CARRIER_LINE = re.compile(r"^[ \t]*Carrier:[ \t]*(.+?)[ \t]*$", re.I | re.M)
 NESTED_ID = re.compile(r"^\(([A-Za-z0-9]+)\)")
-ITEM_NUM = re.compile(r"\d+(?:\.\d+)*")
+# An item id: an optional capital letter, then numbers (`B2`, `C1`, `2.3`, `T0`). Numbers alone made `B2` item "2" and
+# `C1`/`D1`/`E1` one id "1", so `after B2` never resolved in a lettered plan (workspace-sync, 29 Nov 2026).
+ITEM_NUM = re.compile(r"(?<![A-Za-z0-9])[A-Z]?\d+(?:\.\d+)*")
 RULING_ID = re.compile(r"\bD\d+\b")
 TOKEN_FORM = re.compile(r"^(job|agent|after)\s+(.+)$|^(owner)$", re.I)
 
@@ -959,6 +961,10 @@ def judge_plan(boxes, *, running_names, asked_question, message):
             return False
         kind = (m.group(1) or m.group(3)).lower()
         arg = (m.group(2) or "").strip()
+        # The name or id is the first word; what follows is a note (`agent disk-b2 (dispatched today)`). An `after`
+        # target keeps a nested id's `(a)` part (`after 2 (a)`), the form plan_boxes gives nested boxes.
+        nested = re.match(r"\S+(?:\s+\([A-Za-z0-9]+\))?", arg) if kind == "after" else None
+        arg = nested.group(0) if nested else (arg.split() or [""])[0]
         if kind == "job":
             if watch_ok and not any(_names_job(c, arg) for c in conds):
                 return False
@@ -1470,6 +1476,36 @@ def unpushed_vs_ci():
         return 0, None
 
 
+# ------------------------------------- trigger 7: NOTHING WORKABLE, NO --final (30 Nov 2026)
+# Owner: "the problem ... is not doing checkpoint final when you should be doing checkpoint final.
+# For example, if you have done all the work and you are waiting hours now for the jobs". The drill
+# (CLAUDE.md, checkpoint skill section 6) says --final when nothing is workable and what remains
+# waits on jobs, the owner or arriving data; skipping it keeps ccage-auto's loop running for nothing.
+# FINAL-DUE: the plan has open boxes, every one carried, and every carrier is a job or an `after` chain
+# (no agent at work, no question to the owner in this reply); the owner has not typed recently (the
+# drill: an owner mid-conversation forbids --final); the reply is not already checkpointing; and no
+# done marker exists. The hold names the drill's steps; a stop with work still running never fires it.
+FINAL_MARKER = ".ccage-session-done"
+_final_due = (
+    reason is None and _boxes and not UNCARRIED and CARRIED_LOG and not asked
+    and all(c.split(":", 1)[1].startswith(("job", "after")) for c in CARRIED_LOG)
+    and not re.search(r"--final|" + re.escape(CHECKPOINT_TOKEN), tail)
+    and not (project and os.path.exists(os.path.join(project, FINAL_MARKER)))
+    and not user_recently_typed()
+)
+if _final_due:
+    reason = (
+        "Nothing is workable now: every open item of %s waits on a job (%s). The drill says "
+        "/checkpoint --final here, so the session stands down instead of looping while the jobs run "
+        "(the watchers survive it and write their outcomes into RESUME).\n"
+        "DO NOW, in order: bridge RESUME '### Next' (each job, what to read when it ends, the action "
+        "it decides); run `git status --short` and remove what you made that is not a deliverable; run "
+        "slurm/status.py where jobs run here (idle GPUs or cores with jobs waiting is a defect to fix); "
+        "then /checkpoint --final, its message listing every open item with counts. If something is in "
+        "fact workable now, do it instead and say so; if this fired wrongly, say which item is workable."
+        % (os.path.basename(_plan_path), ", ".join(CARRIED_LOG[:MAX_UNCARRIED_SHOWN]))
+    )
+
 if reason is None and not asked:
     _n, _branch = unpushed_vs_ci()
     if _n >= int(os.environ.get("CCLAUDE_UNPUSHED_MAX", "10")):
@@ -1508,7 +1544,9 @@ if count >= MAX_BLOCKS:
 
 try:
     stamp = time.strftime("%Y-%m-%dT%H:%M:%S")
-    if UNCARRIED:
+    if _final_due:
+        kind = "FINAL_DUE"
+    elif UNCARRIED:
         kind = "PLAN_ITEM_UNCARRIED"
     elif open_tasks:
         kind = "OPEN_WORK_UNDECLARED"

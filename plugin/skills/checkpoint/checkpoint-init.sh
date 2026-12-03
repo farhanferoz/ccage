@@ -121,6 +121,16 @@ EOF
                 exit 3
             fi
         fi
+        # Then the live-jobs audit (scripts/live_jobs_audit.py): a submission still
+        # running here, or a queued/running job no live ccage-watch names, refuses
+        # the marker. Added 2026-12-01 (autocast-private D554 (5)): a final
+        # checkpoint written while two submissions were in flight left a failed
+        # probe and a 4.5 h hang unwatched for 5-11 h.
+        live="$(dirname "$(readlink -f "$0")")/../../scripts/live_jobs_audit.py"
+        if [ -f "$live" ] && ! python3 "$live"; then
+            printf 'NOT marked done: work is still in flight; fix the FIX lines above (their remedies), then run /checkpoint --final again\n' >&2
+            exit 3
+        fi
         # Write the marker with a UTC timestamp (informational; consumers only
         # test existence/mtime) and keep it out of git — it's transient local
         # state, like RESUME.

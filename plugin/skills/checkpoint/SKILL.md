@@ -631,6 +631,12 @@ session checkpoints again simply folds that one in too.
 
 ## 6. `--final` — the `.ccage-session-done` completion marker
 
+**The marker is refused while work is in flight** (`checkpoint-init.sh mark-done`, after the end-of-work audit;
+`scripts/live_jobs_audit.py`, added 2026-12-01): a submit command still running on this machine, or a queued or
+running job of this project (Isambard by the submission gate's ledger, local Slurm by its `project:` job name; sources
+in `~/.claude/config/live_jobs_audit.json`) that no live `ccage-watch` names. Each refusal names its remedy: wait for
+the job id, write it into RESUME and arm a watcher on it. An unreadable queue is logged as unchecked, never refused.
+
 `/clear` wipes the conversation, so an in-memory "we're done" flag can't survive
 to tell background helpers to stop. `.ccage-session-done` is that flag made
 durable: a small file at the project root, written **only** by `/checkpoint

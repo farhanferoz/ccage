@@ -104,6 +104,14 @@ class Cage:
                         "to: %s. You will be notified when it completes." % (tid, out)}]}})
         return out
 
+    def typed(self):
+        """The owner types into the session now: trigger 7 (FINAL_DUE, a stop with only jobs left and no
+        --final) stands down for an owner mid-conversation, so the carrier checks below stay the subject."""
+        import datetime
+        self.append({"type": "user", "origin": {"kind": "human"},
+                     "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                     "message": {"content": "continue"}})
+
     def tool_call(self):
         self.append({"type": "assistant", "message": {"content": [
             {"type": "tool_use", "name": "Bash", "input": {"command": "true"}}]}})
@@ -214,6 +222,7 @@ def test_unreadable_watchers_do_not_manufacture_a_block(tmp_path):
     c = new_cage(tmp_path, plan=plan, with_stub=False)
     assert "1.1: " in c.stop("Waiting.", path_only_stub=True)    # no waiter: nothing wakes us
     c.waiter(WAIT_CMD)
+    c.typed()
     assert c.stop("Waiting.", path_only_stub=True) == ""
 
 
@@ -366,6 +375,7 @@ def test_job_carrier_needs_a_live_in_session_waiter(tmp_path):
     assert "1.1: " in c.stop("Waiting.")
     c = new_cage(tmp_path / "live", plan=plan, watch_out=watched)
     out = c.waiter(WAIT_CMD)
+    c.typed()
     assert c.stop("Waiting.") == ""
     assert "carried=1.1:job_8946070" in c.last_log() and "refused=-" in c.last_log()
     parked = json.load(open(os.path.join(c.cfg, "stop_guard_state", SESSION + ".parked")))
@@ -379,6 +389,7 @@ def test_payload_task_list_decides_waiter_liveness(tmp_path):
     plan = "- [ ] 1.1 A job\n  Carrier: job 8946070\n"
     c = new_cage(tmp_path, plan=plan, watch_out=WATCH_HEADER + watch_row("8946070"))
     c.waiter(WAIT_CMD)
+    c.typed()
     shell = {"id": "bwait1", "type": "shell", "status": "running", "description": "wait"}
     assert c.stop("Waiting.", extra={"background_tasks": [shell]}) == ""
     mate = {"id": "t1", "type": "teammate", "description": "sacct 8946070"}
@@ -399,12 +410,14 @@ def test_after_carrier_must_be_stated_in_the_item(tmp_path):
     stated = plan.replace("unblocked since 8946805 read", "timed on 1.6's rerun config")
     c = new_cage(tmp_path / "b", plan=stated, watch_out=watched)
     c.waiter(WAIT_CMD)
+    c.typed()
     assert c.stop("Waiting.") == ""
     assert "1.16:after_1.6" in c.last_log()
     nested = ("- [ ] 2.3 Audit\n  Carrier: after 2.3 (d)\n"
               "  - [ ] (d) 8-node run\n    Carrier: job 8946070\n")
     c = new_cage(tmp_path / "c", plan=nested, watch_out=watched)
     c.waiter(WAIT_CMD)
+    c.typed()
     assert c.stop("Waiting.") == ""
     # 2.3's own token is refused but its nested box carries it: no noise in another refusal.
     c = new_cage(tmp_path / "d", plan=nested + "- [ ] 9.9 Workable item\n", watch_out=watched)
