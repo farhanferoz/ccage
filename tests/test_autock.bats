@@ -3140,6 +3140,23 @@ PY
     [ -f "$CAGE/watch/hold1.json" ]
 }
 
+@test "supervisor: the user's answer still clears the hold when a newer injection follows it" {
+    # The reader skips ccage-auto's own keystroke and goes on to earlier rows: the owner answered
+    # 10 s after the hold, then a poke (or another session's --say) landed as the newest human row.
+    write_parked_record sess '{"jobs":[],"logs":[]}'
+    write_hold 60 3600 "which option?"
+    write_human_turn 50
+    write_human_turn 0
+    mkdir -p "$CAGE/stop_guard_state"
+    touch "$CAGE/stop_guard_state/$(oracle_slug "$REPO").injected"
+    export FAKE_TOKENS=50000 FAKE_DEADLINE=8 CCAGE_AUTOCK_SUPERVISOR_IDLE=2
+    drive idle "--poll 1"
+    unset FAKE_TOKENS FAKE_DEADLINE CCAGE_AUTOCK_SUPERVISOR_IDLE
+    [ "$status" -eq 0 ]
+    grep -q "the user answered" "$CAGE/ccage-autock.log"
+    [ ! -f "$CAGE/watch/hold1.json" ]
+}
+
 @test "supervisor: a landed job still reaches a held session" {
     # A hold means "waiting on the user", not "deaf". A landed job is news the
     # session can act on WITHOUT the user, so burying it would turn a wait on a
@@ -3224,4 +3241,8 @@ PY
     [ -n "$a" ]
     [ -n "$b" ]
     [ "$a" = "$b" ]
+    # and the reader module (checkpoint-init.sh mark-done runs on its copy)
+    local c; c="$(grep -E '^DEFAULT_INJECTION_TOLERANCE_S = ' "$BATS_TEST_DIRNAME/../lib/ccage_typed.py" \
+        | grep -oE '[0-9]+' | head -1)"
+    [ "$a" = "$c" ]
 }

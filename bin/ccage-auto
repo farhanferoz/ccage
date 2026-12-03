@@ -188,6 +188,26 @@ def _load_ccb():
 
 _ccb_watch, _ccb_types = _load_ccb()
 
+
+def _load_typed():
+    """lib/ccage_typed.py (the reader of "did the owner type", shared with the Stop guard and
+    checkpoint-init.sh mark-done), found like _load_ccb finds its library; None when absent."""
+    here = os.path.dirname(os.path.realpath(__file__))
+    for root in (os.path.join(here, ".."), os.path.join(here, "..", "share", "ccage")):
+        if os.path.isfile(os.path.join(root, "lib", "ccage_typed.py")):
+            root = os.path.realpath(root)
+            if root not in sys.path:
+                sys.path.insert(0, root)
+            break
+    try:
+        from lib import ccage_typed
+        return ccage_typed
+    except Exception:
+        return None
+
+
+_ccage_typed = _load_typed()
+
 # ----------------------------------------------------------------------------
 # Configuration
 # ----------------------------------------------------------------------------
@@ -350,11 +370,10 @@ SUP_PIDLESS_GRACE_S = _num(os.environ.get("CCAGE_AUTOCK_SUP_PIDLESS_GRACE_S"), 5
 RESOLVE_TIMEOUT_S = _num(os.environ.get("CCAGE_AUTOCK_RESOLVE_TIMEOUT_S"), 15)
 PS_TIMEOUT_S = _num(os.environ.get("CCAGE_AUTOCK_PS_TIMEOUT_S"), 3)
 GIT_TIMEOUT_S = _num(os.environ.get("CCAGE_AUTOCK_GIT_TIMEOUT_S"), 5)
-# Transcript tail reads (bytes): occupancy / usage parsing, the supervisor's
-# "worked since" scan, and its "human typed since" scan. Transcripts get large.
+# Transcript tail reads (bytes): occupancy / usage parsing and the supervisor's
+# "worked since" scan. Transcripts get large.
 TAIL_MAX_BYTES = int(_num(os.environ.get("CCAGE_AUTOCK_TAIL_MAX_BYTES"), 512 * 1024))
 WORK_SCAN_BYTES = int(_num(os.environ.get("CCAGE_AUTOCK_WORK_SCAN_BYTES"), 200_000))
-TYPED_SCAN_BYTES = int(_num(os.environ.get("CCAGE_AUTOCK_TYPED_SCAN_BYTES"), 400_000))
 # Characters of a background-job output tail searched for a terminal marker.
 JOB_TAIL_CHARS = int(_num(os.environ.get("CCAGE_AUTOCK_JOB_TAIL_CHARS"), 400))
 # Seconds after a nudge before a sentinel alone (no fresh RESUME) is accepted.
@@ -2305,25 +2324,24 @@ class Watcher:
     def _user_typed_since(self, path, when):
         """True if the HUMAN typed into this session after `when`.
 
-        Same rule as share/hooks/stop_continuation_guard.sh's
-        user_recently_typed(), asked over a different span: the hook asks "within
-        the last N seconds", this asks "since this hold was declared". A genuinely
-        typed turn carries origin.kind == "human" AND promptSource == "typed";
-        injected turns (hook feedback, teammate messages, slash-command bodies)
-        arrive as type == "user" WITHOUT them, which is why "was there a user
-        message" is the wrong question — the supervisor's own poke is one.
+        The same reader as share/hooks/stop_continuation_guard.sh's
+        user_recently_typed() (lib/ccage_typed.py), asked over a different span:
+        the hook asks "within the last N seconds", this asks "since this hold was
+        declared". A user turn or a message typed while the session worked
+        carries origin.kind == "human"; injected turns (hook feedback, teammate
+        messages, slash-command bodies) do not, which is why "was there a user
+        message" is the wrong question -- the supervisor's own poke is one.
 
         And our own keystrokes DO carry the marker (measured 2026-08-15: the
         resume nudge at 21:54:19Z was indistinguishable from a real one), so the
-        slot-scoped .injected mtime is subtracted exactly as the hook does it.
-        Without that, the supervisor's own poke would clear the hold it just
-        respected, and the fourth exit would silently be a one-tick no-op."""
-        try:
-            size = os.path.getsize(path)
-            with open(path, "rb") as fh:
-                fh.seek(max(0, size - TYPED_SCAN_BYTES))
-                lines = fh.read().decode("utf-8", "replace").splitlines()
-        except OSError:
+        slot-scoped .injected mtime is subtracted as the hook does it, and such a
+        row is skipped, not decisive. Without that, the supervisor's own poke
+        would clear the hold it just respected, and the fourth exit would
+        silently be a one-tick no-op.
+
+        An absent or unreadable reader answers False (the hold stays)."""
+        if _ccage_typed is None:
+            self._log("lib/ccage_typed.py not found; treating the hold as unanswered. Re-run install.sh")
             return False
         try:
             injected = os.path.getmtime(
@@ -2331,30 +2349,12 @@ class Watcher:
                              cwd_slug(self.cwd) + slot_suffix() + ".injected"))
         except OSError:
             injected = None
-        for line in reversed(lines):
-            if '"kind": "human"' not in line and '"kind":"human"' not in line:
-                continue
-            try:
-                row = json.loads(line)
-            except ValueError:
-                continue
-            if row.get("type") != "user":
-                continue
-            if (row.get("origin") or {}).get("kind") != "human":
-                continue
-            stamp = str(row.get("timestamp") or "")
-            try:
-                ts = datetime.datetime.fromisoformat(
-                    stamp.replace("Z", "+00:00")).timestamp()
-            except ValueError:
-                continue
-            if ts <= when:
-                return False        # newest human turn predates the hold
-            if injected is None:
-                return True
-            if abs(injected - ts) > INJECTION_TOLERANCE_S:
-                return True
-        return False
+        try:
+            return _ccage_typed.typed_since(
+                Path(path), when, injected_at=injected, tolerance_s=INJECTION_TOLERANCE_S)
+        except _ccage_typed.TypedReadError as exc:
+            self._log("%s; treating the hold as unanswered" % exc)
+            return False
 
     def _spec_is_ours(self, spec):
         """True if `spec` was written by a session that reads the SAME RESUME

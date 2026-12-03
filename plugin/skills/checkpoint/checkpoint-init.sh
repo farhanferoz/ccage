@@ -163,6 +163,37 @@ EOF
         ;;
 
     mark-done)
+        # An owner mid-conversation forbids --final (CLAUDE.md): refuse the marker while the
+        # owner typed into this session's transcript within the attended window. Added
+        # 2026-12-03: the Stop guard pushed --final at an owner who had typed 15 minutes
+        # earlier, the marker was written, and ccage-auto closed the session mid-conversation.
+        # The reading is lib/ccage_typed.py's, the same one the guard and ccage-auto use.
+        # Every decision, allow included, goes to <config>/checkpoint_mark_done.log.
+        here="$(dirname "$(readlink -f "$0")")"
+        typed_py=""
+        for cand in "$here/../../hooks/ccage_typed.py" "$here/../../../lib/ccage_typed.py" \
+                    "${CCAGE_HOOKS_DIR:-$HOME/.claude/hooks}/ccage_typed.py"; do
+            [ -f "$cand" ] && { typed_py="$cand"; break; }
+        done
+        mark_log="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/checkpoint_mark_done.log"
+        mark_note() {
+            mkdir -p "$(dirname "$mark_log")" 2>/dev/null
+            printf '%s %s %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null)" "$1" "$PWD" >> "$mark_log" 2>/dev/null || true
+        }
+        if [ -z "$typed_py" ] || ! command -v python3 >/dev/null 2>&1; then
+            mark_note "MARK-DONE-ALLOW unchecked: lib/ccage_typed.py or python3 not found"
+        else
+            typed_why="$(python3 "$typed_py" recent \
+                --config "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" --project "${CLAUDE_PROJECT_DIR:-$PWD}" 2>&1)"
+            case $? in
+                0)  mark_note "MARK-DONE-REFUSE $typed_why"
+                    printf 'NOT marked done: the owner is present (%s). Run a plain /checkpoint instead, and /checkpoint --final only once they have been away longer than the attended window\n' "$typed_why" >&2
+                    exit 3 ;;
+                1)  mark_note "MARK-DONE-ALLOW $typed_why" ;;
+                3)  mark_note "MARK-DONE-ALLOW unchecked: $typed_why" ;;
+                *)  mark_note "MARK-DONE-ALLOW unchecked: reader failed: $typed_why" ;;
+            esac
+        fi
         # Terminal done-signal for /checkpoint --final. First the end-of-work
         # audit (scripts/end_of_work_audit.py: git leftovers, junk files, heavy
         # synced folders, superseded images, stale paths). Findings refuse the

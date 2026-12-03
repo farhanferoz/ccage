@@ -128,6 +128,7 @@ setup() {
     HOME="$FAKE_HOME" "$REPO_ROOT/install.sh" --shell bash --prefix "$FAKE_HOME/.local" >/dev/null
     [ -f "$FAKE_HOME/.local/share/ccage/lib/subagent_watch.py" ]
     [ -f "$FAKE_HOME/.local/share/ccage/lib/ccb_types.py" ]
+    [ -f "$FAKE_HOME/.local/share/ccage/lib/ccage_typed.py" ]
     [ -x "$FAKE_HOME/.local/bin/ccb-report" ]
 }
 
@@ -167,6 +168,7 @@ setup() {
     # the plan-contract guard and the helper it execs sit together
     [ -x "$FAKE_HOME/.claude/hooks/plan_contract_guard.sh" ]
     [ -f "$FAKE_HOME/.claude/hooks/ccage_plan.py" ]
+    [ -f "$FAKE_HOME/.claude/hooks/ccage_typed.py" ]
     [ -f "$FAKE_HOME/.local/share/ccage/prompts/review.md" ]
 }
 

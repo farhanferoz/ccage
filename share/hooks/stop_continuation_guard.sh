@@ -48,12 +48,14 @@
 # stop. Never wedge a session on bad data.
 
 payload="$(cat 2>/dev/null || true)"
+# The typed-turn reader is lib/ccage_typed.py, installed beside this script (checkout: ../../lib).
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-python3 - "$payload" <<'PY'
+python3 - "$payload" "$here" <<'PY'
 import collections
-import datetime
 import json
 import os
+import pathlib
 import re
 import subprocess
 import sys
@@ -61,6 +63,20 @@ import tempfile
 import time
 
 MODE = os.environ.get("CCLAUDE_STOPGUARD_MODE", "enforce")
+
+# The one reader of "did the human type into this transcript" (lib/ccage_typed.py), shared with
+# bin/ccage-auto and checkpoint-init.sh mark-done. Missing means a broken install: the guard keeps
+# running and counts the session as attended (user_recently_typed), the side that never pushes
+# `--final` at a present owner.
+ccage_typed = None
+for _dir in (sys.argv[2], os.path.join(sys.argv[2], "..", "..", "lib")) if len(sys.argv) > 2 else ():
+    if os.path.isfile(os.path.join(_dir, "ccage_typed.py")):
+        sys.path.insert(0, _dir)
+        try:
+            import ccage_typed
+        except ImportError:
+            ccage_typed = None
+        break
 
 # Every window, cap and limit below is read from CCAGE_STOPGUARD_<NAME> (docs/FEATURES.md
 # lists them); the two rules shared with bin/ccage-auto read ITS variable, so the pair
@@ -99,7 +115,10 @@ SERIAL_GATE_WINDOW_S = _setting("CCAGE_STOPGUARD_SERIAL_GATE_WINDOW_S", 2700)  #
 # on firing at 08:34, 08:35, 08:43 and 08:49, telling a person sitting at the
 # keyboard that nobody was there. A window this size covers a working exchange
 # while still letting a genuinely-departed session return to unattended rules.
-ATTENDED_WINDOW_S = _setting("CCAGE_STOPGUARD_ATTENDED_WINDOW_S", 900)
+# The default lives in lib/ccage_typed.py, with the reader that applies it.
+ATTENDED_WINDOW_S = _setting(
+    "CCAGE_STOPGUARD_ATTENDED_WINDOW_S",
+    ccage_typed.DEFAULT_ATTENDED_WINDOW_S if ccage_typed else 0)
 
 # How close ccage-auto's own injection stamp must be to a "typed" turn to
 # claim it as its own rather than the user's. Wide enough for the pty write +
@@ -115,11 +134,9 @@ ATTENDED_WINDOW_S = _setting("CCAGE_STOPGUARD_ATTENDED_WINDOW_S", 900)
 # correctly.
 INJECTION_TOLERANCE_S = _setting("CCAGE_AUTOCK_INJECTION_TOLERANCE_S", 30)
 
-# Same two reads bin/ccage-auto makes, so they take ITS variables: characters of a
-# background job's output searched for a terminal marker, and the byte tail of the
-# transcript searched for the human's last typed turn.
+# The same read bin/ccage-auto makes, so it takes ITS variable: characters of a
+# background job's output searched for a terminal marker.
 JOB_TAIL_CHARS = _setting("CCAGE_AUTOCK_JOB_TAIL_CHARS", 400)
-TYPED_SCAN_BYTES = _setting("CCAGE_AUTOCK_TYPED_SCAN_BYTES", 400_000)
 # Plan documents followed from RESUME's `### Plan`, characters of the final message
 # searched for a question or a stated commitment, decision-log lines kept, and the
 # `git` probe's timeout (s).
@@ -573,63 +590,52 @@ def working_agent_names():
     return names
 
 
+def _note_typed(line):
+    """Log a typed-reader failure: at once when the log exists, else with the setting warnings."""
+    if "append_log" in globals():
+        append_log("%s %s %s" % (time.strftime("%Y-%m-%dT%H:%M:%S"), MODE.upper(), line))
+    else:
+        _SETTING_WARNINGS.append(line)
+
+
 def user_recently_typed():
     """True if the human typed into THIS session within ATTENDED_WINDOW_S.
 
     The distinction that makes this possible: a genuinely typed turn carries
-    `origin: {"kind": "human"}` and `promptSource: "typed"`. Injected turns --
-    hook feedback, teammate messages, system reminders, slash-command bodies --
-    carry neither, and they all arrive as `type: "user"` records, which is why
-    "was there a recent user message" is the wrong question. Measured on a real
-    transcript 2026-08-13: ten typed turns all carried the marker, and all
-    eighteen injected turns lacked it, with no overlap.
+    `origin: {"kind": "human"}`; so does a message typed while the session was
+    working (a queued-command attachment). Injected turns -- hook feedback,
+    teammate messages, system reminders, slash-command bodies -- carry neither,
+    and they all arrive as `type: "user"` records, which is why "was there a
+    recent user message" is the wrong question. Measured on a real transcript
+    2026-08-13: ten typed turns all carried the marker, and all eighteen
+    injected turns lacked it, with no overlap.
+
+    The reading is lib/ccage_typed.py's: back by time until a row older than the
+    window, skipping ccage-auto's own keystrokes, which carry the same marker
+    (MEASURED 2026-08-15: the resume nudge at 21:54:19Z carried origin human,
+    promptSource typed). They are found by the slot-scoped .injected marker the
+    writer (Watcher._type in bin/ccage-auto) leaves: CCAGE_SLOT lets several
+    sessions run against the SAME project concurrently, and an unscoped marker
+    would let one slot's injection mask another slot's genuine typing.
+
+    Fails open: a missing reader or an unreadable transcript counts as attended
+    (never a push of `--final` at a present owner) and one line goes to the log.
     """
-    path = os.path.join(config, "projects", slug, session_id + ".jsonl")
+    if ccage_typed is None:
+        _note_typed("TYPED-READER-MISSING lib/ccage_typed.py not found beside the hook; "
+                    "session counted as attended. Re-run install.sh")
+        return True
     try:
-        size = os.path.getsize(path)
+        injected = os.path.getmtime(os.path.join(state_dir, slug + SLOT_SUFFIX + ".injected"))
     except OSError:
-        return False
+        injected = None
     try:
-        with open(path, "rb") as f:                 # tail only; these get large
-            f.seek(max(0, size - TYPED_SCAN_BYTES))
-            lines = f.read().decode("utf-8", "replace").splitlines()
-    except OSError:
-        return False
-    for line in reversed(lines):
-        if '"kind": "human"' not in line and '"kind":"human"' not in line:
-            continue
-        try:
-            row = json.loads(line)
-        except ValueError:
-            continue
-        if row.get("type") != "user":
-            continue
-        origin = row.get("origin") or {}
-        if origin.get("kind") != "human":
-            continue
-        stamp = str(row.get("timestamp") or "")
-        try:
-            when = datetime.datetime.fromisoformat(stamp.replace("Z", "+00:00"))
-        except ValueError:
-            return False
-        age = (datetime.datetime.now(datetime.timezone.utc) - when).total_seconds()
-        if age > ATTENDED_WINDOW_S:
-            return False
-        # A typed turn within the window is only the USER's if ccage-auto did
-        # not inject it at the same moment -- both carry the identical
-        # origin/promptSource marker (MEASURED 2026-08-15: the resume nudge at
-        # 21:54:19Z carried origin: {"kind": "human"}, promptSource: "typed",
-        # same as a real keystroke). SLOT-SCOPED to match the writer
-        # (Watcher._type in bin/ccage-auto): CCAGE_SLOT lets several sessions
-        # run against the SAME project concurrently, and an unscoped marker
-        # would let one slot's injection mask another slot's genuine typing.
-        try:
-            injected = os.path.getmtime(
-                os.path.join(state_dir, slug + SLOT_SUFFIX + ".injected"))
-        except OSError:
-            return True
-        return abs(injected - when.timestamp()) > INJECTION_TOLERANCE_S
-    return False
+        return ccage_typed.typed_within(
+            pathlib.Path(TRANSCRIPT), ATTENDED_WINDOW_S, injected_at=injected,
+            tolerance_s=INJECTION_TOLERANCE_S)
+    except ccage_typed.TypedReadError as exc:
+        _note_typed("TYPED-READ-FAILED %s; session counted as attended" % exc)
+        return True
 
 
 def serial_gate_active():

@@ -499,6 +499,21 @@ def annotation_verdict(item: Item, plan: Path, project: Project) -> Verdict:
 
 # ---- guard ----------------------------------------------------------------
 
+def queued_command(row: dict) -> dict | None:
+    """The attachment of a queued-command row (a message sent while the session was working:
+    the owner's own, a task notification, a --say), else None. The one place the row shape is read.
+    measured 2026-11-07: {"type": "attachment", "attachment": {"type": "queued_command",
+    "prompt": ..., "origin": {"kind": "human"}}}; task notifications arrive the same way with
+    origin kind "task-notification"."""
+    att = row.get("attachment") if row.get("type") == "attachment" else None
+    return att if isinstance(att, dict) and att.get("type") == "queued_command" else None
+
+
+def human_origin(entry: dict) -> bool:
+    """True when a transcript row or queued-command attachment carries origin kind "human"."""
+    return (entry.get("origin") or {}).get("kind") == "human"
+
+
 def user_texts(transcript: Path) -> list[str] | None:
     """Text the owner typed: user turns, and messages typed while the session was working
     (queued-command attachments of human origin); never tool results, meta, a compaction
@@ -513,12 +528,9 @@ def user_texts(transcript: Path) -> list[str] | None:
             d = json.loads(line)
         except ValueError:
             continue
-        att = d.get("attachment") if d.get("type") == "attachment" else None
-        if isinstance(att, dict) and att.get("type") == "queued_command":
-            # measured 2026-11-07: an owner's mid-turn message is {"type": "attachment",
-            # "attachment": {"type": "queued_command", "prompt": ..., "origin": {"kind": "human"}}};
-            # task notifications arrive the same way with origin kind "task-notification".
-            if (att.get("origin") or {}).get("kind") == "human":
+        att = queued_command(d)
+        if att is not None:
+            if human_origin(att):
                 content = att.get("prompt")
                 texts += [content] if isinstance(content, str) else [
                     b.get("text", "") for b in (content if isinstance(content, list) else [])

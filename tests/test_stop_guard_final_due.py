@@ -8,13 +8,18 @@ whose RESUME names the plan. `ccage-watch` is kept off PATH, so a `job` carrier 
 waiter alone (the guard takes unreadable watchers as live, logged); the waiter is a running shell task
 in the Stop payload whose command names the job id.
 """
+import datetime
 import json
 import os
 import re
 import subprocess
 import tempfile
+import time
+from pathlib import Path
 
 import pytest
+
+from lib import ccage_typed
 
 BLOCK_MARKER = '"decision": "block"'
 # The repo's own copy (install.sh copies it over ~/.claude/hooks); a mutation check points
@@ -43,14 +48,28 @@ WORKER = {"id": "a1", "name": "worker-y", "type": "subagent", "status": "running
 REPLY_WAIT = "Both jobs are queued; 8987300 is the scoring job, and its read decides B2."
 
 
-def run(plan, tasks, reply=REPLY_WAIT, marker=False, serial_gate=False):
+def run(plan, tasks, reply=REPLY_WAIT, marker=False, serial_gate=False, transcript=None, injected_ago=None, guard=None, log_lines=None):
     """(blocked, stdout) of a plain stop of a project governed by PLAN while TASKS run.
 
     SERIAL_GATE writes the session's serial-gate marker, which stands down the idle-with-subagents trigger, so a
-    stop with a running agent reaches trigger 7 and its own exclusion of agent carriers is what decides."""
+    stop with a running agent reaches trigger 7 and its own exclusion of agent carriers is what decides.
+    TRANSCRIPT is a function of `now` returning the session transcript's rows; INJECTED_AGO leaves ccage-auto's
+    `.injected` marker with that mtime. GUARD runs another copy of the guard; LOG_LINES, a list, receives the
+    guard's log lines."""
     with tempfile.TemporaryDirectory() as tmp:
         project = os.path.join(tmp, "proj")
         os.makedirs(project)
+        if transcript is not None:
+            slug = re.sub(r"[^A-Za-z0-9]", "-", project)
+            now = time.time()
+            os.makedirs(os.path.join(tmp, "projects", slug))
+            with open(os.path.join(tmp, "projects", slug, "s-final-due.jsonl"), "w") as f:
+                f.writelines(json.dumps(r) + "\n" for r in transcript(now))
+            if injected_ago is not None:
+                os.makedirs(os.path.join(tmp, "stop_guard_state"))
+                mark = os.path.join(tmp, "stop_guard_state", slug + ".injected")
+                open(mark, "w").close()
+                os.utime(mark, (now - injected_ago, now - injected_ago))
         with open(os.path.join(project, "plan.md"), "w") as f:
             f.write(plan)
         with open(os.path.join(project, "RESUME.md"), "w") as f:
@@ -67,9 +86,12 @@ def run(plan, tasks, reply=REPLY_WAIT, marker=False, serial_gate=False):
         env.pop("CCAGE_SLOT", None)
         payload = {"session_id": "s-final-due", "cwd": project, "last_assistant_message": reply,
                    "background_tasks": tasks}
-        r = subprocess.run(["bash", GUARD], input=json.dumps(payload), capture_output=True, text=True,
+        r = subprocess.run(["bash", guard or GUARD], input=json.dumps(payload), capture_output=True, text=True,
                            env=env, timeout=60)
         out = r.stdout or ""
+        if log_lines is not None:
+            log = os.path.join(tmp, "stop_continuation_guard.log")
+            log_lines += Path(log).read_text().splitlines() if os.path.exists(log) else []
         return BLOCK_MARKER in out, out
 
 
@@ -94,3 +116,102 @@ def test_final_due(name, plan, tasks, reply, marker, gate, expect, must):
     got, out = run(plan, tasks, reply, marker, gate)
     assert got == expect, name
     assert must is None or must in out, name
+
+
+# ---- who counts as present: the reader behind trigger 7's "the owner has not typed recently" ----
+# Incident 2026-12-03 (autocast-private): the guard pushed --final at an owner who had typed 14 minutes
+# earlier. The old reader read a 400 KB byte tail (the owner's turn was ~550 KB back), took only
+# `type: user` rows (the owner's mid-turn messages are queued-command attachments), and stopped at the
+# newest human-origin row, which was another session's --say injection.
+
+def _iso(epoch):
+    return datetime.datetime.fromtimestamp(epoch, datetime.timezone.utc).isoformat()
+
+
+def _owner_row(epoch, how):
+    stamp = _iso(epoch)
+    if how == "typed":
+        return {"type": "user", "origin": {"kind": "human"}, "promptSource": "typed", "timestamp": stamp,
+                "message": {"content": "go on"}}
+    origin = {"kind": "human"} if how == "queued" else {"kind": "task-notification", "producer": "session-task"}
+    return {"type": "attachment", "timestamp": stamp,
+            "attachment": {"type": "queued_command", "prompt": "go on", "origin": origin}}
+
+
+def _transcript(owner, filler_bytes, injected):
+    """Rows for a session: the owner's rows (seconds ago, shape), FILLER_BYTES of tool output spread over the
+    last 13 minutes after them, and a human-origin injection 20 s ago when INJECTED."""
+    def rows(now):
+        out = [_owner_row(now - ago, how) for ago, how in owner]
+        n = filler_bytes // 10_000
+        out += [{"type": "assistant", "timestamp": _iso(now - 780 + 760 * i / max(n, 1)),
+                 "message": {"content": [{"type": "text", "text": "x" * 10_000}]}} for i in range(n)]
+        if injected:
+            out.append(_owner_row(now - 20, "typed"))
+        return sorted(out, key=lambda r: r["timestamp"])
+    return rows
+
+
+PRESENCE = [
+    # (name, owner rows, filler bytes, injection last, final is due)
+    ("replay: owner typed 14 min ago, 600 KB of tool rows, a --say injection last",
+     [(840, "typed")], 600_000, True, False),
+    ("control: the same session without the owner's turn is unattended", [], 600_000, True, True),
+    ("an owner's message typed mid-turn (a queued-command attachment) counts", [(300, "queued")], 600_000, True, False),
+    ("a task notification queued mid-turn is not the owner", [(300, "task")], 600_000, True, True),
+    ("the owner's turn is older than the window", [(1200, "typed")], 600_000, False, True),
+    ("an injection newest does not hide the owner's turn before it", [(300, "typed")], 0, True, False),
+]
+
+
+@pytest.mark.parametrize("name, owner, filler, injected, due", PRESENCE, ids=[c[0] for c in PRESENCE])
+def test_presence_reader(name, owner, filler, injected, due):
+    got, out = run(PLAN_JOBS, [WAITER], transcript=_transcript(owner, filler, injected),
+                   injected_ago=20 if injected else None)
+    assert got == due, name
+    assert ("/checkpoint --final" in out) == due, name
+
+
+def test_reader_crosses_chunk_boundaries(tmp_path):
+    """The backward read joins a row split by a chunk edge and a row longer than a chunk."""
+    now = time.time()
+    rows = [_owner_row(now - 100, "typed")]
+    rows += [{"type": "assistant", "timestamp": _iso(now - 90 + i), "message": {"content": "y" * (500 + 37 * i)}}
+             for i in range(60)]
+    rows.append({"type": "assistant", "timestamp": _iso(now - 20), "message": {"content": "z" * 50_000}})
+    path = tmp_path / "t.jsonl"
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    assert ccage_typed.last_typed_at(path, now - 900, chunk_bytes=4096) == pytest.approx(now - 100, abs=1e-3)
+    assert ccage_typed.last_typed_at(path, now - 50, chunk_bytes=4096) is None
+
+
+REAL_TRANSCRIPT = Path("/home/ff235/.claude-autocast-private/projects/-home-ff235-dev-turing-autocast-private/"
+                       "b8656356-d8fc-4122-82cc-58ca42c94544.jsonl")
+
+
+@pytest.mark.skipif(not REAL_TRANSCRIPT.exists(), reason="the incident transcript is not on this machine")
+def test_incident_transcript_reads_attended(tmp_path):
+    """The real incident, cut at the first guard block (09:01:20Z): the owner's last message was typed
+    mid-turn at 08:49:55Z, the newest human-origin rows are the automl session's --say at 09:00:28Z/09:00:40Z
+    (the marker sits at the second), and the owner's last plain turn is ~550 KB back."""
+    cut = tmp_path / "cut.jsonl"
+    with REAL_TRANSCRIPT.open("rb") as src, cut.open("wb") as dst:
+        for line in src:
+            if json.loads(line).get("timestamp", "") > "2026-12-03T09:01:20":
+                break
+            dst.write(line)
+    at = lambda stamp: datetime.datetime.fromisoformat(stamp).timestamp()
+    got = ccage_typed.last_typed_at(cut, at("2026-12-03T09:01:20+00:00") - 900,
+                                    injected_at=at("2026-12-03T09:00:40.716+00:00"))
+    assert got == pytest.approx(at("2026-12-03T08:49:55.507+00:00"), abs=1e-3)
+
+
+def test_missing_reader_counts_as_attended(tmp_path):
+    """A guard installed without lib/ccage_typed.py fails open: no --final push, one log line naming the remedy."""
+    lone = tmp_path / "hooks" / "stop_continuation_guard.sh"
+    lone.parent.mkdir()
+    lone.write_text(Path(GUARD).read_text())
+    log = []
+    got, _ = run(PLAN_JOBS, [WAITER], guard=str(lone), log_lines=log)
+    assert got is False
+    assert any("TYPED-READER-MISSING" in line and "install.sh" in line for line in log)

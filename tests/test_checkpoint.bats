@@ -6,11 +6,27 @@
 bats_require_minimum_version 1.5.0
 
 HELPER="$BATS_TEST_DIRNAME/../plugin/skills/checkpoint/checkpoint-init.sh"
+load helpers
 
 setup() {
     REPO="$BATS_TEST_TMPDIR/repo"
     mkdir -p "$REPO"
     unset CCAGE_SLOT
+    # mark-done reads the session's transcript: point it at an empty config dir, never the real one.
+    CFG="$BATS_TEST_TMPDIR/cfg"
+    mkdir -p "$CFG"
+    export CLAUDE_CONFIG_DIR="$CFG" CLAUDE_PROJECT_DIR="$REPO" CLAUDE_CODE_SESSION_ID=sess-md
+}
+
+# A session transcript for $REPO with one owner-typed row $1 seconds ago.
+typed_ago() {
+    local d; d="$CFG/projects/$(oracle_slug "$REPO")"
+    mkdir -p "$d"
+    python3 - "$d/sess-md.jsonl" "$1" <<'PY'
+import datetime, json, sys, time
+stamp = datetime.datetime.fromtimestamp(time.time() - float(sys.argv[2]), datetime.timezone.utc).isoformat()
+open(sys.argv[1], "w").write(json.dumps({"type": "user", "origin": {"kind": "human"}, "timestamp": stamp}) + "\n")
+PY
 }
 
 in_repo() { ( cd "$REPO" && "$@" ); }
@@ -165,6 +181,38 @@ repo_git() { git -C "$REPO" -c user.name=t -c user.email=t@example.invalid "$@";
     CHECKPOINT_AUDIT_ACCEPT="kept on purpose" run in_repo bash "$cfg/skills/checkpoint/checkpoint-init.sh" mark-done
     [ "$status" -eq 0 ]
     grep -q 'audit findings accepted: kept on purpose' "$REPO/.ccage-session-done"
+}
+
+@test "mark-done refuses the marker while the owner typed within the window, allows it outside, logs both" {
+    ( cd "$REPO" && git init -q )
+    typed_ago 60
+    run in_repo bash "$HELPER" mark-done
+    [ "$status" -eq 3 ]
+    [ ! -f "$REPO/.ccage-session-done" ]
+    [[ "$output" == *"plain /checkpoint"* ]]
+    [[ "$output" != *"CCAGE_"* && "$output" != *"ACCEPT"* ]]
+    grep -q "MARK-DONE-REFUSE" "$CFG/checkpoint_mark_done.log"
+    typed_ago 2000
+    run in_repo bash "$HELPER" mark-done
+    [ "$status" -eq 0 ]
+    [ -f "$REPO/.ccage-session-done" ]
+    grep -q "MARK-DONE-ALLOW owner has not typed" "$CFG/checkpoint_mark_done.log"
+}
+
+@test "mark-done with no transcript allows the marker and logs that it was unchecked" {
+    run in_repo bash "$HELPER" mark-done
+    [ "$status" -eq 0 ]
+    [ -f "$REPO/.ccage-session-done" ]
+    grep -q "MARK-DONE-ALLOW unchecked: no transcript" "$CFG/checkpoint_mark_done.log"
+}
+
+@test "mark-done: ccage-auto's own injected keystroke does not count as the owner" {
+    typed_ago 20
+    mkdir -p "$CFG/stop_guard_state"
+    touch "$CFG/stop_guard_state/$(oracle_slug "$REPO").injected"
+    run in_repo bash "$HELPER" mark-done
+    [ "$status" -eq 0 ]
+    [ -f "$REPO/.ccage-session-done" ]
 }
 
 @test "mark-done is idempotent: re-run does not duplicate the exclude line" {

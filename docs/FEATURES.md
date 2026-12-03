@@ -846,7 +846,6 @@ Every duration, window, cap and count the tools use is a variable with today's v
 | `CCAGE_AUTOCK_GIT_TIMEOUT_S` | `5` | Timeout (s) of the `git rev-parse` that excludes the control file. |
 | `CCAGE_AUTOCK_TAIL_MAX_BYTES` | `524288` | Bytes read from the end of the transcript to find the latest usage. |
 | `CCAGE_AUTOCK_WORK_SCAN_BYTES` | `200000` | Bytes read from the end of the transcript to see whether a tool call followed a hold. |
-| `CCAGE_AUTOCK_TYPED_SCAN_BYTES` | `400000` | Bytes read from the end of the transcript to see whether the human typed since a hold. Also read by `stop_continuation_guard.sh`. |
 | `CCAGE_AUTOCK_JOB_TAIL_CHARS` | `400` | Characters of a background job's output searched for a terminal marker. Also read by `stop_continuation_guard.sh`. |
 | `CCAGE_AUTOCK_CONFIRM_FALLBACK_S` | `20` | Seconds after a nudge before the sentinel alone (no fresh RESUME) confirms the checkpoint. |
 | `CCAGE_AUTOCK_INTERRUPT_SETTLE` | `0.5` | Seconds to settle after the Escape that interrupts a running turn. |
@@ -915,7 +914,9 @@ Every duration, window, cap and count the tools use is a variable with today's v
 
 ### Stop guard (`CCAGE_STOPGUARD_*`)
 
-`share/hooks/stop_continuation_guard.sh`. A value that is not a non-negative number is ignored, the default is used and one `SETTING-IGNORED` line goes to `stop_continuation_guard.log`. (`CCLAUDE_STOPGUARD_MODE` and `CCLAUDE_STOPGUARD_MAX` are older and unchanged.) The hook also reads `CCAGE_AUTOCK_INJECTION_TOLERANCE_S`, `CCAGE_AUTOCK_TYPED_SCAN_BYTES` and `CCAGE_AUTOCK_JOB_TAIL_CHARS` above.
+`share/hooks/stop_continuation_guard.sh`. A value that is not a non-negative number is ignored, the default is used and one `SETTING-IGNORED` line goes to `stop_continuation_guard.log`. (`CCLAUDE_STOPGUARD_MODE` and `CCLAUDE_STOPGUARD_MAX` are older and unchanged.) The hook also reads `CCAGE_AUTOCK_INJECTION_TOLERANCE_S` and `CCAGE_AUTOCK_JOB_TAIL_CHARS` above.
+
+"Did the owner type" is one reader, `lib/ccage_typed.py`, used by this hook (is the session attended), by `ccage-auto` (did the owner answer a hold) and by `checkpoint-init.sh mark-done` (which refuses the `--final` marker while the owner typed within `CCAGE_STOPGUARD_ATTENDED_WINDOW_S`, naming a plain `/checkpoint` as the remedy, and logs every decision to `checkpoint_mark_done.log` in the config directory). It reads the transcript backwards, in chunks, until a row older than the window: there is no byte cap (the old `CCAGE_AUTOCK_TYPED_SCAN_BYTES` is retired and ignored). A user turn and a message typed while the session was working both count; a row within `CCAGE_AUTOCK_INJECTION_TOLERANCE_S` of `ccage-auto`'s own newest injection is skipped and the scan goes on to earlier rows. If the reader is missing or the transcript unreadable, the session counts as attended and one line goes to the guard log.
 
 What is still running comes from the Stop payload's `background_tasks` when Claude Code sends it, and from the job files on disk otherwise. A `subagent` task feeds the idle-subagents check, and any other running task counts as a background job that needs a watcher, except a `teammate`: the payload reports an idle teammate as running, so teammates feed neither check. Each decision line in the log ends with `kinds=`, the running tasks counted by type (`unknown` when the list was inferred from disk).
 
@@ -923,7 +924,7 @@ What is still running comes from the Stop payload's `background_tasks` when Clau
 |---|---|---|
 | `CCAGE_STOPGUARD_LIVE_WINDOW_S` | `180` | Seconds a subagent transcript may be untouched and still count as alive. |
 | `CCAGE_STOPGUARD_SERIAL_GATE_WINDOW_S` | `2700` | Seconds a declared serial gate stays valid. |
-| `CCAGE_STOPGUARD_ATTENDED_WINDOW_S` | `900` | Seconds after the human last typed during which the session counts as attended. |
+| `CCAGE_STOPGUARD_ATTENDED_WINDOW_S` | `900` | Seconds after the human last typed during which the session counts as attended. Also read by `lib/ccage_typed.py` for `checkpoint-init.sh mark-done`. |
 | `CCAGE_STOPGUARD_STALE_JOB_S` | `86400` | Age (s) past which an unmarked background-job output stops counting as live. |
 | `CCAGE_STOPGUARD_MAX_SNAPSHOT` | `200` | Cap on scratchpad entries in the parked record. |
 | `CCAGE_STOPGUARD_MAX_PLAN_REFS` | `5` | Plan documents followed from RESUME's `### Plan`. |

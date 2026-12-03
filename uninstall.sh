@@ -56,7 +56,7 @@ if [ -f "$ask_guard" ]; then
     run rm -f "$ask_guard"
     printf 'removed %s\n' "$ask_guard"
 fi
-for f in "$prefix/share/ccage/lib/ccage_plan.py" "$prefix/share/ccage/lib/ccb_types.py" \
+for f in "$prefix/share/ccage/lib/ccage_plan.py" "$prefix/share/ccage/lib/ccage_typed.py" "$prefix/share/ccage/lib/ccb_types.py" \
          "$prefix/share/ccage/lib/subagent_watch.py" "$prefix/share/ccage/prompts/review.md"; do
     if [ -f "$f" ]; then run rm -f "$f"; printf 'removed %s\n' "$f"; fi
 done
@@ -120,7 +120,7 @@ fi
 
 # Session-docs assets (Phase 7): hooks, /checkpoint skill, CLAUDE.md anchor.
 hooks_dir="${CCAGE_HOOKS_DIR:-$HOME/.claude/hooks}"
-for f in "$hooks_dir/resume_autoload.sh" "$hooks_dir/session_doc_chunk.sh" "$hooks_dir/resume_budget_check.sh" "$hooks_dir/plan_contract_guard.sh" "$hooks_dir/ccage_plan.py" "$hooks_dir/ccage-statusline-tee.sh" "$hooks_dir/lib/plan_docs.sh" "$hooks_dir/stop_continuation_guard.sh"; do
+for f in "$hooks_dir/resume_autoload.sh" "$hooks_dir/session_doc_chunk.sh" "$hooks_dir/resume_budget_check.sh" "$hooks_dir/plan_contract_guard.sh" "$hooks_dir/ccage_plan.py" "$hooks_dir/ccage_typed.py" "$hooks_dir/ccage-statusline-tee.sh" "$hooks_dir/lib/plan_docs.sh" "$hooks_dir/stop_continuation_guard.sh"; do
     if [ -f "$f" ]; then run rm -f "$f"; printf 'removed %s\n' "$f"; fi
 done
 # lib/ may hold other files (the status line keeps its own); remove it only when empty.

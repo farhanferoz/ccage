@@ -17,7 +17,7 @@
 #   ~/.claude/hooks/resume_autoload.sh      — SessionStart auto-read hook
 #   ~/.claude/hooks/session_doc_chunk.sh    — SessionStart doc-part hook
 #   ~/.claude/hooks/resume_budget_check.sh  — PostToolUse RESUME budget guard
-#   ~/.claude/hooks/plan_contract_guard.sh  — PreToolUse plan-contract guard (+ ccage_plan.py)
+#   ~/.claude/hooks/plan_contract_guard.sh  — PreToolUse plan-contract guard (+ ccage_plan.py, ccage_typed.py)
 #   <share-from>/skills/checkpoint/         — /checkpoint skill (reaches cages
 #                                             via the existing skills symlink)
 #   ~/.claude/CLAUDE.md                     — short session-continuity anchor
@@ -166,6 +166,8 @@ if [ "$install_cli" = 1 ]; then
     # `ccage plan-report` / `ccage review`: the plan-contract helper and the review prompt.
     # bin/ccage finds them at $CCAGE_LIB/lib and $CCAGE_LIB/prompts in an installed layout.
     install_file "$REPO_ROOT/lib/ccage_plan.py"          "$prefix/share/ccage/lib/ccage_plan.py"
+    # The typed-turn reader bin/ccage-auto imports (lib/ccage_typed.py; it needs ccage_plan.py beside it).
+    install_file "$REPO_ROOT/lib/ccage_typed.py"         "$prefix/share/ccage/lib/ccage_typed.py"
     install_file "$REPO_ROOT/share/prompts/review.md"    "$prefix/share/ccage/prompts/review.md"
 
     # ccage-auto's AskUserQuestion guard goes to the fixed hooks path (like the
@@ -218,6 +220,9 @@ if [ "$install_session_docs" = 1 ]; then
     # its logic is lib/ccage_plan.py, installed beside it.
     install_file "$REPO_ROOT/share/hooks/plan_contract_guard.sh" "$hooks_dir/plan_contract_guard.sh" 0755
     install_file "$REPO_ROOT/lib/ccage_plan.py"                  "$hooks_dir/ccage_plan.py"          0644
+    # The Stop guard and checkpoint-init.sh mark-done read "did the owner type" with
+    # lib/ccage_typed.py (it imports ccage_plan.py), installed beside the hooks.
+    install_file "$REPO_ROOT/lib/ccage_typed.py"                 "$hooks_dir/ccage_typed.py"         0644
     # resume_autoload.sh sources this at runtime (shared with the status line).
     install_file "$REPO_ROOT/share/hooks/lib/plan_docs.sh"       "$hooks_dir/lib/plan_docs.sh"       0644
 
