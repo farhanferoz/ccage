@@ -48,14 +48,15 @@ WORKER = {"id": "a1", "name": "worker-y", "type": "subagent", "status": "running
 REPLY_WAIT = "Both jobs are queued; 8987300 is the scoring job, and its read decides B2."
 
 
-def run(plan, tasks, reply=REPLY_WAIT, marker=False, serial_gate=False, transcript=None, injected_ago=None, guard=None, log_lines=None):
+def run(plan, tasks, reply=REPLY_WAIT, marker=False, serial_gate=False, transcript=None, injected_ago=None, guard=None, log_lines=None,
+        extra_env=None):
     """(blocked, stdout) of a plain stop of a project governed by PLAN while TASKS run.
 
     SERIAL_GATE writes the session's serial-gate marker, which stands down the idle-with-subagents trigger, so a
     stop with a running agent reaches trigger 7 and its own exclusion of agent carriers is what decides.
     TRANSCRIPT is a function of `now` returning the session transcript's rows; INJECTED_AGO leaves ccage-auto's
     `.injected` marker with that mtime. GUARD runs another copy of the guard; LOG_LINES, a list, receives the
-    guard's log lines."""
+    guard's log lines. EXTRA_ENV is added to the guard's environment (a job-end command, say)."""
     with tempfile.TemporaryDirectory() as tmp:
         project = os.path.join(tmp, "proj")
         os.makedirs(project)
@@ -84,6 +85,8 @@ def run(plan, tasks, reply=REPLY_WAIT, marker=False, serial_gate=False, transcri
                    CLAUDE_PROJECT_DIR=project, PATH=PATH_NO_WATCH)
         env.pop("CCAGE_AUTONOMOUS", None)
         env.pop("CCAGE_SLOT", None)
+        env.pop("CCAGE_STOPGUARD_JOB_END_CMD", None)   # the machine's real queue reader must not reach a test
+        env.update(extra_env or {})
         payload = {"session_id": "s-final-due", "cwd": project, "last_assistant_message": reply,
                    "background_tasks": tasks}
         r = subprocess.run(["bash", guard or GUARD], input=json.dumps(payload), capture_output=True, text=True,
@@ -249,6 +252,45 @@ def test_second_incident_transcript_reads_attended():
     got = ccage_typed.last_typed_at(SECOND_INCIDENT, _at("2026-12-03T13:35:20+00:00") - 900,
                                     injected_at=_at("2026-12-03T09:42:04+00:00"))
     assert got == pytest.approx(_at("2026-12-03T13:24:21.757+00:00"), abs=1e-3)
+
+
+def _end_cmd(tmp_path, rows):
+    """A job-end command printing ROWS ((job id, seconds from now) pairs) as "<id> <ISO UTC>" lines."""
+    now = time.time()
+    body = "".join("echo %s %s\n" % (job, datetime.datetime.fromtimestamp(now + ahead, datetime.timezone.utc)
+                                        .strftime("%Y-%m-%dT%H:%M:%SZ")) for job, ahead in rows)
+    path = tmp_path / "job_ends.sh"
+    path.write_text("#!/bin/sh\n" + body)
+    path.chmod(0o755)
+    return {"CCAGE_STOPGUARD_JOB_END_CMD": str(path)}
+
+
+def _plan_stating_end(ahead_s):
+    """PLAN_JOBS with B2's Carrier line stating the job's end AHEAD_S seconds from now."""
+    stamp = datetime.datetime.fromtimestamp(time.time() + ahead_s, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
+    return PLAN_JOBS.replace("Carrier: job 8987300", "Carrier: job 8987300 (ends %s)" % stamp)
+
+
+WAIT_LENGTH = [
+    # (name, plan, queue rows (job, seconds ahead), final is due, log line it must write)
+    ("the queue puts the job's end 10 min away: a short wait, no --final push", lambda: PLAN_JOBS,
+     [("8987300", 600)], False, "FINAL-HELD-SHORT-WAIT"),
+    ("the queue puts the job's end 3 h away: a long wait, --final is due", lambda: PLAN_JOBS,
+     [("8987300", 3 * 3600)], True, "FINAL-WAIT-LONG"),
+    ("the queue knows no end (no time limit): counts as long, --final is due", lambda: PLAN_JOBS,
+     [], True, "none known"),
+    ("the item states an end 20 min away, the queue's limit is 5 h: the stated end wins, no push",
+     lambda: _plan_stating_end(1200), [("8987300", 5 * 3600)], False, "FINAL-HELD-SHORT-WAIT"),
+]
+
+
+@pytest.mark.parametrize("name, plan, rows, due, logged", WAIT_LENGTH, ids=[c[0] for c in WAIT_LENGTH])
+def test_final_due_needs_a_long_wait(tmp_path, name, plan, rows, due, logged):
+    lines = []
+    got, out = run(plan(), [WAITER], extra_env=_end_cmd(tmp_path, rows), log_lines=lines)
+    assert got == due, name
+    assert ("/checkpoint --final" in out) == due, name
+    assert any(logged in ln for ln in lines), (name, lines[-3:])
 
 
 def test_missing_reader_counts_as_attended(tmp_path):

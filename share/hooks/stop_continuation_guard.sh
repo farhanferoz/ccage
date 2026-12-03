@@ -1499,6 +1499,85 @@ _final_due = (
     and not (project and os.path.exists(os.path.join(project, FINAL_MARKER)))
     and not user_recently_typed()
 )
+# A SHORT WAIT IS NOT A STAND-DOWN (3 Dec 2026; owner 'y' to "Should the close also require the
+# soonest-ending job to be at least an hour away, and otherwise keep the session waiting with its
+# in-session waiter? Where no end time is known, the job counts as long"). Nothing wakes a closed
+# session when a job ends (ccage-watch never launches one), so closing over a job that ends in ten
+# minutes loses hours. Each job carrier's end: an `ends <YYYY-MM-DDTHH:MM[:SS]Z>` written in the item's
+# own Carrier line (its stated estimate), else the queue's end from CCAGE_STOPGUARD_JOB_END_CMD (run
+# with the job ids as arguments; prints "<id> <ISO UTC>" lines), else unknown, which counts as long.
+FINAL_MIN_WAIT_S = _setting("CCAGE_STOPGUARD_FINAL_MIN_WAIT_S", 3600)
+JOB_END_CMD = os.environ.get("CCAGE_STOPGUARD_JOB_END_CMD", "").strip()
+JOB_END_TIMEOUT_S = _setting("CCAGE_STOPGUARD_JOB_END_TIMEOUT_S", 60)
+STATED_END = re.compile(r"\bends\s+(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?Z)")
+JOB_END_FIELDS = 2  # "<id> <ISO UTC>": the format CCAGE_STOPGUARD_JOB_END_CMD must print
+CARRIED_JOB = re.compile(r"^job_(\d+(?:_\d+)?)")
+
+
+def _utc_epoch(stamp):
+    """Epoch seconds of an ISO-8601 UTC stamp ending in Z, None if unparseable."""
+    import datetime
+    try:
+        return datetime.datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def queue_job_ends(job_ids):
+    """{job id: end epoch} from CCAGE_STOPGUARD_JOB_END_CMD; {} (logged) when unset or unreadable."""
+    if not JOB_END_CMD or not job_ids:
+        append_log("%s %s JOB-ENDS unread: %s" % (time.strftime("%Y-%m-%dT%H:%M:%S"), MODE.upper(),
+                   "CCAGE_STOPGUARD_JOB_END_CMD unset" if not JOB_END_CMD else "no job ids"))
+        return {}
+    try:
+        r = subprocess.run(JOB_END_CMD.split() + sorted(job_ids), capture_output=True, text=True,
+                           timeout=JOB_END_TIMEOUT_S)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        append_log("%s %s JOB-ENDS unread: %s" % (time.strftime("%Y-%m-%dT%H:%M:%S"), MODE.upper(), exc))
+        return {}
+    ends = {}
+    for line in r.stdout.splitlines():
+        parts = line.split()
+        if len(parts) == JOB_END_FIELDS and parts[0] in job_ids and _utc_epoch(parts[1]) is not None:
+            ends[parts[0]] = _utc_epoch(parts[1])
+    return ends
+
+
+def soonest_job_end():
+    """(seconds until the soonest known end, item id, job id), or None when no carried job's end is
+    known (then every wait counts as long). Reads the item's stated end first, then the queue."""
+    blocks = {b["id"]: b["block"] for b in _boxes}
+    jobs = {}
+    for entry in CARRIED_LOG:
+        bid, tok = entry.split(":", 1)
+        m = CARRIED_JOB.match(tok)
+        if m:
+            jobs[bid] = m.group(1)
+    stated = {}
+    for bid in jobs:
+        for line in CARRIER_LINE.findall(blocks.get(bid, "")):
+            found = STATED_END.search(line)
+            if found and _utc_epoch(found.group(1)) is not None:
+                stated[bid] = _utc_epoch(found.group(1))
+    queue = queue_job_ends({j for b, j in jobs.items() if b not in stated})
+    known = [((stated[b] if b in stated else queue[j]) - time.time(), b, j)
+             for b, j in jobs.items() if b in stated or j in queue]
+    return min(known) if known else None
+
+
+if _final_due:
+    _soonest = soonest_job_end()
+    if _soonest is not None and _soonest[0] < FINAL_MIN_WAIT_S:
+        append_log("%s %s FINAL-HELD-SHORT-WAIT item %s job %s ends in %.0f min (< %.0f min): no --final push"
+                   % (time.strftime("%Y-%m-%dT%H:%M:%S"), MODE.upper(), _soonest[1], _soonest[2],
+                      _soonest[0] / 60, FINAL_MIN_WAIT_S / 60))
+        _final_due = False
+    else:
+        append_log("%s %s FINAL-WAIT-LONG soonest known end: %s" % (
+            time.strftime("%Y-%m-%dT%H:%M:%S"), MODE.upper(),
+            "none known (all count as long)" if _soonest is None
+            else "item %s job %s in %.0f min" % (_soonest[1], _soonest[2], _soonest[0] / 60)))
+
 if _final_due:
     reason = (
         "Nothing is workable now: every open item of %s waits on a job (%s). The drill says "

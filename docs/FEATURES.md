@@ -925,6 +925,9 @@ What is still running comes from the Stop payload's `background_tasks` when Clau
 | `CCAGE_STOPGUARD_LIVE_WINDOW_S` | `180` | Seconds a subagent transcript may be untouched and still count as alive. |
 | `CCAGE_STOPGUARD_SERIAL_GATE_WINDOW_S` | `2700` | Seconds a declared serial gate stays valid. |
 | `CCAGE_STOPGUARD_ATTENDED_WINDOW_S` | `900` | Seconds after the human last typed during which the session counts as attended. Also read by `lib/ccage_typed.py` for `checkpoint-init.sh mark-done`. |
+| `CCAGE_STOPGUARD_FINAL_MIN_WAIT_S` | `3600` | The Stop guard pushes `/checkpoint --final` only when the soonest-ending job that carries a plan item is at least this many seconds away; a shorter wait keeps the session, whose in-session waiter wakes it. A job's end is an `ends <YYYY-MM-DDTHH:MM[:SS]Z>` in the item's `Carrier:` line, else the queue's (below), else unknown, which counts as long. Each decision is logged (`FINAL-HELD-SHORT-WAIT`, `FINAL-WAIT-LONG`). |
+| `CCAGE_STOPGUARD_JOB_END_CMD` | unset | Command (split on spaces, job ids appended) that prints `<id> <ISO-8601 UTC>` per job whose end the queues know. Unset: no queue ends, so only stated ends can hold a push. |
+| `CCAGE_STOPGUARD_JOB_END_TIMEOUT_S` | `60` | Time limit on that command; past it, no queue ends are used and a line is logged. |
 | `CCAGE_TYPED_REORDER_S` | `7200` | Seconds a transcript row's stamp may lag rows appended before it; the typed-turn reader scans back this far past the attended window. Measured worst lag 4,293 s (2026-12-03, 300 transcripts). |
 | `CCAGE_STOPGUARD_STALE_JOB_S` | `86400` | Age (s) past which an unmarked background-job output stops counting as live. |
 | `CCAGE_STOPGUARD_MAX_SNAPSHOT` | `200` | Cap on scratchpad entries in the parked record. |
