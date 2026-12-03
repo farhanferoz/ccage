@@ -456,3 +456,23 @@ fill() { head -c "$1" /dev/zero | tr '\0' x > "$2"; }   # $1 bytes of filler -> 
     PATH="$shim" CCAGE_TIER_BUDGET_BYTES=1500 run emit "$HOME/.claude/CLAUDE.md"
     [ "$status" -eq 2 ]
 }
+
+# A decision leaves DECISIONS.md once one line records its retirement in the history log: HISTORY*.md,
+# or CHANGELOG*.md where the personal log still has its old name. Neither file: the block names HISTORY.md.
+@test "a retired decision is found in HISTORY.md or the old CHANGELOG.md, and a missing archive names HISTORY.md" {
+    local d="$BATS_TEST_TMPDIR/proj" case
+    for case in history changelog none; do
+        mkdir -p "$d/$case"
+        printf -- '- **D1** first ruling\n- **D2** second ruling\n' > "$d/$case/DECISIONS.md"
+        run -0 emit "$d/$case/DECISIONS.md"          # baseline: both entries live
+        printf -- '- **D2** second ruling\n' > "$d/$case/DECISIONS.md"
+    done
+    printf '## Retired decisions\n- D1 EMBODIED in the hook\n' > "$d/history/HISTORY.md"
+    printf '## Retired decisions\n- D1 SUPERSEDED, revisit fired\n' > "$d/changelog/CHANGELOG.md"
+    run -0 emit "$d/history/DECISIONS.md"
+    [[ "$output" == *"retired and found in the history log"* ]]
+    run -0 emit "$d/changelog/DECISIONS.md"
+    [[ "$output" == *"retired and found in the history log"* ]]
+    run -2 emit "$d/none/DECISIONS.md"
+    [[ "$output" == *"There is no HISTORY.md in"* ]]
+}

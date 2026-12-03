@@ -2,7 +2,7 @@
 name: checkpoint
 description: >-
   Save session state into RESUME.md so it survives /clear; bootstraps RESUME.md +
-  CHANGELOG.md in a repo that has none. Use before /clear or a compaction, or
+  HISTORY.md in a repo that has none. Use before /clear or a compaction, or
   when the user says "checkpoint", "save progress", "snapshot state", or "update
   RESUME". Flags: --final, --tidy, --merge-slots, --from-session.
 effort: medium
@@ -18,7 +18,7 @@ after `/clear`. Both are delivered in labelled parts, because a single hook's
 output is capped at 10,000 characters. So the workflow is just:
 
 ```
-/checkpoint      # write current state into RESUME.md, roll detail into CHANGELOG.md
+/checkpoint      # write current state into RESUME.md, roll detail into HISTORY.md
 /clear           # deliberate; wipes context
                  # → RESUME.md is auto-read back into the fresh context
 ```
@@ -36,7 +36,7 @@ tools+system prefix, one rebuild per checkpoint.
 archival), not from thinking less.** Two use cases:
 
 - **Mid-work** (`/checkpoint`): the lean path in §3 — touches only `$resume` /
-  `$changelog`, reuses what's already in context, finishes in ~2–3 tool calls.
+  `$history`, reuses what's already in context, finishes in ~2–3 tool calls.
 - **Close of day** (`/checkpoint --tidy`): the same lean checkpoint **plus** memory
   hygiene (§4). `--tidy` _is_ the close ritual; there is no separate `--close`.
 
@@ -44,14 +44,23 @@ archival), not from thinking less.** Two use cases:
 
 ## 0. Resolve slot-aware paths
 
-`RESUME`/`CHANGELOG` are **slot-scoped** so parallel same-directory sessions
-(`CCAGE_SLOT`) never clobber each other.
+`RESUME`/`HISTORY` are **slot-scoped** so parallel same-directory sessions
+(`CCAGE_SLOT`) never clobber each other. `HISTORY.md` is the personal session
+log; a repo's own `CHANGELOG.md` is its release log and is never written to here.
 
-**Fast path (the common case):** if `CCAGE_SLOT` is unset, the files are just
-`RESUME.md` and `CHANGELOG.md` — use those directly and **skip the shell block
-below**. It's one avoidable round-trip at the exact moment context is largest.
-Only when `CCAGE_SLOT` is set do you compute the suffix, with the same validation
-the ccage wrapper uses (an unsafe slot falls back to the plain file):
+Run the helper once, first. It prints the two names, and it also moves an older,
+git-ignored `CHANGELOG.md` (the name this log used to have) to `HISTORY.md`. A
+tracked or un-ignored `CHANGELOG.md` is the project's own and is never touched.
+Each decision is printed on stderr (`checkpoint-init: ...`), the no-op ones too:
+
+```bash
+bash "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/checkpoint/checkpoint-init.sh" paths
+# resume=RESUME.md  history=HISTORY.md   (RESUME.<slot>.md / HISTORY.<slot>.md under CCAGE_SLOT)
+```
+
+Use `$resume` and `$history` for those two names everywhere below. If the helper
+is missing, compute them yourself, with the same validation the ccage wrapper
+uses (an unsafe slot falls back to the plain file), and skip the migration:
 
 ```bash
 slot=""
@@ -61,25 +70,23 @@ case "${CCAGE_SLOT:-}" in
   * ) slot=".${CCAGE_SLOT}" ;;
 esac
 resume="RESUME${slot}.md"
-changelog="CHANGELOG${slot}.md"
+history="HISTORY${slot}.md"
 ```
 
-Use `$resume` and `$changelog` everywhere below. Worktrees already get distinct
-files for free (different working directory); the slot suffix covers the
-same-directory case.
+Worktrees already get distinct files for free (different working directory); the
+slot suffix covers the same-directory case.
 
 ---
 
 ## 1. Pick the mode
 
 - **bootstrap** — `$resume` does not exist → create it from the lean template in
-  §2 (and `$changelog` too, unless the repo already has a real `CHANGELOG.md` —
-  see §2.2), then exclude them locally (§2.3). **Never overwrite.** Keyed on
-  `$resume` alone: a repo with a project CHANGELOG but no RESUME still
-  bootstraps.
+  §2 (and `$history`, §2.2), then exclude them locally (§2.3). **Never
+  overwrite.** Keyed on `$resume` alone: a repo with a project CHANGELOG but no
+  RESUME still bootstraps.
 - **checkpoint** (default, mid-work) — `$resume` exists → merge current state into
   `$resume` the **lean** way (§3): reuse the in-context copy, update in place,
-  refresh today's session block, and roll to `$changelog` only if over budget.
+  refresh today's session block, and roll to `$history` only if over budget.
   Touches only the continuity files, not memory. Also clears any
   `.ccage-session-done` marker (§6) — a plain checkpoint means "still working."
 - **`--final`** (work is genuinely done) — do the lean checkpoint, **then** write
@@ -111,19 +118,19 @@ same-directory case.
 
 ---
 
-## 2. Bootstrap (no RESUME/CHANGELOG yet)
+## 2. Bootstrap (no RESUME/HISTORY yet)
 
 ### 2.1 Create `$resume` from this lean template
 
 Fill in the angle-bracket placeholders from the current session. Keep it short —
 the budget is **≤ 3 `## Session` blocks, ≤ ~250 lines, and ≤ ~14 KB**; anything
-older lives in `$changelog`.
+older lives in `$history`.
 
 ```markdown
 # RESUME — <project name>
 
 <!-- ccage budget: keep lean. Update the State sections in place; keep at most
-     ~3 ## Session blocks — roll older ones into CHANGELOG. RESUME is auto-read
+     ~3 ## Session blocks — roll older ones into HISTORY. RESUME is auto-read
      into context on every session start, so smaller = cheaper + sharper. -->
 
 ## State
@@ -175,14 +182,10 @@ older lives in `$changelog`.
 <2–5 sentences: what happened, where it stands, the obvious next step.>
 ```
 
-### 2.2 Create `$changelog` from this template (only if absent)
-
-If a real project `CHANGELOG.md` already exists (a user-facing changelog), do
-**not** clobber it — append your dated entry under its newest section instead.
-Only create one when there is none:
+### 2.2 Create `$history` from this template (only if absent)
 
 ```markdown
-# Changelog
+# History
 
 Newest first.
 
@@ -198,13 +201,14 @@ the shared `.gitignore`. Only in a git repo, and only if not already excluded:
 ```bash
 if git rev-parse --git-dir >/dev/null 2>&1; then
   ex="$(git rev-parse --git-dir)/info/exclude"
-  for f in "$resume" "$changelog"; do
+  for f in "$resume" "$history"; do
     grep -qxF "$f" "$ex" 2>/dev/null || printf '%s\n' "$f" >> "$ex"
   done
 fi
 ```
 
-(If `$changelog` is a pre-existing tracked project changelog, do not exclude it.)
+(If `$resume` is tracked in git, the repo versions its personal log on purpose:
+exclude neither it nor `$history`.)
 
 Then tell the user the files were created and they are safe to `/clear`.
 
@@ -247,7 +251,7 @@ The goal is a **merge**, not a rewrite, done in as few tool calls as possible.
    **Retire superseded `### Next` items rather than appending a second numbering
    sequence.** RESUME's shrink guard counts items, it does not compare labels, so
    renumbering a list is safe and only a falling TOTAL is blocked; roll the finished
-   ones to CHANGELOG and renumber what is left.
+   ones to HISTORY and renumber what is left.
    MEASURED 2026-09-12 (a research project). One checkpoint carried four false claims
    at once: a certificate reported expired that had been renewed hours earlier;
    overnight cluster jobs described as queued after they had finished and been
@@ -280,7 +284,7 @@ The goal is a **merge**, not a rewrite, done in as few tool calls as possible.
    each; give each live background job / Monitor a one-line **rearm command** (a
    finished one-shot waiter → where its output landed + the condition to re-check).
    Point to a plan doc instead of dumping a long backlog. Drop done/moot items
-   (their detail goes to CHANGELOG).
+   (their detail goes to HISTORY).
    - **Owner instructions are WORK, not questions.** Every instruction the owner
      gave that is not fully done becomes a `### Next` item in the owner's words,
      WITH its scope ("on all three cases") and the day it was given — never a
@@ -291,7 +295,7 @@ The goal is a **merge**, not a rewrite, done in as few tool calls as possible.
      third of it. *"This is pathetic."*
    - **`### Done (do not redo)`** — at most ~10 one-line items finished
      recently, each with the evidence that proves it (commit, result path,
-     ledger row, plan-doc line); older lines roll to CHANGELOG. CHANGELOG is NOT
+     ledger row, plan-doc line); older lines roll to HISTORY. HISTORY is NOT
      loaded at session start, so work recorded only there is invisible to the
      next session. Add one line naming where findings and literature notes live
      (e.g. `notes/research/INDEX.md`), so "have we looked at this before" starts
@@ -318,7 +322,7 @@ The goal is a **merge**, not a rewrite, done in as few tool calls as possible.
      version history to recover from — so anything still load-bearing in the block
      you're about to condense must first move to a durable line (`DECISIONS.md` — for anything
      ratified AND for anything still open, the latter carrying its `Revisit if:` trigger) or to
-     `$changelog`. The block's
+     `$history`. The block's
      narrative is meant to be ephemeral "where things stand"; durable facts must
      not die in it.
 5. **One-time migration — ALWAYS, regardless of budget.** If `$resume` has a
@@ -340,17 +344,17 @@ The goal is a **merge**, not a rewrite, done in as few tool calls as possible.
    pays for — it belongs at the site that carries it. The test is whether a
    future session could re-open it *without touching the code that embodies it*.
 
-6. **Roll to CHANGELOG only when over budget — don't archive proactively.** After
+6. **Roll to HISTORY only when over budget — don't archive proactively.** After
    the update, if `$resume` now has more than **3** `## Session` blocks, exceeds
    ~250 lines, **or exceeds ~14 KB** (`wc -c` — a dense file bloats under the line
-   cap), move the **oldest** block(s) into `$changelog` as a dated, newest-first
-   prose entry. Otherwise leave `$changelog` untouched. The roll is a lossless
-   *move*, so deferring it loses nothing — older days still reach CHANGELOG as
+   cap), move the **oldest** block(s) into `$history` as a dated, newest-first
+   prose entry. Otherwise leave `$history` untouched. The roll is a lossless
+   *move*, so deferring it loses nothing — older days still reach HISTORY as
    they age out, whether here or at `--tidy`/close.
 
    **Density pruning (same trigger):** when the byte budget is what tripped,
    session blocks alone won't fix it — prune the structured sections too: (a) a
-   `### Threads` bullet whose work has **shipped/closed** moves to `$changelog`
+   `### Threads` bullet whose work has **shipped/closed** moves to `$history`
    as a dated prose line (lossless move, keep any still-open sub-question in
    `### Next` if it is WORK, or in `DECISIONS.md` with its `Revisit if:` trigger if it is a
    QUESTION); (b) a `### Decisions` bullet **moves to
@@ -361,11 +365,11 @@ The goal is a **merge**, not a rewrite, done in as few tool calls as possible.
 
    **A DECISION NEVER BECOMES A POINTER.** Until 2026-08-11 rule (b) said to
    collapse a decision to its `[[memory-slug]]`, and the same instinct put
-   "ratified (a)-(d), full text in CHANGELOG" in RESUME. Both replace content
+   "ratified (a)-(d), full text in HISTORY" in RESUME. Both replace content
    with a reference, and a reference does not survive a fresh context — measured
    the next morning, when a ratified decision was re-derived from scratch and
    argued against. A decision leaves `DECISIONS.md` only as SUPERSEDED or
-   EMBODIED, via one line in `$changelog`; `resume_budget_check.sh` blocks any
+   EMBODIED, via one line in `$history`; `resume_budget_check.sh` blocks any
    other removal, matching on the decision id rather than on a count.
 
    **When `DECISIONS.md` is over its budget** (the session-start NOTE says so),
@@ -378,7 +382,7 @@ The goal is a **merge**, not a rewrite, done in as few tool calls as possible.
    its last 48% to capacity.
 7. **Apply everything surgically — `Edit`, never a full rewrite.** The in-place line
    updates plus the single same-day block edit are a handful of targeted `Edit`s; a
-   CHANGELOG roll is one more. Only fall back to a full `Write` when bootstrapping
+   HISTORY roll is one more. Only fall back to a full `Write` when bootstrapping
    (§2) or when a budget-overflow trim genuinely restructures most of the file.
    Regenerating a ~150-line RESUME every checkpoint is the main avoidable cost — and
    the slow part.
@@ -416,7 +420,7 @@ The goal is a **merge**, not a rewrite, done in as few tool calls as possible.
    This is what makes `/keepwarm` and, where it is installed, `ccage-auto` stand
    down on `--final` and keep going otherwise. Skip gracefully if the helper is missing.
 9. **End by telling the user:** `RESUME updated — safe to /clear.` (append
-   `, CHANGELOG rolled` only if step 5 actually moved a block; append
+   `, HISTORY rolled` only if step 5 actually moved a block; append
    `, marked done` on `--final`, followed by the audit result: what was cleaned,
    what was accepted and why).
 
@@ -530,7 +534,7 @@ at a dead session without merging anything.
 ## 4. `--tidy` — memory hygiene (judgment, not a script)
 
 This runs **after** the lean checkpoint (§3) and is the close-of-day ritual. It
-operates on a **different file set** from `$resume`/`$changelog`: this cage's
+operates on a **different file set** from `$resume`/`$history`: this cage's
 auto-memory directory.
 
 ```bash
@@ -579,12 +583,12 @@ invent facts; reorganize and prune what is there.
 ## 5. `--merge-slots` — fan-in (collapse parallel slots into the trunk)
 
 When several slotted sessions (`CCAGE_SLOT=gen`, …) run in parallel, their state
-is fanned out across `RESUME.<slot>.md` / `CHANGELOG.<slot>.md`. A future
+is fanned out across `RESUME.<slot>.md` / `HISTORY.<slot>.md`. A future
 **slotless** session reads only the plain `RESUME.md`, so it would miss them.
 `--merge-slots` collapses every slot file back into the plain trunk, once, so a
 slotless start sees the union.
 
-This mode **always targets the plain files** (`RESUME.md`, `CHANGELOG.md`),
+This mode **always targets the plain files** (`RESUME.md`, `HISTORY.md`),
 regardless of the running session's own slot. Run it only when the parallel
 sessions are **idle** — a slot file checkpointed *after* the merge is stranded
 again. It does not checkpoint the caller; do that first if you have unsaved state.
@@ -593,7 +597,11 @@ again. It does not checkpoint the caller; do that first if you have unsaved stat
    are overlays):
    ```bash
    shopt -s nullglob
-   slot_resumes=(RESUME.*.md); slot_logs=(CHANGELOG.*.md)
+   slot_resumes=(RESUME.*.md)
+   for r in "${slot_resumes[@]}"; do   # move any old ignored CHANGELOG.<slot>.md to HISTORY.<slot>.md first (§0)
+     slot="${r#RESUME.}"; CCAGE_SLOT="${slot%.md}" bash "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/checkpoint/checkpoint-init.sh" paths >/dev/null
+   done
+   slot_logs=(HISTORY.*.md)
    printf 'merging %d slot RESUME(s): %s\n' "${#slot_resumes[@]}" "${slot_resumes[*]:-none}"
    ```
    If there are no slot files, report `nothing to merge` and stop (idempotent).
@@ -609,20 +617,20 @@ again. It does not checkpoint the caller; do that first if you have unsaved stat
      commands) + active tasks; drop finished ones.
    - **`## Session` blocks:** keep the **3 newest across all files**; tag each
      kept block with its origin slot so provenance survives
-     (e.g. `## Session 2026-06-13 (gen)`). Everything older rolls to CHANGELOG.
-4. **Fold the slot CHANGELOGs in.** Append each `CHANGELOG.<slot>.md`'s entries
-   into the plain `CHANGELOG.md` (newest-first, dated, dedup identical lines).
+     (e.g. `## Session 2026-06-13 (gen)`). Everything older rolls to HISTORY.
+4. **Fold the slot HISTORYs in.** Append each `HISTORY.<slot>.md`'s entries
+   into the plain `HISTORY.md` (newest-first, dated, dedup identical lines).
 5. **Write the merged plain files first, then delete the slot files** — order
    matters so a failed write never loses data:
    ```bash
-   # only after RESUME.md + CHANGELOG.md are written and verified non-empty:
+   # only after RESUME.md + HISTORY.md are written and verified non-empty:
    for f in "${slot_resumes[@]}" "${slot_logs[@]}"; do rm -- "$f"; done
    ```
    If any write failed, leave **every** slot file in place and stop.
 6. **Enforce the budget** on the merged trunk exactly as in §3 step 6 (≤3
-   `## Session` blocks, ~250 lines, ~14 KB; overflow → CHANGELOG).
+   `## Session` blocks, ~250 lines, ~14 KB; overflow → HISTORY).
 7. **Tell the user:**
-   `Merged <N> slot(s) into RESUME.md (+ CHANGELOG). Slot files removed — safe to start slotless.`
+   `Merged <N> slot(s) into RESUME.md (+ HISTORY). Slot files removed — safe to start slotless.`
 
 Idempotent: a second run finds no slot files and no-ops. Re-running after a slot
 session checkpoints again simply folds that one in too.
@@ -673,15 +681,15 @@ true end-of-day.
 
 ## Rules for everything this skill writes
 
-- **No AI / tool provenance.** RESUME, CHANGELOG, memory notes, and exclude
+- **No AI / tool provenance.** RESUME, HISTORY, memory notes, and exclude
   entries are authored **as the repo owner**. Never mention AI, assistants,
   agents, "generated with", or co-authoring anywhere.
 - **Never overwrite blindly.** Bootstrap only creates absent files; checkpoint
   merges, preserving carried state.
-- **Slot-scoped paths always** (§0). Plain `RESUME.md`/`CHANGELOG.md` when
+- **Slot-scoped paths always** (§0). Plain `RESUME.md`/`HISTORY.md` when
   `CCAGE_SLOT` is unset.
 - **Lean is the point.** RESUME is injected into context on every session start;
-  every line costs tokens on every start. When in doubt, move detail to CHANGELOG.
+  every line costs tokens on every start. When in doubt, move detail to HISTORY.
 - **The skill pins `effort: medium`; don't also toggle `/effort` for a
   checkpoint.** Get speed and cost from fewer round-trips and deferred archival
   as well — a vague checkpoint just moves the cost to a more expensive

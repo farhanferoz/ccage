@@ -2,6 +2,17 @@
 
 All notable changes to ccage. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- **The personal session log is `HISTORY.md` (`HISTORY.<slot>.md` under `CCAGE_SLOT`), not `CHANGELOG.md`.** `/checkpoint` rolled older RESUME detail into a git-excluded `CHANGELOG.md`, so a repo with its own tracked changelog got personal session notes written into its public release log. The checkpoint skill, `checkpoint-init.sh`, the RESUME budget guard's messages, the resume auto-read note, the session-document chunk warning and the plan-claim check (a job number RESUME or the log mentions) now all say `HISTORY`. `checkpoint-init.sh bootstrap` creates `HISTORY.md` and excludes it exactly when it excludes `RESUME.md`: a repo that tracks its `RESUME.md` versions its personal log on purpose, so its `HISTORY.md` is left unexcluded too.
+- **An old personal `CHANGELOG.md` is moved to `HISTORY.md` the first time `/checkpoint` runs.** `checkpoint-init.sh paths` and `bootstrap` move `CHANGELOG.md` (or `CHANGELOG.<slot>.md`) when `HISTORY.md` is absent and git ignores the old file, and rewrite its `.git/info/exclude` line. A tracked or un-ignored `CHANGELOG.md` is the project's own and is never touched, and outside a git repository nothing is moved. Every decision, including the no-op, is printed on stderr. The retired-decisions check in `resume_budget_check.sh` accepts a retired id found in `HISTORY*.md` or `CHANGELOG*.md`, so older retirements stay valid.
+
+### Fixed
+
+- **Installed edits are back in source.** `checkpoint-init.sh`, the checkpoint skill and `stop_continuation_guard.sh` had been edited in place after 0.28.0, so a reinstall would have reverted them: `/checkpoint --final` refusing the marker while work is in flight (when the audit script is present), the Stop guard holding a stop that skips a due `--final`, and lettered plan ids such as `B2` resolving in `Carrier: after B2`. Their tests (`tests/test_stop_guard_final_due.py`, `tests/test_stop_guard_plan_ids.py`) now live beside the guard.
+
 ## [0.28.0] — 2026-11-29
 
 Minor: the Stop guard judges the plan's state on every stop, and a job counts as carried only while something in the session will wake it when the job ends.

@@ -309,7 +309,7 @@ awk -v k="$k" -v n="$n" -v window="$window" -v maxlines="${maxlines:-0}" -v maxc
             printf "*** NOTE: %s is %d chars and limits its own delivery to %d chars (its ccage: max-chars header line). The LAST %d chars were not delivered: the full text is on disk, so grep %s before asserting an entry is absent or re-deciding it. ***\n",
                    docname, total + dropped, capacity, dropped, docname
         } else if (dropped > 0 && k == parts) {
-            printf "*** WARNING: %s is %d chars and this cage delivers at most %d (%d parts x %d). The LAST %d chars of the document were NOT delivered this session. Retire spent entries to CHANGELOG.md, or raise CCAGE_DOC_CHUNKS. ***\n",
+            printf "*** WARNING: %s is %d chars and this cage delivers at most %d (%d parts x %d). The LAST %d chars of the document were NOT delivered this session. Retire spent entries to HISTORY.md.md, or raise CCAGE_DOC_CHUNKS. ***\n",
                    docname, total + dropped, capacity, n, eff, dropped
         }
         # fact: Claude Code keeps only a 2,000-char preview of a hook output past 10,000 chars.

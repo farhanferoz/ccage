@@ -461,7 +461,7 @@ if [ -f "$resume" ]; then
     [ -n "$blocks" ] || blocks=0
     [ -n "$bytes" ] || bytes=0
     if { [ "$lines" -gt "$budget" ] || [ "$blocks" -gt "$max_blocks" ] || [ "$bytes" -gt "$budget_bytes" ]; } 2>/dev/null; then
-        printf 'NOTE: RESUME is over budget — run /checkpoint to trim (shipped Threads to CHANGELOG; ### Decisions to DECISIONS.md, which is auto-loaded — never to CHANGELOG).\n'
+        printf 'NOTE: RESUME is over budget — run /checkpoint to trim (shipped Threads to HISTORY.md; ### Decisions to DECISIONS.md, which is auto-loaded — never to HISTORY.md).\n'
     fi
 fi
 
@@ -480,7 +480,7 @@ if [ -f "$decisions" ] && ! head -n 20 "$decisions" | grep -q '<!-- *ccage: *max
     [ -n "$dec_bytes" ] || dec_bytes=0
     if [ "$dec_bytes" -gt "$dec_budget_bytes" ] 2>/dev/null; then
         # shellcheck disable=SC2016  # literal backticks around the header line
-        printf 'NOTE: DECISIONS.md is %s bytes (budget %s); what is delivered is paid on every session start and every /clear, and anything past the delivery limit is reported as NOT delivered on its last part. Bound it: keep a one-line-per-decision index at the top and add `<!-- ccage: max-chars=60000 -->` to its header (the rest stays greppable on disk), or retire spent decisions to CHANGELOG.md.\n' \
+        printf 'NOTE: DECISIONS.md is %s bytes (budget %s); what is delivered is paid on every session start and every /clear, and anything past the delivery limit is reported as NOT delivered on its last part. Bound it: keep a one-line-per-decision index at the top and add `<!-- ccage: max-chars=60000 -->` to its header (the rest stays greppable on disk), or retire spent decisions to HISTORY.md.\n' \
             "$dec_bytes" "$dec_budget_bytes"
     fi
 fi

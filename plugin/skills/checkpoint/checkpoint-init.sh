@@ -5,8 +5,8 @@
 # lives in SKILL.md (the agent does it), not here.
 #
 # Usage:
-#   checkpoint-init.sh paths       # print  resume=<f>  and  changelog=<f>
-#   checkpoint-init.sh bootstrap   # create RESUME/CHANGELOG if absent + exclude
+#   checkpoint-init.sh paths       # print  resume=<f>  and  history=<f>
+#   checkpoint-init.sh bootstrap   # create RESUME/HISTORY if absent + exclude
 #   checkpoint-init.sh mark-done   # write the .ccage-session-done marker (--final)
 #   checkpoint-init.sh clear-done  # remove it (any non-final checkpoint)
 #
@@ -17,6 +17,11 @@
 # every ordinary checkpoint clears it (you're saving to keep going), and the
 # SessionStart hook clears it on a genuinely new session so a stale marker from
 # yesterday can't make today's helpers quit early.
+#
+# The personal session log is HISTORY.md, never CHANGELOG.md: a repo's own,
+# tracked CHANGELOG.md is the project's release log and personal notes do not
+# belong in it. `paths` and `bootstrap` first move an old, git-ignored
+# CHANGELOG.md to HISTORY.md (migrate_history below), and say what they decided.
 #
 # Never overwrites an existing file. Safe to re-run (idempotent). Operates on
 # the current working directory.
@@ -37,24 +42,71 @@ case "${CCAGE_SLOT:-}" in
     *)                slot=".${CCAGE_SLOT}" ;;
 esac
 resume="RESUME${slot}.md"
-changelog="CHANGELOG${slot}.md"
+# File names are a format fact: the personal log, and the name it had before.
+history="HISTORY${slot}.md"
+legacy_history="CHANGELOG${slot}.md"
+
+say() { printf 'checkpoint-init: %s\n' "$*" >&2; }
+
+# Add a path to the repo's local exclude file (never the shared .gitignore),
+# once. A no-op outside a git repo.
+exclude_add() {
+    git rev-parse --git-dir >/dev/null 2>&1 || return 0
+    local ex
+    ex="$(git rev-parse --git-dir)/info/exclude"
+    mkdir -p "$(dirname "$ex")"
+    grep -qxF "$1" "$ex" 2>/dev/null || printf '%s\n' "$1" >> "$ex"
+}
+
+# Lazy migration of the old personal-log name. Only a CHANGELOG file that git
+# ignores is the personal log; a tracked or un-ignored one is the project's own
+# and is never touched. Every decision, the no-op ones too, is printed to stderr.
+migrate_history() {
+    if [ -e "$history" ]; then
+        say "no migration: $history already exists, $legacy_history left as it is"
+    elif [ ! -e "$legacy_history" ]; then
+        say "no migration: no $legacy_history to move"
+    elif ! git rev-parse --git-dir >/dev/null 2>&1; then
+        say "left $legacy_history: not a git repository, so nothing says it is personal; using $history"
+    elif git ls-files --error-unmatch -- "$legacy_history" >/dev/null 2>&1; then
+        say "left $legacy_history: tracked by git, it is the project's own changelog; using $history"
+    elif ! git check-ignore -q -- "$legacy_history"; then
+        say "left $legacy_history: not git-ignored, it is the project's own changelog; using $history"
+    else
+        local ex tmp
+        mv -- "$legacy_history" "$history"
+        ex="$(git rev-parse --git-dir)/info/exclude"
+        if [ -f "$ex" ]; then
+            tmp="$(mktemp)"
+            grep -vxF "$legacy_history" "$ex" > "$tmp"   # exit 1 when nothing is left: not an error here
+            cat "$tmp" > "$ex"
+            rm -f "$tmp"
+        fi
+        # Another rule (.gitignore, a global ignore) may have been what hid the old
+        # name; the new name stays hidden too.
+        git check-ignore -q -- "$history" || exclude_add "$history"
+        say "moved $legacy_history to $history (it was git-ignored: the personal log) and updated .git/info/exclude"
+    fi
+}
 
 case "$cmd" in
     paths)
-        printf 'resume=%s\nchangelog=%s\n' "$resume" "$changelog"
+        migrate_history
+        printf 'resume=%s\nhistory=%s\n' "$resume" "$history"
         ;;
 
     bootstrap)
         project="$(basename -- "$PWD")"
         today="$(date +%Y-%m-%d)"
         created=()
+        migrate_history
 
         if [ ! -e "$resume" ]; then
             cat > "$resume" <<EOF
 # RESUME — $project
 
 <!-- ccage budget: keep lean. Update the State sections in place; keep at most
-     ~3 ## Session blocks — roll older ones into CHANGELOG. RESUME is auto-read
+     ~3 ## Session blocks — roll older ones into HISTORY. RESUME is auto-read
      into context on every session start, so smaller = cheaper + sharper. -->
 
 ## State
@@ -77,32 +129,36 @@ EOF
             created+=("$resume")
         fi
 
-        if [ ! -e "$changelog" ]; then
-            cat > "$changelog" <<EOF
-# Changelog
+        if [ ! -e "$history" ]; then
+            cat > "$history" <<EOF
+# History
 
 Newest first.
 
 ## $today
 - (detail rolled out of RESUME, in plain prose)
 EOF
-            created+=("$changelog")
+            created+=("$history")
         fi
 
         # Exclude ONLY the files we just created, locally (.git/info/exclude,
-        # never the shared .gitignore), and only inside a git repo.
-        if [ "${#created[@]}" -gt 0 ] && git rev-parse --git-dir >/dev/null 2>&1; then
-            ex="$(git rev-parse --git-dir)/info/exclude"
-            mkdir -p "$(dirname "$ex")"
-            for f in "${created[@]}"; do
-                grep -qxF "$f" "$ex" 2>/dev/null || printf '%s\n' "$f" >> "$ex"
-            done
-        fi
+        # never the shared .gitignore), and only inside a git repo. HISTORY is
+        # excluded exactly when RESUME is: a repo that tracks its RESUME versions
+        # its personal log on purpose, so a tracked RESUME leaves HISTORY unexcluded.
+        resume_tracked=0
+        git ls-files --error-unmatch -- "$resume" >/dev/null 2>&1 && resume_tracked=1
+        for f in ${created[@]+"${created[@]}"}; do
+            if [ "$f" = "$history" ] && [ "$resume_tracked" -eq 1 ]; then
+                say "$history not excluded: $resume is tracked, so this repo versions its personal log"
+                continue
+            fi
+            exclude_add "$f"
+        done
 
         if [ "${#created[@]}" -gt 0 ]; then
             printf 'created: %s\n' "${created[*]}"
         else
-            printf 'nothing to do — %s and %s already exist\n' "$resume" "$changelog"
+            printf 'nothing to do — %s and %s already exist\n' "$resume" "$history"
         fi
         ;;
 
@@ -136,11 +192,7 @@ EOF
         # state, like RESUME.
         printf 'session marked done: %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null)" > "$marker"
         [ -n "${CHECKPOINT_AUDIT_ACCEPT:-}" ] && printf 'audit findings accepted: %s\n' "$CHECKPOINT_AUDIT_ACCEPT" >> "$marker"
-        if git rev-parse --git-dir >/dev/null 2>&1; then
-            ex="$(git rev-parse --git-dir)/info/exclude"
-            mkdir -p "$(dirname "$ex")"
-            grep -qxF "$marker" "$ex" 2>/dev/null || printf '%s\n' "$marker" >> "$ex"
-        fi
+        exclude_add "$marker"
         printf 'marked done: %s\n' "$marker"
         ;;
 

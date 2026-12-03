@@ -306,7 +306,7 @@ REPO_J="$TMP/repoJ"; mkdir -p "$REPO_J"
 ( cd "$REPO_J" && git init -q 2>/dev/null || true )
 ( cd "$REPO_J" && bash "$REPO/plugin/skills/checkpoint/checkpoint-init.sh" bootstrap >/dev/null )
 check "bootstrap created RESUME.md"     test -f "$REPO_J/RESUME.md"
-check "bootstrap created CHANGELOG.md"  test -f "$REPO_J/CHANGELOG.md"
+check "bootstrap created HISTORY.md"    test -f "$REPO_J/HISTORY.md"
 ( cd "$REPO_J" && CLAUDE_CONFIG_DIR="$TMP/cage-j" bash "$REPO/share/hooks/resume_autoload.sh" ) > "$TMP/injected-j.txt" 2>/dev/null
 check "auto-read re-injects RESUME content" grep -q '## State' "$TMP/injected-j.txt"
 

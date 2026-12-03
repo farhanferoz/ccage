@@ -2,7 +2,7 @@
 # Parts C and E of the plan-staleness fix: what RESUME and DECISIONS say about plan items,
 # checked by the PostToolUse hook resume_budget_check.sh when either file is edited.
 # Fixture: tests/fixtures/plan_staleness (the ten plan documents RESUME listed on 21 Nov 2026
-# before they were reconciled, RESUME, five rulings, CHANGELOG).
+# before they were reconciled, RESUME, five rulings, HISTORY).
 bats_require_minimum_version 1.5.0
 
 HOOK="$BATS_TEST_DIRNAME/../share/hooks/resume_budget_check.sh"

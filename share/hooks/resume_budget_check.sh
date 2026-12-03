@@ -379,7 +379,7 @@ fi
 # reduces the count. It does NOT judge whether the removal was right — it forces
 # one conscious look. The state is updated BEFORE the block, so an immediate
 # re-issue of the same write passes: this is a confirm-once speed bump, never a
-# deadlock. Legitimately finished items should be rolled to CHANGELOG.
+# deadlock. Legitimately finished items should be rolled to HISTORY.
 #
 # WHICH items went, not just how many. The count alone left the reader to diff a
 # file they no longer have (PostToolUse fires after the write, and these files are
@@ -404,18 +404,21 @@ if [ "$kind" = decisions ] && [ -n "$missing" ] \
     # ---- DECISIONS: a LIVE entry may not be dropped; a RETIRED one must be ----
     # The two legitimate exits are SUPERSEDED (its revisit condition fired) and
     # EMBODIED (the work landed, so the code or design doc now carries it). Both
-    # leave one line in CHANGELOG.md saying which. That is the check: an id may
+    # leave one line in HISTORY.md saying which. That is the check: an id may
     # leave the resident file once it exists in the archive, and not before.
     # Without the archive half this guard would make every decision immortal —
     # the opposite failure to re-opening one, and the reason the file would
     # otherwise become a context disaster that every session pays for.
-    # ANY CHANGELOG*.md sibling counts as the archive. A slot session writes
-    # CHANGELOG.<slot>.md, and refusing its own archive would be a guard bug
+    # ANY HISTORY*.md sibling counts as the archive. A slot session writes
+    # HISTORY.<slot>.md, and refusing its own archive would be a guard bug
     # rather than a save. Found 2026-08-11 while auditing this guard against the
-    # standard it was written under (D14): it looked only at CHANGELOG.md.
+    # standard it was written under (D14): it looked only at one file.
+    # CHANGELOG*.md still counts too: the personal log was called that before
+    # HISTORY.md, so a retirement recorded there stays valid. (File names are a
+    # format fact.)
     dir="$(dirname -- "$fp")"
     archives=""
-    for a in "$dir"/CHANGELOG*.md; do
+    for a in "$dir"/HISTORY*.md "$dir"/CHANGELOG*.md; do
         [ -f "$a" ] && archives="${archives}${archives:+ }$a"
     done
 
@@ -428,10 +431,10 @@ if [ "$kind" = decisions ] && [ -n "$missing" ] \
         _log "DENY-noarchive" "$missing"
         cat >&2 <<MSG
 DECISIONS lost a LIVE entry ($prev_next -> ${next_n:-0} in force): $missing
-There is no CHANGELOG.md in $dir to retire it into.
+There is no HISTORY.md in $dir to retire it into.
 
 A decision may leave DECISIONS.md only once its retirement is recorded somewhere
-that survives. Create $dir/CHANGELOG.md with a '## Retired decisions' section and
+that survives. Create $dir/HISTORY.md with a '## Retired decisions' section and
 one line per departing id, saying which route it took:
   SUPERSEDED — its revisit condition fired; say what changed.
   EMBODIED   — the work landed; name the code or doc that now carries it.
@@ -453,7 +456,7 @@ MSG
     done
     if [ -z "$unarchived" ]; then
         _log "ALLOW-retired" "$missing archived"
-        emit_note "DECISIONS: ${missing} retired and found in CHANGELOG.md — allowed."
+        emit_note "DECISIONS: ${missing} retired and found in the history log — allowed."
         exit 0
     fi
     _log "DENY-unarchived" "$unarchived"
@@ -462,7 +465,7 @@ DECISIONS lost a LIVE entry ($prev_next -> ${next_n:-0} in force). Blocked once,
 NOT ARCHIVED: $unarchived
 
 A ratified decision may leave this file by exactly two routes, and both write one
-line to CHANGELOG.md first:
+line to HISTORY.md first:
   SUPERSEDED — its revisit condition fired; say what changed.
   EMBODIED   — the work landed; name the code or doc that now carries it.
 Anything else is how a ratified decision gets re-opened next session, which is the
@@ -484,7 +487,7 @@ programme's source of truth: it is git-excluded, it is what resume_autoload coun
 to report "N of M open" at session start, and a dropped item is unrecoverable.
 
 Confirm each removed item is genuinely finished (tick it) or genuinely dropped
-(say so in the doc, and in CHANGELOG.md if it was ratified) rather than lost in an
+(say so in the doc, and in HISTORY.md if it was ratified) rather than lost in an
 edit, then re-issue this same write — the count is already recorded, so the retry
 goes through.
 MSG
@@ -500,7 +503,7 @@ ${missing:+GONE: $missing}
 
 '### Next' is the only durable record of pending work, and RESUME is git-excluded
 — dropped items are unrecoverable. Confirm each removed item is genuinely done
-(roll it to CHANGELOG.md) rather than forgotten, then re-issue this same write:
+(roll it to HISTORY.md) rather than forgotten, then re-issue this same write:
 the count is already recorded, so the retry goes through.
 MSG
     exit 2
@@ -589,12 +592,12 @@ if [ "$over" != 1 ]; then
     exit 0
 fi
 
-# NOTE THE ASYMMETRY, added 2026-08-11: shipped Threads go to CHANGELOG, but a
+# NOTE THE ASYMMETRY, added 2026-08-11: shipped Threads go to HISTORY, but a
 # DECISION never does — it moves to DECISIONS.md, which is injected at session
-# start. Telling the model to roll decisions into CHANGELOG is what caused a
-# ratified decision to be re-opened the next day: CHANGELOG is not read at
+# start. Telling the model to roll decisions into the history log is what caused a
+# ratified decision to be re-opened the next day: HISTORY is not read at
 # session start, so the advice below was itself the eviction mechanism.
-msg="RESUME is ${bytes} bytes / $n session blocks (budgets: ${budget_bytes} bytes, ${MAX} blocks). Roll shipped ### Threads into CHANGELOG and move any ### Decisions to DECISIONS.md (create it; it is auto-loaded) — keep RESUME lean."
+msg="RESUME is ${bytes} bytes / $n session blocks (budgets: ${budget_bytes} bytes, ${MAX} blocks). Roll shipped ### Threads into HISTORY.md and move any ### Decisions to DECISIONS.md (create it; it is auto-loaded) — keep RESUME lean."
 
 # Advisory when: explicitly in observe mode, OR this write made the file smaller
 # (trimming in progress — never block the fix).
@@ -615,8 +618,8 @@ $msg
 
 This is a blocking error because the write did not reduce the file. Bring RESUME
 back under budget now, before continuing:
-  - move shipped ### Threads into CHANGELOG.md
-  - move ### Decisions to DECISIONS.md — NEVER to CHANGELOG.md, which nothing
+  - move shipped ### Threads into HISTORY.md
+  - move ### Decisions to DECISIONS.md — NEVER to HISTORY.md, which nothing
     reads at session start; DECISIONS.md is injected into every session
   - collapse handled ### Stuck-subagent alerts / agent snapshots
   - keep at most ${MAX} '## Session' blocks; older detail belongs in git history

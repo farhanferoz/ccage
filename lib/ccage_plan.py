@@ -25,7 +25,7 @@ carry its evidence instead, as one of two annotations on the item's lines:
 
     DONE <date>: <evidence>                 evidence holds a commit `git cat-file` finds, a path that
                                             exists, a decision Dnnn that DECISIONS.md has, or a job
-                                            number RESUME.md or CHANGELOG.md mentions
+                                            number RESUME.md or HISTORY.md mentions
     SUPERSEDED by Dnnn (<date>): '<quote>'  the quote is, verbatim, inside entry Dnnn of DECISIONS.md
                                             (the owner's recorded words)
 
@@ -457,7 +457,8 @@ def existing_path(token: str, root: Path, plan: Path) -> bool:
 def done_verdict(evidence: str, plan: Path, project: Project) -> Verdict:
     """DONE <date>: <evidence> holds when the evidence carries one verifiable token: a commit the
     repository has, a path that exists, a decision DECISIONS.md has, or a job number RESUME.md or
-    CHANGELOG*.md mentions (a number of three or more digits after a job word)."""
+    HISTORY*.md mentions (a number of three or more digits after a job word; CHANGELOG*.md counts too,
+    the personal log's name before HISTORY.md)."""
     hashes = commits_found(COMMIT_TOKEN.findall(evidence), project.root)
     if hashes:
         return Verdict("done", None, f"commit {hashes[0]}")
@@ -472,13 +473,14 @@ def done_verdict(evidence: str, plan: Path, project: Project) -> Verdict:
     words = _words_setting("CCAGE_PLAN_JOB_WORDS", JOB_WORDS)
     numbers = re.findall(rf"\b(?:{words})\s+#?(\d{{3,}})\b", evidence, re.IGNORECASE)
     if numbers:
-        record = read_text(project.resume) + "".join(read_text(c) for c in sorted(project.root.glob("CHANGELOG*.md")))
+        logs = sorted(project.root.glob("HISTORY*.md")) + sorted(project.root.glob("CHANGELOG*.md"))
+        record = read_text(project.resume) + "".join(read_text(c) for c in logs)
         for n in numbers:
             if re.search(rf"(?<!\d){n}(?!\d)", record):
                 return Verdict("done", None, f"job {n}")
     return Verdict("done", "DONE annotation without evidence that can be verified. Put one of these in it: a commit "
                    "hash this repository has, a path that exists, a decision id (Dnnn) that DECISIONS.md has, or a "
-                   "job number (after a word such as job or slurm) that RESUME.md or CHANGELOG.md mentions.")
+                   "job number (after a word such as job or slurm) that RESUME.md or HISTORY.md mentions.")
 
 
 def annotation_verdict(item: Item, plan: Path, project: Project) -> Verdict:
@@ -616,7 +618,7 @@ def violations(old: str, new: str, plan: Path, transcript: Path | None, folded: 
                        "after its \"done when:\") moves there unchanged without approval; a new or "
                        "different check needs the owner's words. An item with no check may be ticked "
                        "on evidence instead: add `DONE <date>: <evidence>` (a commit, an existing "
-                       "path, a decision id, or a job number RESUME.md or CHANGELOG.md mentions), or "
+                       "path, a decision id, or a job number RESUME.md or HISTORY.md mentions), or "
                        "`SUPERSEDED by Dnnn (<date>): '<the owner's words from that entry>'`.")
             continue
         left = deadline - time.monotonic()

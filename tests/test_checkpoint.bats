@@ -15,25 +15,25 @@ setup() {
 
 in_repo() { ( cd "$REPO" && "$@" ); }
 
-@test "paths (no slot): plain RESUME/CHANGELOG names" {
+@test "paths (no slot): plain RESUME/HISTORY names" {
     run in_repo bash "$HELPER" paths
     [ "$status" -eq 0 ]
     [[ "$output" == *"resume=RESUME.md"* ]]
-    [[ "$output" == *"changelog=CHANGELOG.md"* ]]
+    [[ "$output" == *"history=HISTORY.md"* ]]
 }
 
 @test "paths (CCAGE_SLOT=review): slot-suffixed names" {
     CCAGE_SLOT=review run in_repo bash "$HELPER" paths
     [ "$status" -eq 0 ]
     [[ "$output" == *"resume=RESUME.review.md"* ]]
-    [[ "$output" == *"changelog=CHANGELOG.review.md"* ]]
+    [[ "$output" == *"history=HISTORY.review.md"* ]]
 }
 
 @test "paths (unsafe slot): falls back to plain names" {
     CCAGE_SLOT="bad/slot" run in_repo bash "$HELPER" paths
     [ "$status" -eq 0 ]
     [[ "$output" == *"resume=RESUME.md"* ]]
-    [[ "$output" == *"changelog=CHANGELOG.md"* ]]
+    [[ "$output" == *"history=HISTORY.md"* ]]
 }
 
 @test "bootstrap in a git repo: creates both files + excludes both locally" {
@@ -41,9 +41,9 @@ in_repo() { ( cd "$REPO" && "$@" ); }
     run in_repo bash "$HELPER" bootstrap
     [ "$status" -eq 0 ]
     [ -f "$REPO/RESUME.md" ]
-    [ -f "$REPO/CHANGELOG.md" ]
+    [ -f "$REPO/HISTORY.md" ]
     grep -qxF 'RESUME.md'    "$REPO/.git/info/exclude"
-    grep -qxF 'CHANGELOG.md' "$REPO/.git/info/exclude"
+    grep -qxF 'HISTORY.md' "$REPO/.git/info/exclude"
     grep -q '^## State' "$REPO/RESUME.md"
     grep -q '^## Session' "$REPO/RESUME.md"
 }
@@ -65,16 +65,70 @@ in_repo() { ( cd "$REPO" && "$@" ); }
     run in_repo bash "$HELPER" bootstrap
     [ "$status" -eq 0 ]
     grep -qxF 'MY OWN RESUME' "$REPO/RESUME.md"
-    [ -f "$REPO/CHANGELOG.md" ]
-    grep -qxF 'CHANGELOG.md' "$REPO/.git/info/exclude"
+    [ -f "$REPO/HISTORY.md" ]
+    grep -qxF 'HISTORY.md' "$REPO/.git/info/exclude"
     ! grep -qxF 'RESUME.md'  "$REPO/.git/info/exclude"
 }
 
-@test "bootstrap outside a git repo: creates files, no crash, no exclude" {
+# git for the repo under test, with an identity so a commit works in CI.
+repo_git() { git -C "$REPO" -c user.name=t -c user.email=t@example.invalid "$@"; }
+
+@test "an ignored CHANGELOG.md is the old personal log: it moves to HISTORY.md and the exclude line follows" {
+    ( cd "$REPO" && git init -q )
+    printf 'MY PERSONAL LOG\n' > "$REPO/CHANGELOG.md"
+    printf 'CHANGELOG.md\n' >> "$REPO/.git/info/exclude"
+    run -0 in_repo bash "$HELPER" paths
+    [[ "$output" == *"moved CHANGELOG.md to HISTORY.md"* ]]
+    [[ "$output" == *"history=HISTORY.md"* ]]
+    grep -qxF 'MY PERSONAL LOG' "$REPO/HISTORY.md"
+    [ ! -e "$REPO/CHANGELOG.md" ]
+    grep -qxF 'HISTORY.md' "$REPO/.git/info/exclude"
+    run -1 grep -qxF 'CHANGELOG.md' "$REPO/.git/info/exclude"
+    # the second call is a decided no-op, and it says so
+    run -0 in_repo bash "$HELPER" paths
+    [[ "$output" == *"no migration: HISTORY.md already exists"* ]]
+    [ "$(grep -cxF 'HISTORY.md' "$REPO/.git/info/exclude")" -eq 1 ]
+}
+
+@test "a tracked CHANGELOG.md is the project's own: left alone, and HISTORY.md is created beside it" {
+    ( cd "$REPO" && git init -q )
+    printf '# Changelog\n\n## 1.0.0\n' > "$REPO/CHANGELOG.md"
+    repo_git add CHANGELOG.md
+    repo_git commit -q -m "add changelog"
+    run -0 in_repo bash "$HELPER" bootstrap
+    [[ "$output" == *"left CHANGELOG.md: tracked by git"* ]]
+    [ "$(cat "$REPO/CHANGELOG.md")" = "$(printf '# Changelog\n\n## 1.0.0')" ]
+    [ -f "$REPO/HISTORY.md" ]
+    grep -qxF 'HISTORY.md' "$REPO/.git/info/exclude"
+    run -1 grep -qxF 'CHANGELOG.md' "$REPO/.git/info/exclude"
+    # an untracked CHANGELOG.md that nothing ignores is the project's too
+    rm "$REPO/HISTORY.md"
+    repo_git rm -q --cached CHANGELOG.md
+    run -0 in_repo bash "$HELPER" paths
+    [[ "$output" == *"left CHANGELOG.md: not git-ignored"* ]]
+    [ -f "$REPO/CHANGELOG.md" ]
+}
+
+@test "a tracked RESUME.md means the repo versions its personal log: HISTORY.md is not excluded either" {
+    ( cd "$REPO" && git init -q )
+    printf 'TRACKED RESUME\n' > "$REPO/RESUME.md"
+    repo_git add RESUME.md
+    repo_git commit -q -m "add resume"
+    run -0 in_repo bash "$HELPER" bootstrap
+    [ -f "$REPO/HISTORY.md" ]
+    [[ "$output" == *"HISTORY.md not excluded: RESUME.md is tracked"* ]]
+    run -1 grep -qxF 'HISTORY.md' "$REPO/.git/info/exclude"
+    run -1 grep -qxF 'RESUME.md' "$REPO/.git/info/exclude"
+}
+
+@test "bootstrap outside a git repo: creates files, no crash, no exclude, leaves an old CHANGELOG.md" {
+    printf 'OLD\n' > "$REPO/CHANGELOG.md"
     run in_repo bash "$HELPER" bootstrap
     [ "$status" -eq 0 ]
+    [[ "$output" == *"left CHANGELOG.md: not a git repository"* ]]
+    [ "$(cat "$REPO/CHANGELOG.md")" = "OLD" ]
     [ -f "$REPO/RESUME.md" ]
-    [ -f "$REPO/CHANGELOG.md" ]
+    [ -f "$REPO/HISTORY.md" ]
     [ ! -e "$REPO/.git" ]
 }
 
@@ -83,7 +137,7 @@ in_repo() { ( cd "$REPO" && "$@" ); }
     CCAGE_SLOT=bg run in_repo bash "$HELPER" bootstrap
     [ "$status" -eq 0 ]
     [ -f "$REPO/RESUME.bg.md" ]
-    [ -f "$REPO/CHANGELOG.bg.md" ]
+    [ -f "$REPO/HISTORY.bg.md" ]
     [ ! -e "$REPO/RESUME.md" ]
     grep -qxF 'RESUME.bg.md' "$REPO/.git/info/exclude"
 }

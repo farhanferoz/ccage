@@ -41,7 +41,7 @@ An existing, different target is backed up first as `<file>.pre-update-<timestam
 | `--no-keepwarm` | Skip the `/keepwarm` skill |
 | `--no-checkpoint-threshold` | Skip the `/checkpoint-threshold` skill |
 
-Uninstall with `./uninstall.sh` (flags `--shell`, `--prefix`, `--dry-run`). It removes everything `install.sh` put down: the wrapper, `ccage`, `ccage-auto`, `ccage-watch`, `ccb-report`, the libraries, the hooks, the `/checkpoint`, `/keepwarm`, `/checkpoint-threshold` and `/skill-catalog` skills and ccage's hook entries in every cage's `settings.json`. It leaves per-project config dirs, credentials, `claude-overrides.sh`, and any repo's `RESUME.md` and `CHANGELOG.md` alone.
+Uninstall with `./uninstall.sh` (flags `--shell`, `--prefix`, `--dry-run`). It removes everything `install.sh` put down: the wrapper, `ccage`, `ccage-auto`, `ccage-watch`, `ccb-report`, the libraries, the hooks, the `/checkpoint`, `/keepwarm`, `/checkpoint-threshold` and `/skill-catalog` skills and ccage's hook entries in every cage's `settings.json`. It leaves per-project config dirs, credentials, `claude-overrides.sh`, and any repo's `RESUME.md` and `HISTORY.md` alone.
 
 ## Quick use
 
@@ -308,7 +308,7 @@ This uses a supported Claude Code launch flag, so nothing is copied into a cage.
 
 Long sessions end at `/clear`, and the next one starts cold. ccage ships an optional loop that closes the gap:
 
-- **`/checkpoint` skill.** Writes session state into the repo's `RESUME.md` (slot-aware under `CCAGE_SLOT`) and rolls older detail into `CHANGELOG.md`. Both files are excluded from git through `.git/info/exclude`. `--tidy` also reorganises the cage's memory dir, and `--final` marks the work finished (see `ccage-auto`).
+- **`/checkpoint` skill.** Writes session state into the repo's `RESUME.md` (slot-aware under `CCAGE_SLOT`) and rolls older detail into `HISTORY.md` (a repo's own `CHANGELOG.md` is never written to; an older git-ignored `CHANGELOG.md` is moved to `HISTORY.md`). Both files are excluded from git through `.git/info/exclude`. `--tidy` also reorganises the cage's memory dir, and `--final` marks the work finished (see `ccage-auto`).
 - **Auto-read hook.** A `SessionStart` hook re-injects `RESUME.md` on startup, resume, `/clear` and compaction, so the loop is `/checkpoint`, `/clear`, state reloaded.
 - **Budget hook.** A `PostToolUse` guard that keeps `RESUME.md` within `CCAGE_RESUME_BUDGET_BYTES` and `CCAGE_RESUME_BUDGET_BLOCKS` and the startup tier within `CCAGE_TIER_BUDGET_BYTES`. A write that grows an over-budget file past its limit is refused with the remedy named, and a write that shrinks it is only advised.
 - **Plan-contract guard.** A `PreToolUse` guard on plan documents: a tick needs a passing `done when` check or evidence, and a dropped item needs the owner's quoted words. `ccage plan-report` shows the state of a plan.

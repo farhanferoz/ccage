@@ -7,7 +7,7 @@
 # unseeds ccage's two hook entries and any wrapped statusLine (weekly-limit
 # floor tee) from every cage's settings.json (all other keys survive) so no
 # cage is left executing a deleted hook script on session start. Never touches
-# a repo's RESUME.md / CHANGELOG.md.
+# a repo's RESUME.md / HISTORY.md.
 #
 # Usage:
 #   ./uninstall.sh                   # uninstall for the current shell
