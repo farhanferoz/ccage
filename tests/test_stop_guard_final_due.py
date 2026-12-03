@@ -43,6 +43,17 @@ PLAN_AGENT = """# plan
 - [ ] **C3 the worker's build.**
   Carrier: agent worker-y
 """
+# A box whose FIRST live carrier is a job but which also names a running agent on a later Carrier line
+# (autocast-private, 3 Dec 2026 ~15:15 UTC: a probe's check task logged under an item carried by two
+# long jobs; the guard read only the first live token and pushed --final with the task minutes from done).
+PLAN_JOB_THEN_AGENT = """# plan
+- [ ] **B2 read the scoring job.**
+  Carrier: job 8987300
+    A probe logged under B2 is being checked.
+  Carrier: agent probe-check
+"""
+CHECK_TASK = {"id": "b2", "name": "probe-check", "type": "local_bash", "status": "running",
+              "description": "probe check", "command": "ssh cluster 'bash probe.sbatch --check'"}
 WAITER = {"id": "w1", "name": "waiter", "type": "local_bash", "status": "running",
           "description": "wait on 8987300", "command": "until sacct -j 8987300 | grep -q COMPLETED; do sleep 60; done"}
 WORKER = {"id": "a1", "name": "worker-y", "type": "subagent", "status": "running"}
@@ -108,6 +119,8 @@ CASES = [
      None),
     ("a running agent carries a box and the serial gate stands the idle trigger down: still no hold", PLAN_AGENT,
      [WAITER, WORKER], REPLY_WAIT, False, True, False, None),
+    ("an agent named on a box's second Carrier line is at work: no hold", PLAN_JOB_THEN_AGENT, [WAITER, CHECK_TASK],
+     REPLY_WAIT, False, False, False, None),
     ("the reply is already running the final checkpoint", PLAN_JOBS, [WAITER],
      REPLY_WAIT + " Running /checkpoint --final now.", False, False, False, None),
     ("the done marker is already written", PLAN_JOBS, [WAITER], REPLY_WAIT, True, False, False, None),

@@ -1570,6 +1570,20 @@ def soonest_job_end():
     return min(known) if known else None
 
 
+# AN AGENT NAMED ON ANY CARRIER LINE IS WORK IN FLIGHT (3 Dec 2026 ~15:15 UTC, autocast-private): the carried
+# log keeps only a box's FIRST live token, so a box carried by a long job AND, on a later Carrier line, by a
+# running background task (a probe's check, minutes from done) read as job-only and --final was pushed.
+_running = {_norm_id(n) for n in (_names if _boxes else [])}
+AGENTS_AT_WORK = sorted({
+    "%s:%s" % (b["id"], tok.strip().split()[1])
+    for b in (_boxes or []) if b["open"]
+    for line in CARRIER_LINE.findall(b["block"]) for tok in line.split(",")
+    if (m := TOKEN_FORM.match(tok.strip())) and (m.group(1) or "").lower() == "agent"
+    and len(tok.strip().split()) > 1 and _norm_id(tok.strip().split()[1]) in _running})
+if _final_due and AGENTS_AT_WORK:
+    append_log("%s %s FINAL-HELD-AGENT-AT-WORK %s: no --final push"
+               % (time.strftime("%Y-%m-%dT%H:%M:%S"), MODE.upper(), ",".join(AGENTS_AT_WORK)))
+    _final_due = False
 if _final_due:
     _soonest = soonest_job_end()
     if _soonest is not None and _soonest[0] < FINAL_MIN_WAIT_S:
