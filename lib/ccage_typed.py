@@ -20,7 +20,9 @@ the error leans to "attended", the side that never pushes `--final` at a present
 
 Command line (used by checkpoint-init.sh mark-done):
   ccage_typed.py recent [--transcript FILE | --config DIR --project DIR [--session ID]] [--slot SLOT]
-Exit 0 typed within the window, 1 not typed, 3 no transcript found, 4 transcript unreadable. One line
+Exit 0 typed within the window, 1 not typed, 3 no transcript found, 4 transcript unreadable, 5 the
+newest typed row is the owner's own `/checkpoint` with `final` in its arguments (the owner asked for
+--final, so it is not a session deciding on its own while they are present). One line
 on stdout says why. The window and tolerance come from CCAGE_STOPGUARD_ATTENDED_WINDOW_S and
 CCAGE_AUTOCK_INJECTION_TOLERANCE_S; a value that is not a non-negative number is ignored, with a
 line on stderr.
@@ -50,7 +52,12 @@ INJECTION_TOLERANCE_ENV = "CCAGE_AUTOCK_INJECTION_TOLERANCE_S"
 DEFAULT_INJECTION_TOLERANCE_S = 30.0     # kept equal to the copies in bin/ccage-auto and stop_continuation_guard.sh
 READ_CHUNK_BYTES = 256 * 1024            # I/O granularity of the backward read; changes no result
 
-EXIT_TYPED, EXIT_NOT_TYPED, EXIT_NO_TRANSCRIPT, EXIT_UNREADABLE = 0, 1, 3, 4
+EXIT_TYPED, EXIT_NOT_TYPED, EXIT_NO_TRANSCRIPT, EXIT_UNREADABLE, EXIT_OWNER_FINAL = 0, 1, 3, 4, 5
+
+# Claude Code's slash-command row format (a fact of the transcript format): the command name and its
+# arguments sit in these tags inside a `type: user` row's string content.
+_COMMAND_NAME = re.compile(r"<command-name>/(?:[\w-]+:)?checkpoint</command-name>")
+_COMMAND_ARGS = re.compile(r"<command-args>(.*?)</command-args>", re.DOTALL)
 
 
 class TypedReadError(OSError):
@@ -91,10 +98,26 @@ def typed_row_at(row: dict) -> float | None:
     return _epoch(row.get("timestamp"))
 
 
-def last_typed_at(transcript: Path, since: float, *, injected_at: float | None = None,
-                  tolerance_s: float = DEFAULT_INJECTION_TOLERANCE_S,
-                  chunk_bytes: int = READ_CHUNK_BYTES) -> float | None:
-    """Epoch time of the newest row the owner typed after `since`, else None.
+def owner_asked_final(row: dict) -> bool:
+    """True if `row` is the owner's own `/checkpoint` invocation with `final` (or `--final`) among its
+    arguments: the owner asked for --final, so it is not a session deciding on its own."""
+    content = (row.get("message") or {}).get("content")
+    if not isinstance(content, str) or not _COMMAND_NAME.search(content):
+        return False
+    args = _COMMAND_ARGS.search(content)
+    return bool(args) and any(tok in ("final", "--final") for tok in args.group(1).split())
+
+
+def last_typed_at(transcript: Path, since: float, **kw: object) -> float | None:
+    """Epoch time of the newest row the owner typed after `since`, else None (see last_typed_row)."""
+    found = last_typed_row(transcript, since, **kw)   # type: ignore[arg-type]
+    return None if found is None else found[0]
+
+
+def last_typed_row(transcript: Path, since: float, *, injected_at: float | None = None,
+                   tolerance_s: float = DEFAULT_INJECTION_TOLERANCE_S,
+                   chunk_bytes: int = READ_CHUNK_BYTES) -> tuple[float, dict] | None:
+    """(epoch time, row) of the newest row the owner typed after `since`, else None.
 
     Scans from the end of the transcript and stops at the first row stamped at or before `since`
     (rows are appended in time order). A row within `tolerance_s` of `injected_at` is ccage-auto's
@@ -116,7 +139,7 @@ def last_typed_at(transcript: Path, since: float, *, injected_at: float | None =
                 continue
             if injected_at is not None and abs(injected_at - typed) <= tolerance_s:
                 continue
-            return typed
+            return typed, row
     except FileNotFoundError:
         return None
     except OSError as exc:
@@ -197,13 +220,17 @@ def _recent(args: argparse.Namespace) -> int:
     except OSError:
         injected = None
     try:
-        at = last_typed_at(transcript, time.time() - window, injected_at=injected, tolerance_s=tol)
+        found = last_typed_row(transcript, time.time() - window, injected_at=injected, tolerance_s=tol)
     except TypedReadError as exc:
         print(exc)
         return EXIT_UNREADABLE
-    if at is None:
+    if found is None:
         print(f"owner has not typed within {window:g}s in {transcript}")
         return EXIT_NOT_TYPED
+    at, row = found
+    if owner_asked_final(row):
+        print(f"owner invoked /checkpoint final {time.time() - at:.0f}s ago in {transcript}")
+        return EXIT_OWNER_FINAL
     print(f"owner typed {time.time() - at:.0f}s ago (window {window:g}s) in {transcript}")
     return EXIT_TYPED
 

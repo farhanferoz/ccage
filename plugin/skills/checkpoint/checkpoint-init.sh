@@ -190,6 +190,7 @@ EOF
                     printf 'NOT marked done: the owner is present (%s). Run a plain /checkpoint instead, and /checkpoint --final only once they have been away longer than the attended window\n' "$typed_why" >&2
                     exit 3 ;;
                 1)  mark_note "MARK-DONE-ALLOW $typed_why" ;;
+                5)  mark_note "MARK-DONE-ALLOW owner-invoked --final: $typed_why" ;;
                 3)  mark_note "MARK-DONE-ALLOW unchecked: $typed_why" ;;
                 *)  mark_note "MARK-DONE-ALLOW unchecked: reader failed: $typed_why" ;;
             esac

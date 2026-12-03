@@ -29,6 +29,22 @@ open(sys.argv[1], "w").write(json.dumps({"type": "user", "origin": {"kind": "hum
 PY
 }
 
+# A session transcript for $REPO with owner-typed rows, oldest first: each argument is
+# "<seconds ago>|<message content>" (content as Claude Code writes a slash-command row).
+typed_rows() {
+    local d; d="$CFG/projects/$(oracle_slug "$REPO")"
+    mkdir -p "$d"
+    python3 - "$d/sess-md.jsonl" "$@" <<'PY2'
+import datetime, json, sys, time
+with open(sys.argv[1], "w") as fh:
+    for spec in sys.argv[2:]:
+        ago, content = spec.split("|", 1)
+        stamp = datetime.datetime.fromtimestamp(time.time() - float(ago), datetime.timezone.utc).isoformat()
+        fh.write(json.dumps({"type": "user", "origin": {"kind": "human"}, "timestamp": stamp,
+                             "message": {"role": "user", "content": content}}) + "\n")
+PY2
+}
+
 in_repo() { ( cd "$REPO" && "$@" ); }
 
 @test "paths (no slot): plain RESUME/HISTORY names" {
@@ -197,6 +213,27 @@ repo_git() { git -C "$REPO" -c user.name=t -c user.email=t@example.invalid "$@";
     [ "$status" -eq 0 ]
     [ -f "$REPO/.ccage-session-done" ]
     grep -q "MARK-DONE-ALLOW owner has not typed" "$CFG/checkpoint_mark_done.log"
+}
+
+@test "mark-done allows the owner's own /checkpoint final, refuses once the owner typed after it" {
+    ( cd "$REPO" && git init -q )
+    cmd='<command-message>checkpoint</command-message>
+<command-name>/checkpoint</command-name>
+<command-args>final</command-args>'
+    typed_rows "120|let us wrap up" "30|$cmd"
+    run in_repo bash "$HELPER" mark-done
+    [ "$status" -eq 0 ]
+    [ -f "$REPO/.ccage-session-done" ]
+    grep -q "MARK-DONE-ALLOW owner-invoked --final" "$CFG/checkpoint_mark_done.log"
+    rm -f "$REPO/.ccage-session-done"
+    typed_rows "60|$cmd" "20|actually wait"
+    run in_repo bash "$HELPER" mark-done
+    [ "$status" -eq 3 ]
+    [ ! -f "$REPO/.ccage-session-done" ]
+    # a plain /checkpoint (no final) is the owner typing, not a request for --final
+    typed_rows "30|${cmd/final/tidy}"
+    run in_repo bash "$HELPER" mark-done
+    [ "$status" -eq 3 ]
 }
 
 @test "mark-done with no transcript allows the marker and logs that it was unchecked" {
