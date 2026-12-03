@@ -307,7 +307,9 @@ REPO_J="$TMP/repoJ"; mkdir -p "$REPO_J"
 ( cd "$REPO_J" && bash "$REPO/plugin/skills/checkpoint/checkpoint-init.sh" bootstrap >/dev/null )
 check "bootstrap created RESUME.md"     test -f "$REPO_J/RESUME.md"
 check "bootstrap created HISTORY.md"    test -f "$REPO_J/HISTORY.md"
-( cd "$REPO_J" && CLAUDE_CONFIG_DIR="$TMP/cage-j" bash "$REPO/share/hooks/resume_autoload.sh" ) > "$TMP/injected-j.txt" 2>/dev/null
+# RESUME's text is delivered by the chunk hook since v0.18.0 (78b8e17); resume_autoload
+# carries only the notes around it, so the content check reads part 1 of the chunk hook.
+( cd "$REPO_J" && CLAUDE_CONFIG_DIR="$TMP/cage-j" bash "$REPO/plugin/hooks/session_doc_chunk.sh" resume 1 1 ) > "$TMP/injected-j.txt" 2>/dev/null
 check "auto-read re-injects RESUME content" grep -q '## State' "$TMP/injected-j.txt"
 
 # ===== 13. ccage doctor backfills cages (sandbox root) =====
