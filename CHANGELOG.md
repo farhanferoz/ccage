@@ -4,6 +4,10 @@ All notable changes to ccage. Format follows [Keep a Changelog](https://keepacha
 
 ## [Unreleased]
 
+## [0.29.0] — 2026-12-03
+
+Minor: the personal session log is `HISTORY.md`, so it can no longer write into a project's own tracked `CHANGELOG.md`.
+
 ### Changed
 
 - **The personal session log is `HISTORY.md` (`HISTORY.<slot>.md` under `CCAGE_SLOT`), not `CHANGELOG.md`.** `/checkpoint` rolled older RESUME detail into a git-excluded `CHANGELOG.md`, so a repo with its own tracked changelog got personal session notes written into its public release log. The checkpoint skill, `checkpoint-init.sh`, the RESUME budget guard's messages, the resume auto-read note, the session-document chunk warning and the plan-claim check (a job number RESUME or the log mentions) now all say `HISTORY`. `checkpoint-init.sh bootstrap` creates `HISTORY.md` and excludes it exactly when it excludes `RESUME.md`: a repo that tracks its `RESUME.md` versions its personal log on purpose, so its `HISTORY.md` is left unexcluded too.
@@ -12,6 +16,7 @@ All notable changes to ccage. Format follows [Keep a Changelog](https://keepacha
 ### Fixed
 
 - **Installed edits are back in source.** `checkpoint-init.sh`, the checkpoint skill and `stop_continuation_guard.sh` had been edited in place after 0.28.0, so a reinstall would have reverted them: `/checkpoint --final` refusing the marker while work is in flight (when the audit script is present), the Stop guard holding a stop that skips a due `--final`, and lettered plan ids such as `B2` resolving in `Carrier: after B2`. Their tests (`tests/test_stop_guard_final_due.py`, `tests/test_stop_guard_plan_ids.py`) now live beside the guard.
+- **End-to-end check [12] reads RESUME from the chunk hook.** It asked `resume_autoload.sh` for RESUME's text, which moved to `session_doc_chunk.sh` in 0.18.0, so `tests/validate-e2e.sh` had failed one check on every run since. 55 of 55 pass.
 
 ## [0.28.0] — 2026-11-29
 
