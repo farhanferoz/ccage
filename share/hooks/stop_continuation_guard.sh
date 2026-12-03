@@ -1507,7 +1507,12 @@ _final_due = (
 # own Carrier line (its stated estimate), else the queue's end from CCAGE_STOPGUARD_JOB_END_CMD (run
 # with the job ids as arguments; prints "<id> <ISO UTC>" lines), else unknown, which counts as long.
 FINAL_MIN_WAIT_S = _setting("CCAGE_STOPGUARD_FINAL_MIN_WAIT_S", 3600)
-JOB_END_CMD = os.environ.get("CCAGE_STOPGUARD_JOB_END_CMD", "").strip()
+# The command: CCAGE_STOPGUARD_JOB_END_CMD (split on spaces), else a job_end_times.py installed beside
+# this hook (the machine's own queue reader; cage settings do not inherit `env`, so a file beside the
+# hook reaches every cage where a setting would not), else none.
+_JOB_END_BESIDE = os.path.join(sys.argv[2], "job_end_times.py") if len(sys.argv) > 2 else ""
+JOB_END_CMD = (os.environ.get("CCAGE_STOPGUARD_JOB_END_CMD", "").split()
+               or ([sys.executable, _JOB_END_BESIDE] if _JOB_END_BESIDE and os.path.isfile(_JOB_END_BESIDE) else []))
 JOB_END_TIMEOUT_S = _setting("CCAGE_STOPGUARD_JOB_END_TIMEOUT_S", 60)
 STATED_END = re.compile(r"\bends\s+(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?Z)")
 JOB_END_FIELDS = 2  # "<id> <ISO UTC>": the format CCAGE_STOPGUARD_JOB_END_CMD must print
@@ -1527,10 +1532,10 @@ def queue_job_ends(job_ids):
     """{job id: end epoch} from CCAGE_STOPGUARD_JOB_END_CMD; {} (logged) when unset or unreadable."""
     if not JOB_END_CMD or not job_ids:
         append_log("%s %s JOB-ENDS unread: %s" % (time.strftime("%Y-%m-%dT%H:%M:%S"), MODE.upper(),
-                   "CCAGE_STOPGUARD_JOB_END_CMD unset" if not JOB_END_CMD else "no job ids"))
+                   "no CCAGE_STOPGUARD_JOB_END_CMD and no job_end_times.py beside the hook" if not JOB_END_CMD else "no job ids"))
         return {}
     try:
-        r = subprocess.run(JOB_END_CMD.split() + sorted(job_ids), capture_output=True, text=True,
+        r = subprocess.run(JOB_END_CMD + sorted(job_ids), capture_output=True, text=True,
                            timeout=JOB_END_TIMEOUT_S)
     except (OSError, subprocess.TimeoutExpired) as exc:
         append_log("%s %s JOB-ENDS unread: %s" % (time.strftime("%Y-%m-%dT%H:%M:%S"), MODE.upper(), exc))

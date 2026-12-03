@@ -12,6 +12,7 @@ import datetime
 import json
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import time
@@ -291,6 +292,22 @@ def test_final_due_needs_a_long_wait(tmp_path, name, plan, rows, due, logged):
     assert got == due, name
     assert ("/checkpoint --final" in out) == due, name
     assert any(logged in ln for ln in lines), (name, lines[-3:])
+
+
+def test_job_end_reader_beside_the_hook_is_used(tmp_path):
+    """With no CCAGE_STOPGUARD_JOB_END_CMD, a job_end_times.py installed beside the hook supplies the ends
+    (cage settings do not inherit `env`, so the file is what reaches every cage)."""
+    hooks = tmp_path / "hooks"
+    hooks.mkdir()
+    shutil.copy(GUARD, hooks / "stop_continuation_guard.sh")
+    for lib in ("ccage_typed.py", "ccage_plan.py"):
+        shutil.copy(Path(GUARD).parents[2] / "lib" / lib, hooks / lib)
+    stamp = datetime.datetime.fromtimestamp(time.time() + 600, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    (hooks / "job_end_times.py").write_text("print('8987300 %s')\n" % stamp)
+    lines = []
+    got, out = run(PLAN_JOBS, [WAITER], guard=str(hooks / "stop_continuation_guard.sh"), log_lines=lines)
+    assert not got and "/checkpoint --final" not in out
+    assert any("FINAL-HELD-SHORT-WAIT" in ln for ln in lines), lines[-3:]
 
 
 def test_missing_reader_counts_as_attended(tmp_path):
