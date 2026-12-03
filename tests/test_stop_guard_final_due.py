@@ -185,6 +185,11 @@ def test_reader_crosses_chunk_boundaries(tmp_path):
     assert ccage_typed.last_typed_at(path, now - 50, chunk_bytes=4096) is None
 
 
+def _at(stamp):
+    """Epoch seconds of an ISO-8601 stamp."""
+    return datetime.datetime.fromisoformat(stamp).timestamp()
+
+
 REAL_TRANSCRIPT = Path("/home/ff235/.claude-autocast-private/projects/-home-ff235-dev-turing-autocast-private/"
                        "b8656356-d8fc-4122-82cc-58ca42c94544.jsonl")
 
@@ -200,10 +205,50 @@ def test_incident_transcript_reads_attended(tmp_path):
             if json.loads(line).get("timestamp", "") > "2026-12-03T09:01:20":
                 break
             dst.write(line)
-    at = lambda stamp: datetime.datetime.fromisoformat(stamp).timestamp()
-    got = ccage_typed.last_typed_at(cut, at("2026-12-03T09:01:20+00:00") - 900,
-                                    injected_at=at("2026-12-03T09:00:40.716+00:00"))
-    assert got == pytest.approx(at("2026-12-03T08:49:55.507+00:00"), abs=1e-3)
+    got = ccage_typed.last_typed_at(cut, _at("2026-12-03T09:01:20+00:00") - 900,
+                                    injected_at=_at("2026-12-03T09:00:40.716+00:00"))
+    assert got == pytest.approx(_at("2026-12-03T08:49:55.507+00:00"), abs=1e-3)
+
+
+def _compacted(owner_ago, summary_ago):
+    """Rows in APPEND order: the owner's turn OWNER_AGO s ago, a compaction summary appended after it but
+    stamped SUMMARY_AGO s ago (Claude Code stamps it with an earlier time), then rows of the last 9 minutes."""
+    def rows(now):
+        out = [_owner_row(now - owner_ago, "typed"),
+               {"type": "user", "isCompactSummary": True, "timestamp": _iso(now - summary_ago),
+                "message": {"content": "This session is being continued from a previous conversation"}}]
+        return out + [{"type": "assistant", "timestamp": _iso(now - 540 + 10 * i),
+                       "message": {"content": [{"type": "text", "text": "x"}]}} for i in range(50)]
+    return rows
+
+
+COMPACTED = [
+    # (name, owner typed s ago, summary stamped s ago, final is due)
+    ("replay 13:35Z: owner typed 11 min ago, a compaction summary stamped 22.5 min ago appended after it",
+     659, 1348, False),
+    ("a summary stamped 72 min early (the worst measured) does not end the scan", 659, 4293, False),
+    ("control: the owner's turn older than the window, behind the same summary", 1200, 1348, True),
+]
+
+
+@pytest.mark.parametrize("name, owner_ago, summary_ago, due", COMPACTED, ids=[c[0] for c in COMPACTED])
+def test_out_of_order_rows_do_not_end_the_scan(name, owner_ago, summary_ago, due):
+    got, out = run(PLAN_JOBS, [WAITER], transcript=_compacted(owner_ago, summary_ago))
+    assert got == due, name
+    assert ("/checkpoint --final" in out) == due, name
+
+
+SECOND_INCIDENT = Path("/home/ff235/.claude-autocast-private/projects/-home-ff235-dev-turing-autocast-private/"
+                       "277d1fd7-81e6-4bf7-aaad-4a4bc39e639e.jsonl")
+
+
+@pytest.mark.skipif(not SECOND_INCIDENT.exists(), reason="the incident transcript is not on this machine")
+def test_second_incident_transcript_reads_attended():
+    """The 13:35:20Z block: the owner typed at 13:24:21Z; the compaction summary appended at 13:25:41Z is
+    stamped 13:12:51Z, and the old reader stopped there."""
+    got = ccage_typed.last_typed_at(SECOND_INCIDENT, _at("2026-12-03T13:35:20+00:00") - 900,
+                                    injected_at=_at("2026-12-03T09:42:04+00:00"))
+    assert got == pytest.approx(_at("2026-12-03T13:24:21.757+00:00"), abs=1e-3)
 
 
 def test_missing_reader_counts_as_attended(tmp_path):

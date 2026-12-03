@@ -51,6 +51,13 @@ DEFAULT_ATTENDED_WINDOW_S = 900.0        # seconds after the owner last typed th
 INJECTION_TOLERANCE_ENV = "CCAGE_AUTOCK_INJECTION_TOLERANCE_S"
 DEFAULT_INJECTION_TOLERANCE_S = 30.0     # kept equal to the copies in bin/ccage-auto and stop_continuation_guard.sh
 READ_CHUNK_BYTES = 256 * 1024            # I/O granularity of the backward read; changes no result
+REORDER_ENV = "CCAGE_TYPED_REORDER_S"
+# How far a row's stamp may lag rows appended before it. Rows are NOT appended in time order: across
+# 386,522 rows of 300 transcripts (measured 2026-12-03) a compaction summary lagged by up to 4,293 s and
+# other rows (attachments, typed turns, assistant rows) by up to 1,787 s. The scan stops only at a row
+# older than the window by more than this, so a lagging row never ends it early. Reading a 20 MB
+# transcript whole takes ~0.05 s, so a wide margin costs nothing.
+DEFAULT_REORDER_S = 7200.0
 
 EXIT_TYPED, EXIT_NOT_TYPED, EXIT_NO_TRANSCRIPT, EXIT_UNREADABLE, EXIT_OWNER_FINAL = 0, 1, 3, 4, 5
 
@@ -116,13 +123,22 @@ def last_typed_at(transcript: Path, since: float, **kw: object) -> float | None:
 
 def last_typed_row(transcript: Path, since: float, *, injected_at: float | None = None,
                    tolerance_s: float = DEFAULT_INJECTION_TOLERANCE_S,
+                   reorder_s: float | None = None,
                    chunk_bytes: int = READ_CHUNK_BYTES) -> tuple[float, dict] | None:
     """(epoch time, row) of the newest row the owner typed after `since`, else None.
 
-    Scans from the end of the transcript and stops at the first row stamped at or before `since`
-    (rows are appended in time order). A row within `tolerance_s` of `injected_at` is ccage-auto's
-    own keystrokes: skipped, the scan goes on. A missing transcript means nobody typed: None.
-    Raises TypedReadError when the file exists but cannot be read."""
+    Scans from the end of the transcript and stops at the first row stamped more than `reorder_s`
+    (default: CCAGE_TYPED_REORDER_S, else DEFAULT_REORDER_S) before `since`: rows are not appended in
+    time order, and stopping at the first row older than `since` let a compaction summary stamped 13
+    minutes early hide the owner's turn 11 minutes back (incident 2026-12-03 13:35Z). A row within
+    `tolerance_s` of `injected_at` is ccage-auto's own keystrokes: skipped, the scan goes on. A
+    missing transcript means nobody typed: None. Raises TypedReadError when the file exists but
+    cannot be read."""
+    if reorder_s is None:
+        reorder_s, warning = non_negative_setting(REORDER_ENV, DEFAULT_REORDER_S)
+        if warning:
+            print(f"ccage_typed: {warning}", file=sys.stderr)
+    stop_before = since - reorder_s
     try:
         for raw in _lines_reversed(transcript, chunk_bytes):
             try:
@@ -132,10 +148,10 @@ def last_typed_row(transcript: Path, since: float, *, injected_at: float | None 
             if not isinstance(row, dict):
                 continue
             when = _epoch(row.get("timestamp"))
-            if when is not None and when <= since:
+            if when is not None and when <= stop_before:
                 return None
             typed = typed_row_at(row)
-            if typed is None:
+            if typed is None or typed <= since:
                 continue
             if injected_at is not None and abs(injected_at - typed) <= tolerance_s:
                 continue
