@@ -425,3 +425,31 @@ def test_after_carrier_must_be_stated_in_the_item(tmp_path):
     reason = c.stop("Waiting.")
     assert "9.9: " in reason and "Carriers refused" not in reason
     assert "refused=-" in c.last_log()
+
+
+# (12) 8 Dec 2026, owner yes: a working agent-team teammate feeds shape B (the root idling
+# beside it), judged from its transcript; a finished teammate still blocks nothing (the
+# 22 Nov false blocks: five idle teammates refused every stop).
+def test_a_working_teammate_feeds_shape_b_and_an_idle_one_does_not(tmp_path):
+    c = new_cage(tmp_path, plan="- [x] 1.1 done\n")
+    sub = os.path.join(os.path.dirname(c.transcript), SESSION, "subagents")
+    os.makedirs(sub)
+    stem = os.path.join(sub, "agent-apart-v-ae318c84b5562cdb")
+    with open(stem + ".meta.json", "w") as f:
+        json.dump({"name": "part-v", "taskKind": "in_process_teammate"}, f)
+    teammate = [{"id": "t1", "type": "teammate", "description": "Part V draft"}]
+
+    def last_row(row):
+        with open(stem + ".jsonl", "w") as f:
+            f.write(json.dumps({"type": "user", "message": {"role": "user"}}) + "\n")
+            f.write(json.dumps(row) + "\n")
+
+    last_row({"type": "api-request"})                          # working
+    reason = c.stop("Waiting.", autonomous=True, extra={"background_tasks": teammate})
+    assert "still running" in reason
+    assert "agents=1" in c.last_log()
+    c.tool_call()
+    last_row({"type": "assistant", "message": {"role": "assistant", "stop_reason": "end_turn",
+                                               "content": [{"type": "text", "text": "Done."}]}})
+    assert c.stop("Waiting.", autonomous=True, extra={"background_tasks": teammate}) == ""
+    assert "agents=0" in c.last_log()

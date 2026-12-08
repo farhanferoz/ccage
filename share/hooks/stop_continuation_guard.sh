@@ -178,8 +178,12 @@ TASK_KIND_SUBAGENT = "subagent"
 # reported "running", so every stop with no watcher armed was refused as "5
 # background job(s) still running" -- a remedy no watcher can satisfy, because
 # nothing external is pending. The payload does not say whether a teammate is
-# idle or working, so it feeds NEITHER trigger (an unmeasurable condition must
-# never manufacture a block); the decision log still counts it under `kinds`.
+# idle or working, so the payload entry alone feeds NEITHER trigger (an
+# unmeasurable condition must never manufacture a block); the decision log still
+# counts it under `kinds`. SINCE 8 Dec 2026 (owner yes): when the payload lists
+# teammates, the workers whose transcripts on disk show them still working
+# (working_workers(), the 28 Nov ground truth) feed the shape-B trigger, so a root
+# idling beside a working teammate is caught and an idle one still blocks nothing.
 TASK_KIND_TEAMMATE = "teammate"
 
 
@@ -561,12 +565,25 @@ def working_agent_names():
     file names it. Live = not finished and written within AGENT_STALE_S (a worker that
     died stops writing).
     """
-    sub = os.path.join(config, "projects", slug, session_id, "subagents")
     names = []
+    for worker_id, worker_names in working_workers():
+        names += worker_names
+        names.append(worker_id)
+    return names
+
+
+def working_workers():
+    """(file id, names) of each of this session's workers still working, from disk.
+
+    The file id is the transcript's ``agent-<id>.jsonl`` stem, which is a subagent's
+    payload id; the names come from its meta file. See working_agent_names().
+    """
+    sub = os.path.join(config, "projects", slug, session_id, "subagents")
+    workers = []
     try:
         files = os.listdir(sub)
     except OSError:
-        return names
+        return workers
     now = time.time()
     for fn in files:
         if not (fn.startswith("agent-") and fn.endswith(".jsonl")):
@@ -585,9 +602,9 @@ def working_agent_names():
                 meta = json.load(f)
         except (OSError, ValueError):
             meta = {}
-        names += [str(meta[k]) for k in ("name", "agentType") if meta.get(k)]
-        names.append(fn[len("agent-"):-len(".jsonl")])
-    return names
+        workers.append((fn[len("agent-"):-len(".jsonl")],
+                        [str(meta[k]) for k in ("name", "agentType") if meta.get(k)]))
+    return workers
 
 
 def _note_typed(line):
@@ -1204,6 +1221,9 @@ if isinstance(_bg, list):
                 if isinstance(t, dict) and t.get("status") == TASK_RUNNING]
     agents = [str(t.get("id")) for t in _running
               if t.get("type") == TASK_KIND_SUBAGENT]
+    # any status: the payload's teammate entries say nothing reliable about it
+    if any(isinstance(t, dict) and t.get("type") == TASK_KIND_TEAMMATE for t in _bg):
+        agents += [wid for wid, _ in working_workers() if wid not in agents]
     jobs = [str(t.get("id")) for t in _running
             if t.get("type") not in (TASK_KIND_SUBAGENT, TASK_KIND_TEAMMATE)]
     KINDS = ",".join("%s:%d" % kv for kv in sorted(
