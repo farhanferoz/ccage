@@ -63,7 +63,7 @@
 #   CCAGE_AUTOCK_SENTINEL, CCAGE_AUTOCK_HARD_INTERRUPT (1/0),
 #   CCAGE_AUTOCK_NO_BYPASS_ACCEPT (1 = don't auto-accept the DSP bypass screen),
 #   CCAGE_AUTOCK_EXEC (override the launched command; default `claude "$@"`),
-#   CCAGE_AUTOCK_CHROME (1 = keep the Claude-in-Chrome handshake; default off,
+#   CCAGE_AUTOCK_CHROME (1 = launch with --chrome, the Claude-in-Chrome tools; default off,
 #     i.e. launch adds --no-chrome — an autonomous session never drives a browser),
 #   CCAGE_AUTOCK_INIT_PROMPT (type this + Enter at startup to auto-begin the task),
 #   CCAGE_AUTOCK_INIT_DELAY (fallback ceiling, seconds, if the TUI ready-marker
@@ -424,12 +424,15 @@ TERMINAL_JOB_MARKERS = ("[exited with code", "[killed]")
 def launch_command(cfg):
     """The shell command run_proxy hands to the interactive shell.
     CCAGE_AUTOCK_EXEC wins verbatim (a custom launcher owns its own flags);
-    otherwise `claude`, with --no-chrome unless CCAGE_AUTOCK_CHROME opts back in.
+    otherwise `claude --no-chrome`, or `claude --chrome` when CCAGE_AUTOCK_CHROME opts in: the default switch
+    and CLAUDE_CODE_ENABLE_CFC=1 alone left a ccage-auto session with "/chrome: not enabled in this session"
+    and no browser tools (laptop, 2026-12-10), so the opt-in names the flag. It goes before "$@", so a
+    --no-chrome typed by hand still wins (the last flag wins, measured on the laptop the same day).
     The disabled pass-through does NOT use this — it stays a transparent `claude`."""
     exec_override = os.environ.get("CCAGE_AUTOCK_EXEC")
     if exec_override:
         return exec_override
-    return 'claude "$@"' if cfg.chrome else 'claude --no-chrome "$@"'
+    return 'claude --chrome "$@"' if cfg.chrome else 'claude --no-chrome "$@"'
 
 
 def _hook_path(name):
