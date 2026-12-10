@@ -4,6 +4,22 @@ All notable changes to ccage. Format follows [Keep a Changelog](https://keepacha
 
 ## [Unreleased]
 
+## [0.30.0] — 2026-12-10
+
+Minor: the owner can ask for a final checkpoint in plain words, ccage-auto owns the Chrome launch flag, and the Stop guard pushes `/checkpoint --final` only when what remains waits on long jobs.
+
+### Added
+
+- **The Stop guard pushes `/checkpoint --final` only over a long wait.** A session stands down only when the soonest-ending job it waits on is at least an hour away (a job with no known end counts as long); otherwise it keeps its in-session waiter (owner ruling, 3 Dec). Job ends come from a `job_end_times.py` installed beside the hook when `CCAGE_STOPGUARD_JOB_END_CMD` is unset, since cage settings do not inherit the master's env.
+- **A working teammate counts for the idle-root trigger.** Agent-team workers whose transcripts show them still working feed the trigger, so a root idling beside a working teammate is caught; a finished teammate blocks nothing.
+
+### Fixed
+
+- **`mark-done` accepts the owner's plain-words request for a final checkpoint.** Only the literal `/checkpoint final` slash command was exempt from the attended-window refusal, so "Can you do checkpoint final?" was refused. A message that is exactly the request, in a small fixed grammar ("final checkpoint please", "could you run the final checkpoint", "okay, do checkpoint --final"), is now let through; anything else, including a second sentence, quote marks, a condition, a negation or a bare "Final checkpoint?", still refuses. Logged as `MARK-DONE-ALLOW owner-invoked --final`.
+- **`ccage-auto` launches `claude --chrome` when `CCAGE_AUTOCK_CHROME=1`.** The opt-in launched plain `claude`, and a session came up with "/chrome: not enabled in this session"; the laptop had patched it in its own shell override. The flag goes before your arguments, so a `--no-chrome` typed by hand still wins.
+- **The typed-turn reader scans past rows stamped out of order.** A compaction summary stamped 13 minutes early hid the owner's turn 11 minutes back, and the Stop guard pushed `--final` at a present owner (3 Dec).
+- **The final push holds while any Carrier line names a running task**, not only the first carrier of a box.
+
 ## [0.29.1] — 2026-12-03
 
 Patch: an attended session no longer reads as unattended, so the Stop guard stops pushing `/checkpoint --final` at an owner mid-conversation.
