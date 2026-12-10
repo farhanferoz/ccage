@@ -1518,10 +1518,11 @@ PY
     [[ "$output" == *"--no-chrome"* ]]
 }
 
-@test "status: CCAGE_AUTOCK_CHROME=1 keeps chrome (no --no-chrome)" {
+@test "status: CCAGE_AUTOCK_CHROME=1 launches with --chrome (no --no-chrome)" {
     run bash -c "cd '$REPO' && CCAGE_AUTOCK_CHROME=1 '$AUTO' --status"
     [ "$status" -eq 0 ]
     [[ "$output" != *"--no-chrome"* ]]
+    [[ "$output" == *"claude --chrome \"\$@\""* ]]   # the opt-in flag, then the arguments as typed
 }
 
 @test "status: CCAGE_AUTOCK_EXEC overrides launch verbatim (no injection)" {

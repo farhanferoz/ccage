@@ -21,8 +21,9 @@ the error leans to "attended", the side that never pushes `--final` at a present
 Command line (used by checkpoint-init.sh mark-done):
   ccage_typed.py recent [--transcript FILE | --config DIR --project DIR [--session ID]] [--slot SLOT]
 Exit 0 typed within the window, 1 not typed, 3 no transcript found, 4 transcript unreadable, 5 the
-newest typed row is the owner's own `/checkpoint` with `final` in its arguments (the owner asked for
---final, so it is not a session deciding on its own while they are present). One line
+newest typed row is the owner asking for --final: their own `/checkpoint` with `final` in its arguments,
+or a message that is exactly that request in plain words ("can you do checkpoint final?", `_REQUEST`) (the owner
+asked, so it is not a session deciding on its own while they are present). One line
 on stdout says why. The window and tolerance come from CCAGE_STOPGUARD_ATTENDED_WINDOW_S and
 CCAGE_AUTOCK_INJECTION_TOLERANCE_S; a value that is not a non-negative number is ignored, with a
 line on stderr.
@@ -65,6 +66,20 @@ EXIT_TYPED, EXIT_NOT_TYPED, EXIT_NO_TRANSCRIPT, EXIT_UNREADABLE, EXIT_OWNER_FINA
 # arguments sit in these tags inside a `type: user` row's string content.
 _COMMAND_NAME = re.compile(r"<command-name>/(?:[\w-]+:)?checkpoint</command-name>")
 _COMMAND_ARGS = re.compile(r"<command-args>(.*?)</command-args>", re.DOTALL)
+# The owner asking for it in plain words: the WHOLE message must be the request, in a small fixed grammar: an
+# optional lead (ok, okay, yes, so, now), an optional polite form (can/could/would/will you, please, let's, go
+# ahead and), a verb (do, run, make, take, write), an optional article, then "final checkpoint" or "checkpoint
+# final" (also --final, /checkpoint); or that phrase alone as a statement; optionally ending with please, now or
+# thanks. A second sentence, quote marks, a condition, a negation or a mention cannot fit, so all refuse: the
+# side that never pushes --final at a present owner. (Added 2026-12-10: the owner asked "Can you do checkpoint
+# final?" and was refused; four reviews showed every looser rule let a mention or a condition through.)
+_THE_THING = r"(?:final\s+checkpoint|/?checkpoint\s+(?:--)?final)"
+_LEAD = r"(?:(?:ok(?:ay)?|yes|so|now)[\s,]+)?"
+_POLITE = (r"(?:(?:please\s+)?(?:can|could|would|will)\s+you\s+(?:please\s+)?|please\s+|let['’]?s\s+"
+           r"|go\s+ahead\s+and\s+)?")
+_TAIL = r"(?:[\s,]+(?:please|now|thanks))?"
+_REQUEST = re.compile(rf"\s*{_LEAD}(?:{_POLITE}(?:do|run|make|take|write)\s+(?:(?:the|a|your|our)\s+)?{_THE_THING}"
+                      rf"{_TAIL}[\s.!?]*|(?:please\s+)?{_THE_THING}{_TAIL}[\s.!]*)", re.IGNORECASE)
 
 
 class TypedReadError(OSError):
@@ -105,14 +120,25 @@ def typed_row_at(row: dict) -> float | None:
     return _epoch(row.get("timestamp"))
 
 
+def _typed_text(content: object) -> str:
+    """The text of a typed row's content: the string itself, or its text blocks joined."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text")
+    return ""
+
+
 def owner_asked_final(row: dict) -> bool:
-    """True if `row` is the owner's own `/checkpoint` invocation with `final` (or `--final`) among its
-    arguments: the owner asked for --final, so it is not a session deciding on its own."""
+    """True if `row` is the owner asking for --final: their own `/checkpoint` invocation with `final` (or
+    `--final`) among its arguments, or a message that is exactly that request in plain words (`_REQUEST`). Either way it is the owner's request, not a
+    session deciding on its own while they are present."""
     content = (row.get("message") or {}).get("content")
-    if not isinstance(content, str) or not _COMMAND_NAME.search(content):
-        return False
-    args = _COMMAND_ARGS.search(content)
-    return bool(args) and any(tok in ("final", "--final") for tok in args.group(1).split())
+    if isinstance(content, str) and _COMMAND_NAME.search(content):
+        args = _COMMAND_ARGS.search(content)
+        return bool(args) and any(tok in ("final", "--final") for tok in args.group(1).split())
+    text = _typed_text(content).strip()
+    return bool(_REQUEST.fullmatch(text))
 
 
 def last_typed_at(transcript: Path, since: float, **kw: object) -> float | None:

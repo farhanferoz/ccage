@@ -236,6 +236,24 @@ repo_git() { git -C "$REPO" -c user.name=t -c user.email=t@example.invalid "$@";
     [ "$status" -eq 3 ]
 }
 
+@test "mark-done allows the owner's plain-words request for a final checkpoint, refuses a negated or deferred one" {
+    # the owner's own words of 2026-12-10, refused before this: "Can you do checkpoint final?"
+    ( cd "$REPO" && git init -q )
+    typed_rows "120|we are done for today" "30|Can you do checkpoint final?"
+    run in_repo bash "$HELPER" mark-done
+    [ "$status" -eq 0 ]
+    [ -f "$REPO/.ccage-session-done" ]
+    grep -q "MARK-DONE-ALLOW owner-invoked --final" "$CFG/checkpoint_mark_done.log"
+    for refused in "30|don't do checkpoint final yet" "30|checkpoint final, but wait for the jobs" \
+                   "30|why the final answer? also checkpoint" "30|is the final checkpoint done?"; do
+        rm -f "$REPO/.ccage-session-done"
+        typed_rows "$refused"
+        run in_repo bash "$HELPER" mark-done
+        [ "$status" -eq 3 ]
+        [ ! -f "$REPO/.ccage-session-done" ]
+    done
+}
+
 @test "mark-done with no transcript allows the marker and logs that it was unchecked" {
     run in_repo bash "$HELPER" mark-done
     [ "$status" -eq 0 ]
