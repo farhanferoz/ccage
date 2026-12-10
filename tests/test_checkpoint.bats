@@ -245,7 +245,7 @@ repo_git() { git -C "$REPO" -c user.name=t -c user.email=t@example.invalid "$@";
     [ -f "$REPO/.ccage-session-done" ]
     grep -q "MARK-DONE-ALLOW owner-invoked --final" "$CFG/checkpoint_mark_done.log"
     for refused in "30|don't do checkpoint final yet" "30|checkpoint final, but wait for the jobs" \
-                   "30|why the final answer? also checkpoint" "30|what does the checkpoint say"; do
+                   "30|why the final answer? also checkpoint" "30|is the final checkpoint done?"; do
         rm -f "$REPO/.ccage-session-done"
         typed_rows "$refused"
         run in_repo bash "$HELPER" mark-done

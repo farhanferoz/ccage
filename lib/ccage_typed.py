@@ -22,7 +22,8 @@ Command line (used by checkpoint-init.sh mark-done):
   ccage_typed.py recent [--transcript FILE | --config DIR --project DIR [--session ID]] [--slot SLOT]
 Exit 0 typed within the window, 1 not typed, 3 no transcript found, 4 transcript unreadable, 5 the
 newest typed row is the owner asking for --final: their own `/checkpoint` with `final` in its arguments,
-or a plain request such as "can you do checkpoint final?" with no "not"/"wait"/"later" in it (the owner
+or a short plain request such as "can you do checkpoint final?" that asks (not a mention or a question about
+it) and holds no "not"/"wait"/"later" (the owner
 asked, so it is not a session deciding on its own while they are present). One line
 on stdout says why. The window and tolerance come from CCAGE_STOPGUARD_ATTENDED_WINDOW_S and
 CCAGE_AUTOCK_INJECTION_TOLERANCE_S; a value that is not a non-negative number is ignored, with a
@@ -73,7 +74,17 @@ _COMMAND_ARGS = re.compile(r"<command-args>(.*?)</command-args>", re.DOTALL)
 _SAME_SENTENCE = r"[^\w.?!;\n]+"  # the gap between two words, never across a sentence's end
 _PLAIN_FINAL = re.compile(rf"\bcheckpoint{_SAME_SENTENCE}(?:\w+{_SAME_SENTENCE}){{0,2}}?-{{0,2}}final\b"
                           rf"|\bfinal{_SAME_SENTENCE}(?:\w+{_SAME_SENTENCE}){{0,2}}?checkpoint\b", re.IGNORECASE)
-_NOT_NOW = re.compile(r"n't\b|\b(?:not|never|no|without|wait|later|stop|cancel|hold)\b", re.IGNORECASE)
+# Typographic apostrophes and unpunctuated forms count ("don’t", "dont"): phones and macOS autocorrect type them;
+# a deferral in any form ("waiting", "stopped", "after the jobs", "until", "yet", "tomorrow") refuses too.
+_NOT_NOW = re.compile(r"n['’]t\b|\b(?:dont|cant|wont|shouldnt|didnt|isnt|not|never|no|without|later|until|till"
+                      r"|after|yet|tomorrow|wait\w*|stop\w*|cancel\w*|hold\w*)\b", re.IGNORECASE)
+# A mention is not a request ("what does checkpoint --final do?", "is the final checkpoint done?"): the message
+# must also ask, by a polite form, or by starting with the instruction itself ("checkpoint final", "do the final
+# checkpoint", "run /checkpoint --final").
+_ASKS = re.compile(r"\b(?:can|could|would|will) you\b|\bplease\b|\blet['’]?s\b|\bgo ahead\b"
+                   r"|^\W*(?:ok(?:ay)?\W+|yes\W+|now\W+)?(?:do|run|make|take|write|checkpoint|final)\b", re.IGNORECASE)
+_PASTED = re.compile(r"```|^\s*>", re.MULTILINE)  # a code block or a quoted line: text the owner pasted, not their ask
+PLAIN_REQUEST_MAX_CHARS = 400                      # a longer message is not a one-line ask (refused: the safe side)
 
 
 class TypedReadError(OSError):
@@ -132,8 +143,9 @@ def owner_asked_final(row: dict) -> bool:
     if isinstance(content, str) and _COMMAND_NAME.search(content):
         args = _COMMAND_ARGS.search(content)
         return bool(args) and any(tok in ("final", "--final") for tok in args.group(1).split())
-    text = _typed_text(content)
-    return bool(_PLAIN_FINAL.search(text)) and not _NOT_NOW.search(text)
+    text = _typed_text(content).strip()
+    return (len(text) <= PLAIN_REQUEST_MAX_CHARS and bool(_PLAIN_FINAL.search(text)) and bool(_ASKS.search(text))
+            and not _NOT_NOW.search(text) and not _PASTED.search(text))
 
 
 def last_typed_at(transcript: Path, since: float, **kw: object) -> float | None:
