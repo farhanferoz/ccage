@@ -21,8 +21,9 @@ the error leans to "attended", the side that never pushes `--final` at a present
 Command line (used by checkpoint-init.sh mark-done):
   ccage_typed.py recent [--transcript FILE | --config DIR --project DIR [--session ID]] [--slot SLOT]
 Exit 0 typed within the window, 1 not typed, 3 no transcript found, 4 transcript unreadable, 5 the
-newest typed row is the owner's own `/checkpoint` with `final` in its arguments (the owner asked for
---final, so it is not a session deciding on its own while they are present). One line
+newest typed row is the owner asking for --final: their own `/checkpoint` with `final` in its arguments,
+or a plain request such as "can you do checkpoint final?" with no "not"/"wait"/"later" in it (the owner
+asked, so it is not a session deciding on its own while they are present). One line
 on stdout says why. The window and tolerance come from CCAGE_STOPGUARD_ATTENDED_WINDOW_S and
 CCAGE_AUTOCK_INJECTION_TOLERANCE_S; a value that is not a non-negative number is ignored, with a
 line on stderr.
@@ -65,6 +66,14 @@ EXIT_TYPED, EXIT_NOT_TYPED, EXIT_NO_TRANSCRIPT, EXIT_UNREADABLE, EXIT_OWNER_FINA
 # arguments sit in these tags inside a `type: user` row's string content.
 _COMMAND_NAME = re.compile(r"<command-name>/(?:[\w-]+:)?checkpoint</command-name>")
 _COMMAND_ARGS = re.compile(r"<command-args>(.*?)</command-args>", re.DOTALL)
+# The owner asking for it in plain words ("can you do checkpoint final?", "final checkpoint please"): the two
+# words at most two words apart in one sentence, either order, `--final` included. A negation or a deferral anywhere in the
+# same message ("don't", "not yet", "wait", "later") keeps it a refusal: the side that never pushes --final
+# at a present owner. (Added 2026-12-10: the owner asked "Can you do checkpoint final?" and was refused.)
+_SAME_SENTENCE = r"[^\w.?!;\n]+"  # the gap between two words, never across a sentence's end
+_PLAIN_FINAL = re.compile(rf"\bcheckpoint{_SAME_SENTENCE}(?:\w+{_SAME_SENTENCE}){{0,2}}?-{{0,2}}final\b"
+                          rf"|\bfinal{_SAME_SENTENCE}(?:\w+{_SAME_SENTENCE}){{0,2}}?checkpoint\b", re.IGNORECASE)
+_NOT_NOW = re.compile(r"n't\b|\b(?:not|never|no|without|wait|later|stop|cancel|hold)\b", re.IGNORECASE)
 
 
 class TypedReadError(OSError):
@@ -105,14 +114,26 @@ def typed_row_at(row: dict) -> float | None:
     return _epoch(row.get("timestamp"))
 
 
+def _typed_text(content: object) -> str:
+    """The text of a typed row's content: the string itself, or its text blocks joined."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text")
+    return ""
+
+
 def owner_asked_final(row: dict) -> bool:
-    """True if `row` is the owner's own `/checkpoint` invocation with `final` (or `--final`) among its
-    arguments: the owner asked for --final, so it is not a session deciding on its own."""
+    """True if `row` is the owner asking for --final: their own `/checkpoint` invocation with `final` (or
+    `--final`) among its arguments, or a message that asks for a final checkpoint in plain words with no
+    negation or deferral in it (`_PLAIN_FINAL`, `_NOT_NOW`). Either way it is the owner's request, not a
+    session deciding on its own while they are present."""
     content = (row.get("message") or {}).get("content")
-    if not isinstance(content, str) or not _COMMAND_NAME.search(content):
-        return False
-    args = _COMMAND_ARGS.search(content)
-    return bool(args) and any(tok in ("final", "--final") for tok in args.group(1).split())
+    if isinstance(content, str) and _COMMAND_NAME.search(content):
+        args = _COMMAND_ARGS.search(content)
+        return bool(args) and any(tok in ("final", "--final") for tok in args.group(1).split())
+    text = _typed_text(content)
+    return bool(_PLAIN_FINAL.search(text)) and not _NOT_NOW.search(text)
 
 
 def last_typed_at(transcript: Path, since: float, **kw: object) -> float | None:
