@@ -21,10 +21,10 @@ SLASH = "<command-message>checkpoint</command-message>\n<command-name>/checkpoin
     ([{"type": "text", "text": "Can you do the final checkpoint?"}], True),   # text blocks (a row with an image)
     (SLASH.format("final"), True), (SLASH.format("--final --tidy"), True),
     (SLASH.format("tidy"), False),
-    ("Can you do checkpoint and then the final report?", False), # three words between: past the limit
+    ("Can you do checkpoint and then the final report?", False), # other words in the phrase
     ("can you checkpoint? the final table is wrong", False),     # across a sentence's end
     ("can you do checkpoints finally", False),                   # word boundaries
-    # each negation case also carries a request cue, so only the negation rule can refuse it
+    # a negation or a deferral adds words the request grammar has no place for
     ("Please don't do the final checkpoint", False), ("Please don\u2019t do the final checkpoint", False),
     ("Please dont do the final checkpoint", False), ("can you do checkpoint final? not yet", False),
     ("checkpoint final, but wait for the jobs", False), ("final checkpoint later please", False),
@@ -36,7 +36,12 @@ SLASH = "<command-message>checkpoint</command-message>\n<command-name>/checkpoin
     ("Could you check whether the final checkpoint ran?", False),                      # polite, but not the ask
     ("Can you explain what checkpoint --final writes?", False),
     ("Can you look at the logs? The final checkpoint seems off.", False),              # cue and words apart
-    ("Thanks. Can you do checkpoint final?", True),                                    # the ask as one sentence
+    ("Thanks. Can you do checkpoint final?", False),                                   # the whole message must be the ask
+    ("Can you do checkpoint final? Once CI is green.", False),                         # a condition in a second sentence
+    ("Final checkpoint?", False), ("Checkpoint final?", False),                        # a bare question: doubt refuses
+    ('"Do the final checkpoint."', False),                                             # in quote marks
+    ('the bot wrote:\n"Do the final checkpoint."\nwhat does that mean', False),
+    ("Right, do the final checkpoint", False),                                         # a lead outside the grammar
     ("> can you do checkpoint final?\nthis is what the bot said", False),   # quoted text
     ("can you do checkpoint final? " + "x" * 400, False),        # a long message, not a one-line ask
     ("", False), (None, False),
