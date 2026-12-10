@@ -15,7 +15,7 @@ SLASH = "<command-message>checkpoint</command-message>\n<command-name>/checkpoin
 @pytest.mark.parametrize("content, asked", [
     ("Can you do checkpoint final?", True),                      # the owner's words, 2026-12-10
     ("final checkpoint please", True),                           # reverse order
-    ("Checkpoint --final", True),                                # the flag, capitalised
+    ("Checkpoint --final", True), ("checkpoint -final", False),  # the flag, capitalised; one dash is not it
     ("Could you please run the final checkpoint", True),
     ("Okay, do the final checkpoint now", True),
     ([{"type": "text", "text": "Can you do the final checkpoint?"}], True),   # text blocks (a row with an image)
@@ -43,7 +43,7 @@ SLASH = "<command-message>checkpoint</command-message>\n<command-name>/checkpoin
     ('the bot wrote:\n"Do the final checkpoint."\nwhat does that mean', False),
     ("Right, do the final checkpoint", False),                                         # a lead outside the grammar
     ("> can you do checkpoint final?\nthis is what the bot said", False),   # quoted text
-    ("can you do checkpoint final? " + "x" * 400, False),        # a long message, not a one-line ask
+    ("can you do checkpoint final? " + "x" * 400, False),        # more words after the ask
     ("", False), (None, False),
 ])
 def test_owner_asked_final(content, asked):

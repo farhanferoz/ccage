@@ -73,7 +73,7 @@ _COMMAND_ARGS = re.compile(r"<command-args>(.*?)</command-args>", re.DOTALL)
 # thanks. A second sentence, quote marks, a condition, a negation or a mention cannot fit, so all refuse: the
 # side that never pushes --final at a present owner. (Added 2026-12-10: the owner asked "Can you do checkpoint
 # final?" and was refused; four reviews showed every looser rule let a mention or a condition through.)
-_THE_THING = r"(?:final\s+checkpoint|/?checkpoint\s+-{0,2}final)"
+_THE_THING = r"(?:final\s+checkpoint|/?checkpoint\s+(?:--)?final)"
 _LEAD = r"(?:(?:ok(?:ay)?|yes|so|now)[\s,]+)?"
 _POLITE = (r"(?:(?:please\s+)?(?:can|could|would|will)\s+you\s+(?:please\s+)?|please\s+|let['’]?s\s+"
            r"|go\s+ahead\s+and\s+)?")
