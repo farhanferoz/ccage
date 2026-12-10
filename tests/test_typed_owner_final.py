@@ -32,6 +32,11 @@ SLASH = "<command-message>checkpoint</command-message>\n<command-name>/checkpoin
     ("can you do checkpoint final tomorrow", False), ("can you do the final checkpoint until I say", False),
     ("what does checkpoint --final do?", False),                 # a question about it, not an ask
     ("is the final checkpoint done?", False),
+    ("Final checkpoint looks wrong", False), ("Final checkpoint done?", False),         # start with the words
+    ("Could you check whether the final checkpoint ran?", False),                      # polite, but not the ask
+    ("Can you explain what checkpoint --final writes?", False),
+    ("Can you look at the logs? The final checkpoint seems off.", False),              # cue and words apart
+    ("Thanks. Can you do checkpoint final?", True),                                    # the ask as one sentence
     ("> can you do checkpoint final?\nthis is what the bot said", False),   # quoted text
     ("can you do checkpoint final? " + "x" * 400, False),        # a long message, not a one-line ask
     ("", False), (None, False),
