@@ -426,8 +426,20 @@ def test_a_plan_in_another_repository_is_checked_from_that_repository(tmp_path):
         done = no_check.replace("- [ ]", "- [x]").rstrip("\n") + f" DONE 2026-12-11: {evidence}\n"
         code, err = guard(tmp_path, no_check, done, env=env, rel=rel)
         assert code == 0, (evidence, err)
-    # stale report: a listed plan in another repository is checked from there
+    # stale report: a listed plan in another repository is checked, and its named paths found, there
     (session / "RESUME.md").write_text(f"# R\n\n### Plan\n- `{other}/docs/planning/plan.md`\n")
-    (other / "docs" / "planning" / "plan.md").write_text(plan(t1_check=check, t2=False))
+    (other / "docs" / "planning" / "plan.md").write_text(
+        plan(t1_check=check, t2=False) + "- [ ] T3 Spec — done when: docs/planning/spec.md is written\n")
     found = ccage_plan.stale_findings(ccage_plan.project_at(session), run=True)
     assert any("T1" in f and "its check now passes" in f for f in found), found
+    assert any("T3" in f and "spec.md, which now exists" in f for f in found), found
+    # a project that is a subfolder of its repository (a monorepo) keeps running its plans' checks
+    # from the project folder, not from the repository's top
+    sub = other / "svc"
+    (sub / "src").mkdir(parents=True)
+    (sub / "docs").mkdir()
+    (sub / "src" / "a.py").write_text("")
+    in_sub = "`test -f src/a.py`"
+    code, err = guard(tmp_path, plan(t1_check=in_sub), plan("[x]", in_sub), env={"CLAUDE_PROJECT_DIR": str(sub)},
+                      rel="other/svc/docs/plan.md")
+    assert code == 0, err

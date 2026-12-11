@@ -6,7 +6,7 @@ All notable changes to ccage. Format follows [Keep a Changelog](https://keepacha
 
 ### Fixed
 
-- **A plan in another repository is checked from that repository.** Since 0.25.0 the plan guard ran each tick's done-when check from the session's project folder (`CLAUDE_PROJECT_DIR`), not from the plan's git root as documented. A StratSense session ticking a plan in ReviewSense had all five repo-relative checks refused ("No such file") although each passed from ReviewSense. Checks now run from the plan's own git root, in the guard and in `plan-report --stale`; `DONE` evidence accepts a commit or a repo-relative path of the plan's own repository as well as the project's.
+- **A plan in another repository is checked from that repository.** Since 0.25.0 the plan guard ran each tick's done-when check from the session's project folder (`CLAUDE_PROJECT_DIR`), not from the plan's git root as documented. A StratSense session ticking a plan in ReviewSense had all five repo-relative checks refused ("No such file") although each passed from ReviewSense. A plan outside the session's project now has its checks run from its own git root, in the guard and in `plan-report --stale`, and its `DONE` evidence may name a commit or a repo-relative path of that repository; a plan inside the project, a monorepo subfolder project included, is checked from the project folder as before.
 
 ## [0.30.0] — 2026-12-10
 

@@ -442,11 +442,19 @@ def commits_found(candidates: list[str], root: Path) -> list[str]:
     return [c for c, line in zip(candidates, out.stdout.splitlines()) if line.split()[1:2] == ["commit"]]
 
 
+def plan_root(plan: Path, project: Project) -> Path:
+    """Where a plan's done-when checks run: the session's project root when the plan is inside it
+    (a monorepo subfolder project included), else the plan's own git root, or its nearest existing
+    folder outside any repository. A session that edits a plan in another repository has that
+    plan's checks, paths and commits judged in that repository."""
+    if plan.resolve().is_relative_to(project.root.resolve()):
+        return project.root
+    return git_root(plan)
+
+
 def plan_roots(plan: Path, project: Project) -> list[Path]:
-    """Where a plan's repo-relative words resolve: the plan's own git root first, then the session's
-    project root. They differ when a session edits a plan in another repository, whose checks,
-    paths and commits belong to that repository, not to the session's."""
-    return list(dict.fromkeys([git_root(plan), project.root]))
+    """Where a plan's repo-relative evidence resolves: plan_root first, then the project root."""
+    return list(dict.fromkeys([plan_root(plan, project), project.root]))
 
 
 def existing_path(token: str, roots: list[Path], plan: Path) -> bool:
@@ -616,7 +624,7 @@ def violations(old: str, new: str, plan: Path, transcript: Path | None, folded: 
             f"`{after[item_id].done_when[:200]}`")
     out: list[str] = []
     project = project_of(plan)
-    root = git_root(plan)    # a done-when check is written relative to the plan's own repository
+    root = plan_root(plan, project)
     deadline = time.monotonic() + _setting("CCAGE_PLAN_GUARD_BUDGET_S", GUARD_BUDGET_S)
     check_timeout = _setting("CCAGE_PLAN_CHECK_TIMEOUT_S", CHECK_TIMEOUT_S)
     tail_lines = int(_setting("CCAGE_PLAN_TAIL_LINES", TAIL_LINES))
@@ -1017,14 +1025,15 @@ def stale_findings(project: Project, run: bool) -> list[str]:
     for it in items:
         if not it.open:
             continue
+        roots = plan_roots(it.doc, project)
         if run and it.item.done_when:
             left = deadline - time.monotonic()
             if left <= 0:
                 skipped += 1
-            elif run_check(it.item.done_when, git_root(it.doc), min(left, _setting("CCAGE_PLAN_CHECK_TIMEOUT_S", CHECK_TIMEOUT_S)))[0]:
+            elif run_check(it.item.done_when, roots[0], min(left, _setting("CCAGE_PLAN_CHECK_TIMEOUT_S", CHECK_TIMEOUT_S)))[0]:
                 out.append(f"{it.label} in {short_doc(it.doc)}: its check now passes (`{it.item.done_when[:80]}`); "
                            "tick it with DONE <date>: <evidence>.")
-        for path in done_when_paths(it, plan_roots(it.doc, project))[:1]:
+        for path in done_when_paths(it, roots)[:1]:
             out.append(f"{it.label} in {short_doc(it.doc)}: its done-when names {path.rsplit('/', 1)[-1]}, which now exists; "
                        "tick it if that is the deliverable.")
     if skipped:
