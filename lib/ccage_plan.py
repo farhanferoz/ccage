@@ -442,28 +442,37 @@ def commits_found(candidates: list[str], root: Path) -> list[str]:
     return [c for c, line in zip(candidates, out.stdout.splitlines()) if line.split()[1:2] == ["commit"]]
 
 
-def existing_path(token: str, root: Path, plan: Path) -> bool:
+def plan_roots(plan: Path, project: Project) -> list[Path]:
+    """Where a plan's repo-relative words resolve: the plan's own git root first, then the session's
+    project root. They differ when a session edits a plan in another repository, whose checks,
+    paths and commits belong to that repository, not to the session's."""
+    return list(dict.fromkeys([git_root(plan), project.root]))
+
+
+def existing_path(token: str, roots: list[Path], plan: Path) -> bool:
     """token looks like a path (holds a "/" or ends in a file extension; not a URL) and exists:
-    absolute, under ~, or relative to the project root or the plan's folder."""
+    absolute, under ~, or relative to one of `roots` (plan_roots) or the plan's folder."""
     token = token.strip(PATH_STRIP)
     if not ("/" in token or FILE_EXTENSION.search(token)) or "://" in token:
         return False
     if token.startswith("~/"):
         return (Path.home() / token[2:]).exists()
-    candidates = [Path(token)] if token.startswith("/") else [root / token, plan.parent / token]
+    candidates = [Path(token)] if token.startswith("/") else [*(r / token for r in roots), plan.parent / token]
     return any(c.exists() for c in candidates)
 
 
 def done_verdict(evidence: str, plan: Path, project: Project) -> Verdict:
     """DONE <date>: <evidence> holds when the evidence carries one verifiable token: a commit the
-    repository has, a path that exists, a decision DECISIONS.md has, or a job number RESUME.md or
-    HISTORY*.md mentions (a number of three or more digits after a job word; CHANGELOG*.md counts too,
-    the personal log's name before HISTORY.md)."""
-    hashes = commits_found(COMMIT_TOKEN.findall(evidence), project.root)
+    plan's own repository or the project's has, a path that exists, a decision DECISIONS.md has, or
+    a job number RESUME.md or HISTORY*.md mentions (a number of three or more digits after a job
+    word; CHANGELOG*.md counts too, the personal log's name before HISTORY.md)."""
+    roots = plan_roots(plan, project)
+    candidates = COMMIT_TOKEN.findall(evidence)
+    hashes = next((found for r in roots if (found := commits_found(candidates, r))), [])
     if hashes:
         return Verdict("done", None, f"commit {hashes[0]}")
     for token in evidence.replace("`", " ").split():
-        if existing_path(token, project.root, plan):
+        if existing_path(token, roots, plan):
             return Verdict("done", None, f"path {token.strip(PATH_STRIP)}")
     wanted = set(DECISION_TOKEN.findall(evidence))
     if wanted:
@@ -607,7 +616,7 @@ def violations(old: str, new: str, plan: Path, transcript: Path | None, folded: 
             f"`{after[item_id].done_when[:200]}`")
     out: list[str] = []
     project = project_of(plan)
-    root = project.root
+    root = git_root(plan)    # a done-when check is written relative to the plan's own repository
     deadline = time.monotonic() + _setting("CCAGE_PLAN_GUARD_BUDGET_S", GUARD_BUDGET_S)
     check_timeout = _setting("CCAGE_PLAN_CHECK_TIMEOUT_S", CHECK_TIMEOUT_S)
     tail_lines = int(_setting("CCAGE_PLAN_TAIL_LINES", TAIL_LINES))
@@ -982,7 +991,7 @@ def short_doc(doc: Path) -> str:
     return doc.name
 
 
-def done_when_paths(item: PlanItem, root: Path) -> list[str]:
+def done_when_paths(item: PlanItem, roots: list[Path]) -> list[str]:
     """Paths named after the item's "done when:" (its own words, then its lines) that exist now."""
     start = PROSE_DONE_WHEN.search(item.text)
     if not start:
@@ -990,7 +999,7 @@ def done_when_paths(item: PlanItem, root: Path) -> list[str]:
     found = []
     for tok in re.split(r"[\s`]+", item.text[start.end():]):
         tok = tok.strip(PATH_STRIP)
-        if PATH_LIKE.fullmatch(tok) and "://" not in tok and existing_path(tok, root, item.doc):
+        if PATH_LIKE.fullmatch(tok) and "://" not in tok and existing_path(tok, roots, item.doc):
             found.append(tok)
     return found
 
@@ -1012,10 +1021,10 @@ def stale_findings(project: Project, run: bool) -> list[str]:
             left = deadline - time.monotonic()
             if left <= 0:
                 skipped += 1
-            elif run_check(it.item.done_when, project.root, min(left, _setting("CCAGE_PLAN_CHECK_TIMEOUT_S", CHECK_TIMEOUT_S)))[0]:
+            elif run_check(it.item.done_when, git_root(it.doc), min(left, _setting("CCAGE_PLAN_CHECK_TIMEOUT_S", CHECK_TIMEOUT_S)))[0]:
                 out.append(f"{it.label} in {short_doc(it.doc)}: its check now passes (`{it.item.done_when[:80]}`); "
                            "tick it with DONE <date>: <evidence>.")
-        for path in done_when_paths(it, project.root)[:1]:
+        for path in done_when_paths(it, plan_roots(it.doc, project))[:1]:
             out.append(f"{it.label} in {short_doc(it.doc)}: its done-when names {path.rsplit('/', 1)[-1]}, which now exists; "
                        "tick it if that is the deliverable.")
     if skipped:

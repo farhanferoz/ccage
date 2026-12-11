@@ -4,6 +4,10 @@ All notable changes to ccage. Format follows [Keep a Changelog](https://keepacha
 
 ## [Unreleased]
 
+### Fixed
+
+- **A plan in another repository is checked from that repository.** Since 0.25.0 the plan guard ran each tick's done-when check from the session's project folder (`CLAUDE_PROJECT_DIR`), not from the plan's git root as documented. A StratSense session ticking a plan in ReviewSense had all five repo-relative checks refused ("No such file") although each passed from ReviewSense. Checks now run from the plan's own git root, in the guard and in `plan-report --stale`; `DONE` evidence accepts a commit or a repo-relative path of the plan's own repository as well as the project's.
+
 ## [0.30.0] — 2026-12-10
 
 Minor: the owner can ask for a final checkpoint in plain words, ccage-auto owns the Chrome launch flag, and the Stop guard pushes `/checkpoint --final` only when what remains waits on long jobs.

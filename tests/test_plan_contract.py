@@ -396,3 +396,38 @@ def test_stale_report_flags_a_plan_untouched_while_the_project_moved_on(tmp_path
     assert "says it is done or complete; 2 of its 4 items are open" in out
     # the age is a setting
     assert "has not changed" not in "\n".join(stale(tmp_path, proj, "--no-run", env={"CCAGE_PLAN_STALE_DAYS": "60"}))
+
+
+def test_a_plan_in_another_repository_is_checked_from_that_repository(tmp_path):
+    """StratSense, 2026-12-11: a plan in ReviewSense edited from a StratSense session had every
+    repo-relative check run in StratSense, so all five ticks were refused."""
+    session = tmp_path / "session"
+    (session / "docs").mkdir(parents=True)
+    other = tmp_path / "other"
+    (other / "docs" / "planning").mkdir(parents=True)
+    (other / "docs" / "planning" / "spec.md").write_text("spec\n")
+    for git in (["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"]):
+        subprocess.run(["git", "-C", str(other), *git], check=True)
+    head = subprocess.run(["git", "-C", str(other), "rev-parse", "--short=9", "HEAD"], capture_output=True,
+                          text=True, check=True).stdout.strip()
+    env = {"CLAUDE_PROJECT_DIR": str(session)}
+    rel = "other/docs/planning/plan.md"
+    check = "`test -f docs/planning/spec.md`"
+    # a done-when check resolves against the plan's own repository, not the session's project
+    code, err = guard(tmp_path, plan(t1_check=check), plan("[x]", check), env=env, rel=rel)
+    assert code == 0, err
+    # ...and still fails there when it should
+    absent = "`test -f docs/planning/absent.md`"
+    code, err = guard(tmp_path, plan(t1_check=absent), plan("[x]", absent), env=env, rel=rel)
+    assert code == 2 and "check failed" in err
+    # DONE evidence: a commit and a repo-relative path of the plan's own repository count
+    no_check = "# Plan\n\n## Progress\n- [ ] T1 First — `a.py`\n"
+    for evidence in (f"merged {head}", "see docs/planning/spec.md"):
+        done = no_check.replace("- [ ]", "- [x]").rstrip("\n") + f" DONE 2026-12-11: {evidence}\n"
+        code, err = guard(tmp_path, no_check, done, env=env, rel=rel)
+        assert code == 0, (evidence, err)
+    # stale report: a listed plan in another repository is checked from there
+    (session / "RESUME.md").write_text(f"# R\n\n### Plan\n- `{other}/docs/planning/plan.md`\n")
+    (other / "docs" / "planning" / "plan.md").write_text(plan(t1_check=check, t2=False))
+    found = ccage_plan.stale_findings(ccage_plan.project_at(session), run=True)
+    assert any("T1" in f and "its check now passes" in f for f in found), found
