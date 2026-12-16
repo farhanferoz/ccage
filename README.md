@@ -87,8 +87,8 @@ Every setting is an environment variable with the default shown. Set them before
 | `CCAGE_NO_ONBOARDING_PATCH=1` | off | Do not pre-set `hasCompletedOnboarding` |
 | `CCAGE_NO_RESUME_PROMPT=1` | off | Skip the cost prompt for `claude -r` and `claude -c` |
 | `CCAGE_RESUME_PROMPT_MIN_USD` | `0.25` | Estimated rewrite cost (dollars) below which the prompt is skipped |
-| `CCAGE_SHARE_FROM` | unset | Master dir whose `commands`, `agents` and `skills` are symlinked into each new cage |
-| `CCAGE_SHARE_DIRS` | `commands agents skills` | Which master subdirectories to share |
+| `CCAGE_SHARE_FROM` | unset | Master dir whose `commands`, `agents`, `skills` and `rules` are symlinked into each cage, and whose `CLAUDE.md` is imported |
+| `CCAGE_SHARE_DIRS` | `commands agents skills rules CLAUDE.md` | Which of the master's entries to share |
 | `CCAGE_PLUGINS_FROM` | unset | Folder of plugin dirs loaded into every cage with `--plugin-dir` |
 | `CCAGE_HANDOFF_DIR` | `${XDG_DATA_HOME:-~/.local/share}/ccage/handoffs` | Where `ccage handoff` writes briefs |
 | `CCAGE_LIB` | `<ccage bin dir>/../share` | Library directory for `ccage` (set only when testing a checkout) |
@@ -219,15 +219,15 @@ _ccage_pre_exec_hook() {
 }
 ```
 
-**Share slash commands, agents and skills across all projects:**
+**Share slash commands, agents, skills and instructions across all projects:**
 
 ```sh
 # In ~/.bashrc.d/claude-overrides.sh:
 export CCAGE_SHARE_FROM="$HOME/.claude-master"
-# export CCAGE_SHARE_DIRS="commands agents"   # default: commands agents skills
+# export CCAGE_SHARE_DIRS="commands agents"   # default: commands agents skills rules CLAUDE.md
 ```
 
-On first bootstrap of a project's config dir, ccage symlinks `commands`, `agents` and `skills` from the master dir into it. Existing entries are left alone and missing master subdirectories are skipped. Keep `memory/`, `projects/`, `settings.json`, `plugins/` and `hooks/` out of the master dir, because they hold per-session state that breaks isolation.
+On first bootstrap of a project's config dir, ccage symlinks `commands`, `agents`, `skills` and `rules` from the master dir into it, and writes a one-line `CLAUDE.md` that imports the master's (`@<master>/CLAUDE.md`). Claude Code 2.1.347 and later read `CLAUDE.md` and `rules` only from the config dir, so without these a cage runs with no global instructions. Existing entries are left alone and missing master entries are skipped. Keep `memory/`, `projects/`, `settings.json`, `plugins/` and `hooks/` out of the master dir, because they hold per-session state that breaks isolation.
 
 Sharing runs only at bootstrap, and only when the target subdirectory does not exist. Cages created before `CCAGE_SHARE_FROM` was set, or ones with a real `skills/`, `commands/` or `agents/` dir, do not pick up new master skills. To backfill:
 

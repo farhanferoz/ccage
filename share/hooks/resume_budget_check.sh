@@ -130,15 +130,19 @@ esac
 # DELIBERATELY NOT INCLUDED, so the gaps are decisions and not oversights:
 # MEMORY.md (per-cage, and /checkpoint --tidy's volume trigger already governs it)
 # and any PROJECT CLAUDE.md (per-project — one machine-wide number cannot judge it).
+real_path() {  # the folder resolved, so a file reached through a linked folder has one name (shell only: no realpath on stock macOS)
+    rp_dir="$(cd -P -- "${1%/*}" 2>/dev/null && pwd -P)" || rp_dir="${1%/*}"
+    printf '%s/%s\n' "$rp_dir" "${1##*/}"
+}
 tier_files() {
     # BOTH anchors, because neither alone is right. $HOME/.claude is where the
     # loaders actually read from here (the doctrine hook hard-codes it, and this
     # cage's CLAUDE_CONFIG_DIR — measured: ~/.claude-ccage — contains no
     # CLAUDE.md whatsoever, so keying off it alone would match nothing and this
     # guard would be inert from birth). CLAUDE_CONFIG_DIR is the right answer on a
-    # machine with no ccage. Identical strings collapse in the dedupe below; a file
-    # symlinked between the two dirs is the documented limit, and it inflates the
-    # total rather than hiding growth.
+    # machine with no ccage. ccage links the cage's rules/ to the master's, so the
+    # two anchors reach the same files: paths are resolved (real_path) before the
+    # dedupe below, and each file counts once.
     for d in "$HOME/.claude" "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"; do
         # rules/*.md is a REAL loader path, not an assumption: verified in the
         # 2.1.227 bundle, where `claudeMdExcludes` documents excluding
@@ -156,10 +160,10 @@ tier_files() {
 
 tier_list=""; tier_total=0
 if [ "$kind" = tier ]; then
-    tier_list="$(tier_files | awk '!seen[$0]++')"
+    tier_list="$(tier_files | while IFS= read -r f; do real_path "$f"; done | awk '!seen[$0]++')"
     # Not a member: a project CLAUDE.md, someone else's rules dir. Exit quietly —
     # this is the common case and must stay cheap.
-    printf '%s\n' "$tier_list" | grep -qxF -- "$fp" || exit 0
+    printf '%s\n' "$tier_list" | grep -qxF -- "$(real_path "$fp")" || exit 0
     tier_total="$(printf '%s\n' "$tier_list" \
         | while IFS= read -r f; do [ -n "$f" ] && wc -c < "$f"; done \
         | awk '{s+=$1} END {print s+0}')"

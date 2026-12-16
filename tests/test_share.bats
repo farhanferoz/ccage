@@ -9,9 +9,10 @@ setup() {
     unset CCAGE_SHARE_FROM
     unset CCAGE_SHARE_DIRS
 
-    # Fake master dir with all three default share targets.
+    # Fake master dir with every default share target.
     master="$BATS_TEST_TMPDIR/master"
-    mkdir -p "$master/commands" "$master/skills/bar" "$master/agents"
+    mkdir -p "$master/commands" "$master/skills/bar" "$master/agents" "$master/rules"
+    echo "# master rules" > "$master/CLAUDE.md"
     touch "$master/commands/foo.md" "$master/agents/baz.md"
 
     # Config dir the tests bootstrap into.
@@ -27,7 +28,7 @@ setup() {
     [ ! -e "$config_dir/agents"   ]
 }
 
-@test "CCAGE_SHARE_FROM set (defaults): commands/skills/agents symlinked" {
+@test "CCAGE_SHARE_FROM set (defaults): commands/skills/agents/rules symlinked, CLAUDE.md imported" {
     CCAGE_SHARE_FROM="$master"
     _ccage_share_dirs "$config_dir"
     [ -L "$config_dir/commands" ]
@@ -36,6 +37,19 @@ setup() {
     [ "$(readlink "$config_dir/commands")" = "$master/commands" ]
     [ "$(readlink "$config_dir/skills")"   = "$master/skills"   ]
     [ "$(readlink "$config_dir/agents")"   = "$master/agents"   ]
+    [ "$(readlink "$config_dir/rules")"    = "$master/rules"    ]
+    # An import, not a link: writing to the cage's file must not reach the master's.
+    [ ! -L "$config_dir/CLAUDE.md" ]
+    [ "$(cat "$config_dir/CLAUDE.md")" = "@$master/CLAUDE.md" ]
+}
+
+@test "a cage's own CLAUDE.md is left alone, with no warning" {
+    echo "mine" > "$config_dir/CLAUDE.md"
+    CCAGE_SHARE_FROM="$master"
+    run --separate-stderr _ccage_share_dirs "$config_dir"
+    [ "$status" -eq 0 ]
+    [ "$(cat "$config_dir/CLAUDE.md")" = "mine" ]
+    [ -z "$stderr" ]
 }
 
 @test "CCAGE_SHARE_DIRS=commands: only commands linked" {
@@ -45,6 +59,7 @@ setup() {
     [ -L "$config_dir/commands" ]
     [ ! -e "$config_dir/skills" ]
     [ ! -e "$config_dir/agents" ]
+    [ ! -e "$config_dir/CLAUDE.md" ]
 }
 
 @test "target already exists as real dir: left alone, warning on stderr" {

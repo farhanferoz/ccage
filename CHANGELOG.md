@@ -4,6 +4,11 @@ All notable changes to ccage. Format follows [Keep a Changelog](https://keepacha
 
 ## [Unreleased]
 
+### Fixed
+
+- **Cages load the master's `CLAUDE.md` and `rules` again.** Claude Code 2.1.347 stopped reading `~/.claude/CLAUDE.md` and `~/.claude/rules` when `CLAUDE_CONFIG_DIR` is set, so every cage ran without the global instructions. With `CCAGE_SHARE_FROM` set, a launch now also links `rules` and writes a one-line `CLAUDE.md` importing the master's; a cage's own `CLAUDE.md` or `rules` is left alone. A `CCAGE_SHARE_DIRS` you set yourself needs `rules CLAUDE.md` added.
+- **The startup-size check counts a linked `rules` folder once.** It listed the master's files and the cage's by path, so linked rules counted twice and could refuse an edit that was within budget.
+
 ## [0.30.1] — 2026-12-11
 
 Patch: the plan guard checks a plan in another repository from that repository.

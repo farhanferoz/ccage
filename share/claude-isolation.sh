@@ -149,12 +149,23 @@ _ccage_share_dirs() {
     local master="$CCAGE_SHARE_FROM"
     [ "$master" = "$dir" ] && return 0   # sharing from self is a no-op
 
-    local names="${CCAGE_SHARE_DIRS:-commands agents skills}"
+    # rules and CLAUDE.md: since Claude Code 2.1.347 the master's instructions load
+    # only from the config dir, so a cage without them runs with no global rules.
+    local names="${CCAGE_SHARE_DIRS:-commands agents skills rules CLAUDE.md}"
 
     local name
     for name in $names; do
-        [ -d "$master/$name" ] || continue
         local target="$dir/$name"
+        if [ "$name" = CLAUDE.md ]; then
+            # Imported, not linked: a note saved to the cage's CLAUDE.md must not
+            # land in the master's. A cage with its own CLAUDE.md keeps it.
+            if [ -f "$master/CLAUDE.md" ] && [ ! -e "$target" ] && [ ! -L "$target" ]; then
+                printf '@%s/CLAUDE.md\n' "$master" > "$target" || \
+                    printf 'ccage: failed to write %s\n' "$target" >&2
+            fi
+            continue
+        fi
+        [ -d "$master/$name" ] || continue
         if [ -e "$target" ] || [ -L "$target" ]; then
             [ -L "$target" ] || printf 'ccage: %s already exists; skipping share of %s\n' \
                 "$target" "$name" >&2

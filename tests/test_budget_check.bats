@@ -370,6 +370,19 @@ fill() { head -c "$1" /dev/zero | tr '\0' x > "$2"; }   # $1 bytes of filler -> 
     [[ "$output" == *"rules/style.md"* ]]
 }
 
+@test "tier: a rules folder linked into the cage counts once, under either path" {
+    mkdir -p "$HOME/.claude/rules"
+    fill 900 "$HOME/.claude/rules/style.md"
+    ln -s "$HOME/.claude/rules" "$CLAUDE_CONFIG_DIR/rules"
+    run emit "$HOME/.claude/rules/style.md"
+    [ "$(cat "$HOME/.claude/.tier_budget_state")" = "900" ]
+    # Edited through the cage's link it is the same file, so growth still blocks.
+    fill 1600 "$CLAUDE_CONFIG_DIR/rules/style.md"
+    CCAGE_TIER_BUDGET_BYTES=1500 run emit "$CLAUDE_CONFIG_DIR/rules/style.md"
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"900 -> 1600 bytes"* ]]
+}
+
 @test "tier: a PROJECT CLAUDE.md is not a member — silent no-op" {
     fill 40000 "$BATS_TEST_TMPDIR/proj/CLAUDE.md" 2>/dev/null || {
         mkdir -p "$BATS_TEST_TMPDIR/proj"; fill 40000 "$BATS_TEST_TMPDIR/proj/CLAUDE.md"; }
