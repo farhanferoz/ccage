@@ -4,6 +4,10 @@ All notable changes to ccage. Format follows [Keep a Changelog](https://keepacha
 
 ## [Unreleased]
 
+## [0.31.0] — 2026-12-17
+
+Minor: one prompt gate for every turn ccage-auto types, a truthful `--say`, a status-line alert for a held message, and cages load the master's CLAUDE.md and rules again.
+
 ### Added
 
 - **One prompt gate for every turn `ccage-auto` types.** Nudges, stall nudges, the weekly floor, supervisor pokes, `/clear`, the resume prompt, the kick-off prompt, `--say` messages, keep-warm pings and the circuit breaker's nudge all ask `PromptGate` whether the box may hold your text. A kind that may wait waits for Enter; the ones a session cannot do without (the hard backstop, the stall nudge, the weekly stand-down, the supervisor, `/clear`, the resume prompt) wait while you type, then stash your draft with Ctrl+S, type, and Claude Code puts the draft back on submit. Settings `CCAGE_AUTOCK_DRAFT_QUIET_S`, `_STASH_KINDS`, `_STASH_SETTLE_S`, `_HOLD_ALERT_S`, `_HOLD_STALE_POLLS`; design in docs/FEATURES.md.
