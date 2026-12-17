@@ -897,7 +897,7 @@ PY
     [ -f "$REPO/.ccage-session-done" ]
     cap_has "b'/clear'"
     cap_has "b'Resume the task from RESUME.md'"      # the cycle was NOT abandoned
-    grep -q "resuming before standing down" "$CAGE/ccage-autock.log"
+    grep -q "resumed before standing down" "$CAGE/ccage-autock.log"
     grep -q "standing down; no more nudges/clears" "$CAGE/ccage-autock.log"
 }
 
@@ -1229,8 +1229,10 @@ cwd, pid, say_held, age, updated_ago = sys.argv[2], int(sys.argv[3]), sys.argv[4
 now = time.time()
 held = [{"kind": "say", "reason": "draft", "since": now - age, "detail": ""}] if say_held == "yes" else []
 json.dump({"version": m.HOLD_FILE_VERSION, "pid": pid, "updated": now - updated_ago,
-           "stale_after_s": 36, "alert_after_s": 900, "draft_since": now - age,
-           "verdicts": {"say": "hold"}, "held": held}, open(m.hold_path(cwd), "w"))
+           "stale_after_s": 36, "expires": now - updated_ago + 36, "alert_after_s": 900,
+           "alert": "ccage: say held %d min (draft)" % (age // 60) if held and age >= 900 else "",
+           "draft_since": now - age, "verdicts": {"say": "hold"}, "held": held},
+          open(m.hold_path(cwd), "w"))
 PY
 }
 
@@ -1244,7 +1246,7 @@ PY
     [[ "$output" == *"HELD since"* ]]
     [[ "$output" == *"2 hours"* ]]
     [[ "$output" == *"unsent keystrokes"* ]]
-    [[ "$output" == *"press Enter in that session"* ]]
+    [[ "$output" == *"What ends it: pressing Enter in that session"* ]]
     [[ "$output" == *"SendMessage"* ]]
     [[ "$output" != *"typed within one poll"* ]]
     # A second sender is not told to "send again after the next poll".
@@ -2825,7 +2827,7 @@ PLAN
     cap_has "b'/clear'"
     cap_has "b'Resume the task from RESUME.md'"
     grep -q "wrote .ccage-session-done" "$CAGE/ccage-autock.log"
-    grep -q "resuming before standing down" "$CAGE/ccage-autock.log"
+    grep -q "resumed before standing down" "$CAGE/ccage-autock.log"
     grep -q "standing down; no more nudges/clears" "$CAGE/ccage-autock.log"
 }
 

@@ -223,4 +223,12 @@ JSON
     rm -f "$DIR/.ccage-hold"                                  # no record: the line is untouched
     run_tee
     [ "$output" = "real-status" ]
+    write_rec "$$" "ccage: say held 50 min (draft)" 30
+    run bash -c "CLAUDE_CONFIG_DIR='$BATS_TEST_TMPDIR' bash '$TEE_SRC' < '$INPUT'"   # tee-only: no real status line
+    [[ "$output" == *"ccage: say held 50 min (draft)"* ]]
+    run bash -c "CLAUDE_CONFIG_DIR='$BATS_TEST_TMPDIR' bash '$TEE_SRC' 'true' < '$INPUT'"   # a real line that prints nothing
+    [[ "$output" == *"(draft)"* ]] && [[ "$output" != *" | "* ]]
+    write_rec 0 "ccage: say held 50 min (draft)" 30            # pid 0 would mean the process group
+    run_tee
+    [ "$output" = "real-status" ]
 }

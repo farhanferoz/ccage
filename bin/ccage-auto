@@ -148,6 +148,7 @@ import errno
 import fcntl
 import glob
 import json
+import math
 import os
 import pty
 import re
@@ -232,6 +233,22 @@ def _num(v, default):
 
 def _clamp(v, lo, hi):
     return max(lo, min(hi, v))
+
+
+def _gate_setting(name, default, minimum, warns):
+    """CCAGE_AUTOCK_<name> as a finite number of at least `minimum`; anything else
+    (unparsable, nan, inf, too small) falls back to `default` with a warning, as every
+    Config value does. A prompt-gate number that is not finite crashed the watcher or
+    --say (time.sleep, int(), a clock time), so these are checked, not only parsed."""
+    raw = os.environ.get("CCAGE_AUTOCK_" + name)
+    if raw is None:
+        return default
+    v = _num(raw, None)
+    if v is None or not math.isfinite(v) or v < minimum:
+        warns.append(f"CCAGE_AUTOCK_{name}={raw!r} is not a finite number of at least "
+                     f"{minimum:g}; using the default {default}")
+        return default
+    return v
 
 
 # Every tunable below is read from CCAGE_AUTOCK_<NAME> at import (a bad value falls
@@ -326,8 +343,18 @@ KEEPWARM_PING = ("[keep-warm] Automated cache refresh while you are away — no 
                  "action needed. Reply with only: ok")
 # Terminal focus reports and SGR mouse reports arrive on stdin without anyone
 # typing, so they are neither a keystroke nor part of a draft.
-_NON_KEYSTROKE = re.compile(rb"\x1b\[[IO]|\x1b\[<\d+;\d+;\d+[Mm]")
-_ENTER_BYTES = b"\r\n"
+_NON_KEYSTROKE = re.compile(
+    rb"\x1b\[[IO]"                         # focus in/out
+    rb"|\x1b\[<\d+;\d+;\d+[Mm]"            # SGR mouse report
+    # The outer terminal's answers to Claude Code's queries arrive on the same stdin
+    # and are not the user typing (review 2026-12-17): cursor position (CPR; Shift+F3,
+    # ESC [1;2R, looks the same and is dropped too), device attributes, a DEC mode
+    # report, the keyboard-protocol reply, OSC replies (colours) and DCS strings.
+    rb"|\x1b\[\d+;\d+R|\x1b\[[?>][\d;]*c|\x1b\[\?[\d;]*\$y|\x1b\[\?\d*u"
+    rb"|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1bP[^\x1b]*\x1b\\")
+# The keys the gate reads from the user's own stream: Ctrl+S (the stash toggle, see
+# STASH_KEY), CR (Enter) and LF (Ctrl+J). Everything else only says "a draft".
+_GATE_KEYS = re.compile(rb"[\x13\r\n]")
 
 # ------------------------------------------------------------- prompt gate
 # Every turn the watcher injects goes through one PromptGate, which knows whether
@@ -615,14 +642,18 @@ class Config:
         # Prompt gate (PromptGate): when an injected turn may go ahead over a
         # draft, and when a hold counts as stuck. Defaults and reasons live with
         # the gate; every number here is an environment setting.
-        self.draft_quiet_s = _num(os.environ.get("CCAGE_AUTOCK_DRAFT_QUIET_S"), DRAFT_QUIET_S)
-        self.stash_settle_s = _num(os.environ.get("CCAGE_AUTOCK_STASH_SETTLE_S"), STASH_SETTLE_S)
-        self.hold_alert_s = _num(os.environ.get("CCAGE_AUTOCK_HOLD_ALERT_S"), HOLD_ALERT_S)
-        self.hold_stale_polls = int(_num(os.environ.get("CCAGE_AUTOCK_HOLD_STALE_POLLS"),
-                                         HOLD_STALE_POLLS))
         self.gate_warns = []
-        self.stash_kinds = parse_inject_kinds(
-            os.environ.get("CCAGE_AUTOCK_STASH_KINDS", STASH_KINDS_DEFAULT), self.gate_warns)
+        self.draft_quiet_s = _gate_setting("DRAFT_QUIET_S", DRAFT_QUIET_S, 0.0, self.gate_warns)
+        self.stash_settle_s = _gate_setting("STASH_SETTLE_S", STASH_SETTLE_S, 0.0, self.gate_warns)
+        self.hold_alert_s = _gate_setting("HOLD_ALERT_S", HOLD_ALERT_S, 1.0, self.gate_warns)
+        self.hold_stale_polls = int(_gate_setting("HOLD_STALE_POLLS", HOLD_STALE_POLLS, 2.0,
+                                                  self.gate_warns))
+        kinds_spec = os.environ.get("CCAGE_AUTOCK_STASH_KINDS", STASH_KINDS_DEFAULT)
+        if not kinds_spec.strip():
+            self.gate_warns.append("CCAGE_AUTOCK_STASH_KINDS is set but empty; using the "
+                                   f"default ({STASH_KINDS_DEFAULT})")
+            kinds_spec = STASH_KINDS_DEFAULT
+        self.stash_kinds = parse_inject_kinds(kinds_spec, self.gate_warns)
         self.status_only = False
         self.claude_args = self._parse(args)
 
@@ -1517,6 +1548,7 @@ STASHABLE = frozenset(Inject) - {Inject.BREAKER}
 class HoldReason(str, enum.Enum):
     """Why an injected turn is waiting. The words are for the sender and the user."""
     DRAFT = "draft"
+    STASH_OCCUPIED = "stash_occupied"
     TUI_NOT_READY = "tui_not_ready"
     CLEARING = "clearing"
     FIRST_PROMPT_PENDING = "first_prompt_pending"
@@ -1543,20 +1575,25 @@ HOLD_WORDS = {
         ("the user has unsent keystrokes in that session's prompt box (a half-typed "
          "message, or text deleted without pressing Enter; the watcher cannot tell "
          "those apart)"),
-        "press Enter in that session"),
+        "pressing Enter in that session"),
+    HoldReason.STASH_OCCUPIED: HoldText(
+        "a stashed draft and a new one are both waiting",
+        ("the user stashed a draft (Ctrl+S) and has typed another; stashing again would "
+         "replace the first, so nothing can be typed over it"),
+        "pressing Enter in that session"),
     HoldReason.TUI_NOT_READY: HoldText(
         "the session is not showing its prompt",
         "that session is not showing its prompt (a start-up dialog or a menu is open)",
-        "answer the dialog in that session"),
+        "answering the dialog in that session"),
     HoldReason.CLEARING: HoldText(
         "a /clear is in flight",
         "that session is in the middle of a /clear",
-        "nothing: it is typed once the clear has finished"),
+        "the /clear finishing (nothing to do)"),
     HoldReason.FIRST_PROMPT_PENDING: HoldText(
         "no first prompt yet",
         ("the message was queued before this session started and waits for the user's "
          "first prompt"),
-        "send the first prompt in that session"),
+        "the user's first prompt in that session"),
 }
 
 
@@ -1593,13 +1630,30 @@ def read_hold_file(cwd, now=None):
     try:
         with open(hold_path(cwd)) as f:
             rec = json.load(f)
-        if rec.get("version") != HOLD_FILE_VERSION:
-            return None
-        fresh = now - float(rec["updated"]) <= float(rec["stale_after_s"])
-        alive = _pid_alive(int(rec["pid"]))
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError):
         return None
-    return rec if fresh and alive else None
+    if not _hold_record_ok(rec):
+        return None
+    fresh = now - rec["updated"] <= rec["stale_after_s"]
+    return rec if fresh and _pid_alive(rec["pid"]) else None
+
+
+def _hold_record_ok(rec):
+    """Every field a reader uses has its type (a hand-edited, truncated or foreign
+    file must give None, never a crash in --say)."""
+    def num(v):
+        return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+    kinds, reasons = {k.value for k in Inject}, {r.value for r in HoldReason}
+    return (isinstance(rec, dict) and rec.get("version") == HOLD_FILE_VERSION
+            and isinstance(rec.get("pid"), int) and rec["pid"] > 0
+            and all(num(rec.get(k)) for k in ("updated", "stale_after_s", "expires", "alert_after_s"))
+            and isinstance(rec.get("alert"), str)
+            and (rec.get("draft_since") is None or num(rec.get("draft_since")))
+            and isinstance(rec.get("verdicts"), dict)
+            and all(isinstance(k, str) and isinstance(v, str) for k, v in rec["verdicts"].items())
+            and isinstance(rec.get("held"), list)
+            and all(isinstance(h, dict) and h.get("kind") in kinds and h.get("reason") in reasons
+                    and num(h.get("since")) for h in rec["held"]))
 
 
 def _clock_hhmm(t):
@@ -1613,19 +1667,22 @@ def hold_notice(rec, now, kind=Inject.SAY):
     typing): it will be held. Either way the remedy and the way round are named."""
     if not rec:
         return None
-    entry = next((h for h in rec.get("held", []) if h["kind"] == kind.value), None)
+    entry = next((h for h in rec["held"] if h["kind"] == kind.value), None)
     if entry is not None:
         since, text = entry["since"], HOLD_WORDS[HoldReason(entry["reason"])]
         head = f"HELD since {_clock_hhmm(since)} ({_say_age(now - since)}): {text.why}."
-    elif rec.get("draft_since") and rec.get("verdicts", {}).get(kind.value) == Verdict.HOLD.value:
-        since, text = rec["draft_since"], HOLD_WORDS[HoldReason.DRAFT]
-        head = f"WILL BE HELD: {text.why}; the last keystroke was at {_clock_hhmm(since)}."
+        alert_at = since + rec["alert_after_s"]
+    elif rec["draft_since"] and rec["verdicts"].get(kind.value) == Verdict.HOLD.value:
+        text = HOLD_WORDS[HoldReason.DRAFT]
+        head = (f"WILL BE HELD: {text.why}; the last keystroke was at "
+                f"{_clock_hhmm(rec['draft_since'])}.")
+        alert_at = now + rec["alert_after_s"]    # its hold starts when the watcher asks
     else:
         return None
-    alert_at = since + rec["alert_after_s"]
-    shown = "is showing it now" if now >= alert_at else f"will show it from {_clock_hhmm(alert_at)}"
+    shown = ("is showing it now" if entry is not None and kind.value in rec["alert"]
+             else f"will show it from {_clock_hhmm(alert_at)}")
     return [head,
-            f"Release it: {text.remedy}. The message stays queued and is typed once the box is clear.",
+            f"What ends it: {text.remedy}. The message stays queued and is typed as soon as it can be.",
             (f"That user's status line {shown}. To reach that session now, use Claude Code's "
              "own cross-session message tool (SendMessage) instead.")]
 
@@ -1679,30 +1736,76 @@ class PromptGate:
         self._log = log
         self._clock = clock
         self.draft = False        # keystrokes since the user's last Enter
+        self.stash = False        # the user stashed a draft (Ctrl+S) that Claude Code still holds
         self.user_at = 0.0        # last keystroke
         self.enter_at = 0.0       # last Enter
+        self._last = b""          # the previous chunk's last byte: `\` then Enter is a newline
+        self._ready = True        # the TUI was up when last asked (for the published verdict)
         self._held = {}           # Inject -> Held
         self._lock = threading.Lock()
+        # One injected turn at a time on the pty: the watcher and the circuit breaker
+        # both type, and a turn is several writes (stash, settle, prep, text, Enter).
+        self.turn = threading.RLock()
+        self._closed = False
         self._signature = None    # what the hold file last said
 
     def note_user_input(self, data):
         """Bytes the USER sent (run_proxy's stdin forwarding; the watcher's own
-        typing goes straight to the pty and never passes here)."""
+        typing goes straight to the pty and never passes here).
+
+        Only a bare CR submits. Claude Code's multiline keys insert a newline and
+        leave the draft in the box: Ctrl+J (LF), `\\` then Enter, and Alt/Shift+Enter
+        (ESC CR, one chunk). Ctrl+S toggles the stash (MEASURED 2026-12-17: with text
+        it stashes and empties the box, on an empty box it restores), and a submit
+        while a stash is held brings the stash back into the box."""
         data = _NON_KEYSTROKE.sub(b"", data)
         if not data:
             return
-        self.user_at = self._clock()
-        self.draft = data[-1:] not in (b"\r", b"\n")
-        if b"\r" in data or b"\n" in data:
-            self.enter_at = self.user_at
+        now = self._clock()
+        self.user_at = now
+        pos = 0
+        for m in _GATE_KEYS.finditer(data):
+            if m.start() > pos:
+                self.draft = True                      # ordinary keys before this one
+            key, i = m.group(), m.start()
+            prev = data[i - 1:i] if i else self._last
+            if key == STASH_KEY:
+                if self.draft:
+                    self.draft, self.stash = False, True
+                elif self.stash:
+                    self.draft, self.stash = True, False
+            elif key == b"\r" and prev != b"\\" and not (i and prev == b"\x1b"):
+                self.enter_at = now
+                self.draft, self.stash = self.stash, False   # a held stash comes back
+            else:
+                self.draft = True                      # a newline inside the draft
+            pos = m.end()
+        if pos < len(data):
+            self.draft = True
+        self._last = data[-1:]
+
+    def injected_submit(self):
+        """The watcher submitted a line: Claude Code puts a stash it holds back into
+        the box (the watcher's own, or one the user made by hand)."""
+        with self._lock:
+            if self.stash:
+                self.draft, self.stash = True, False
 
     def _verdict(self, kind, ready, now):
         """(Verdict, reason) for `kind` now; no side effects."""
         if not self.draft:
-            return Verdict.GO, None
-        if (kind in self.cfg.stash_kinds and ready
-                and now - self.user_at >= self.cfg.draft_quiet_s):
-            return Verdict.STASH, None
+            return Verdict.GO, None            # a user stash, if any, comes back after the submit
+        if self.stash:
+            return Verdict.HOLD, HoldReason.STASH_OCCUPIED   # a second stash would replace the first
+        quiet = now - self.user_at >= self.cfg.draft_quiet_s
+        if kind in self.cfg.stash_kinds and quiet:
+            if ready:
+                return Verdict.STASH, None
+            if kind is Inject.INIT:
+                # The ready marker never came (the "type it anyway" start): the stash key
+                # could reach a cooked terminal as XOFF, so the kick-off goes unstashed,
+                # as it did before the gate, rather than holding the run for ever.
+                return Verdict.GO, None
         return Verdict.HOLD, HoldReason.DRAFT
 
     def admit(self, kind, ready=True):
@@ -1711,6 +1814,7 @@ class PromptGate:
         cooked mode. A refusal is recorded as a hold (the hold file, the log)."""
         with self._lock:
             now = self._clock()
+            self._ready = ready
             verdict, reason = self._verdict(kind, ready, now)
             if reason is None:
                 self._release(kind, now)
@@ -1751,11 +1855,13 @@ class PromptGate:
             self._publish(now, heartbeat=True)
 
     def close(self):
-        """The watcher is going: the hold file must not outlive it."""
+        """The watcher is going: the hold file must not outlive it, and a thread still
+        polling after this writes no new one."""
         with self._lock:
             self._held.clear()
             self.draft = False
             self._publish(self._clock(), heartbeat=False)
+            self._closed = True
 
     # -- locked helpers ------------------------------------------------------
 
@@ -1785,6 +1891,8 @@ class PromptGate:
                 f"{int((now - stuck[0].since) // 60)} min ({stuck[0].reason.value.replace('_', ' ')})")
 
     def _publish(self, now, heartbeat):
+        if self._closed:
+            return
         path = hold_path(self.cwd)
         held = sorted(self._held.values(), key=lambda h: h.since)
         if not self.draft and not held:
@@ -1806,11 +1914,11 @@ class PromptGate:
             "alert_after_s": self.cfg.hold_alert_s,
             "alert": self._alert(held, now),    # rendered here so no reader re-derives it
             "draft_since": self.user_at if self.draft else None,
-            "verdicts": {Inject.SAY.value: self._verdict(Inject.SAY, True, now)[0].value},
+            "verdicts": {Inject.SAY.value: self._verdict(Inject.SAY, self._ready, now)[0].value},
             "held": [{"kind": h.kind.value, "reason": h.reason.value, "since": h.since,
                       "detail": h.detail} for h in held],
         }
-        if _atomic_write_text(path, json.dumps(rec)):
+        if _atomic_write_text(path, json.dumps(rec, allow_nan=False)):
             self._signature = signature
 
 
@@ -1937,6 +2045,7 @@ class Watcher:
         # One gate serves every thread that types (run_proxy passes the same to the
         # circuit breaker).
         self.gate = gate or PromptGate(cfg, cwd, lambda m: self._log(m))
+        self._clear_settled = False   # the CLEAR_SETTLE of the current clear has been waited
         self.kw_seen_user_at = 0.0
 
     def _log(self, msg):
@@ -2016,30 +2125,44 @@ class Watcher:
             self._write(STASH_KEY)
         time.sleep(self.cfg.stash_settle_s)
 
-    def _inject(self, kind, text, prep=None, **type_kw):
+    def _inject(self, kind, text, prep=None, record=True, **type_kw):
         """The one path every injected turn takes: ask the gate, stash a draft if
         the gate says so, run `prep`, type. Returns False, typing nothing, when the
         gate holds it; the caller then leaves its state alone and asks again next
-        poll.
+        poll. `record=False` asks without recording a hold (keep-warm: a skipped
+        ping is not a message anyone waits for).
 
         `prep` is the caller's own work that must happen only once the turn is
         certain to go (Escape, clearing the line, stamping the nudge), after the
         stash so it never touches the user's text. `text` may be a callable
         evaluated at that point, returning the line or None to type nothing (the
-        --say claim reads and removes its file there)."""
-        verdict = self._admit(kind)
-        if verdict is Verdict.HOLD:
-            return False
-        if verdict is Verdict.STASH:
-            self._stash_draft(kind)
-        if prep is not None:
-            prep()
-        if callable(text):
-            text = text()
-            if not text:
+        --say claim reads and removes its file there).
+
+        The whole turn holds the gate's turn lock, so the circuit breaker never
+        types into the middle of it; and a keystroke of the user's that lands
+        after the gate agreed (during the stash's settle or `prep`) abandons the
+        turn for this poll rather than submit the new text with it."""
+        with self.gate.turn:
+            seen = self.gate.user_at
+            verdict = self._admit(kind) if record else self._peek(kind)[0]
+            if verdict is Verdict.HOLD:
                 return False
-        self._type(text, **type_kw)
-        return True
+            if verdict is Verdict.STASH:
+                self._stash_draft(kind)
+            if self.gate.user_at == seen and prep is not None:
+                prep()
+            if self.gate.user_at != seen:
+                self._log(f"{kind.value}: the user typed while it was being prepared; "
+                          "not typed this poll")
+                return False
+            if callable(text):
+                text = text()
+                if not text:
+                    return False
+            self._type(text, **type_kw)
+            if type_kw.get("submit", True):
+                self.gate.injected_submit()
+            return True
 
     def _clean_input(self) -> None:
         """Dismiss an open menu and wipe the prompt line, without sending SIGINT.
@@ -2152,7 +2275,9 @@ class Watcher:
         asked again as the hard backstop: the occupancy machine only reaches its
         hard branch from a soft nudge, so a soft nudge held for ever would hold
         the backstop with it."""
-        for k, inject, intr in self._nudge_attempts(pct, kind, interrupt, origin):
+        attempts = self._nudge_attempts(pct, kind, interrupt, origin)
+        attempts_first = attempts[0][1]
+        for k, inject, intr in attempts:
             def stamp(intr=intr):
                 if intr:
                     self._interrupt()
@@ -2161,6 +2286,8 @@ class Watcher:
                 self.nudge_offset = os.path.getsize(path)
 
             if self._inject(inject, self._nudge_text(k, pct), prep=stamp):
+                if inject is not attempts_first:
+                    self.gate.release(attempts_first)   # the backstop went in its place
                 if k != kind:
                     self._log(f"soft nudge held while occupancy {pct:.1f}% is at the hard line "
                               f"({self.cfg.hard:.0f}%) — sent the hard backstop")
@@ -2334,11 +2461,12 @@ class Watcher:
         if tier is not CacheTier.HOUR:
             return self._kw_skip("cache tier is %s, so a ping every %.0f min cannot "
                                  "keep it warm" % (tier.value, cfg.kw_interval / 60.0))
+        if not self._inject(Inject.KEEPWARM, KEEPWARM_PING, record=False):
+            return self._kw_skip("the user typed just now")
         self.kw_pings += 1
         self.kw_ping_at = time.time()
         self._log("keep-warm ping %d/%d at %dk tokens (%s tier)"
                   % (self.kw_pings, cfg.kw_max, tokens // 1000, tier.value))
-        self._inject(Inject.KEEPWARM, KEEPWARM_PING)
 
     def _say_hold_reason(self, queued):
         """Why the queued message cannot be typed at all right now, or None.
@@ -2445,7 +2573,10 @@ class Watcher:
             self.nudge_path = path
             self.nudge_offset = os.path.getsize(path)
 
-        return self._inject(Inject.WEEKLY_FLOOR, self._weekly_floor_msg(remaining), prep=stamp)
+        if not self._inject(Inject.WEEKLY_FLOOR, self._weekly_floor_msg(remaining), prep=stamp):
+            return False
+        self.gate.release(Inject.WEEKLY_WARN)    # the stand-down order replaces a held warning
+        return True
 
     def _weekly_resume_note(self, remaining, resets):
         """Append the stand-down record to RESUME.md so the next session (and
@@ -2504,9 +2635,9 @@ class Watcher:
                 self._weekly_resume_note(remaining, resets)
                 self.stop = True
             elif (time.time() - self.nudge_at) > cfg.nudge_timeout:
-                self._log("weekly floor: no checkpoint after %.0fs — re-nudging"
-                          % cfg.nudge_timeout)
-                self._arm_weekly(path, remaining, interrupt=cfg.hard_interrupt)
+                if self._arm_weekly(path, remaining, interrupt=cfg.hard_interrupt):
+                    self._log("weekly floor: no checkpoint after %.0fs — re-nudged"
+                              % cfg.nudge_timeout)
             return True
 
         if remaining <= cfg.weekly_floor:
@@ -2664,6 +2795,7 @@ class Watcher:
             return False
         self.clear_path = pre_clear_path
         self.clear_at = time.time()
+        self._clear_settled = False
         return True
 
     def _finish_clear(self) -> bool:
@@ -2672,8 +2804,12 @@ class Watcher:
         False when the gate holds the resume prompt (the user is typing into the
         fresh session). The caller must then stay in CLEARING and ask again: a
         cleared session with no instruction is the stranding this cycle exists to
-        prevent. A draft the clear brought back is stashed like any other."""
-        time.sleep(CLEAR_SETTLE)
+        prevent. A draft the clear brought back is stashed like any other. The
+        settle for SessionStart:clear is waited once per clear, not on every
+        poll the resume is held."""
+        if not self._clear_settled:
+            time.sleep(CLEAR_SETTLE)
+            self._clear_settled = True
         return self._inject(Inject.RESUME,
                             "Resume the task from RESUME.md — continue from the ### Next "
                             "section. Do not re-do completed work.")
@@ -3162,8 +3298,8 @@ class Watcher:
         if state == "growing":
             self.sup_landed_poked = False
         elif state == "landed" and not self.sup_landed_poked:
-            self._log("SUPERVISOR: a job landed — poking with the path")
             if self._supervisor_poke(idle / 60.0, self._sup_detail(rec)):
+                self._log("SUPERVISOR: a job landed — poked with the path")
                 self.sup_landed_poked = True
                 # _supervisor_poke() bumps sup_pokes by whatever it already was;
                 # pin it to 1 so THIS poke -- not a stale earlier one -- is what
@@ -3350,9 +3486,13 @@ class Watcher:
             # The user can have typed in the seconds since launch; the kick-off
             # waits for the gate like any other turn rather than being lost.
             while not self.stop and not self._inject(Inject.INIT, cfg.init_prompt):
+                self.gate.tick()                   # the hold record keeps its heartbeat
                 time.sleep(cfg.poll)
         while not self.stop:
             time.sleep(cfg.poll)
+            # Every poll refreshes the hold record, whichever branch below `continue`s
+            # first (the stand-down CLEARING branch did, and the record went stale).
+            self.gate.tick()
             # Stand down the moment the session is marked done (/checkpoint
             # --final). ccage-auto is a persistent process that owns the /clear
             # cycles, so — unlike /keepwarm — it reads the marker with no
@@ -3390,10 +3530,10 @@ class Watcher:
                         # user in a wiped session that was told nothing -- the
                         # stranding this whole redesign exists to prevent. Finish
                         # the cycle, THEN stand down on the fallthrough below.
-                        self._log("clear confirmed after %.0fs — resuming before "
-                                  "standing down" % waited)
                         if not self._finish_clear():
                             continue      # held by the gate: still owed, asked again next poll
+                        self._log("clear confirmed after %.0fs — resumed before "
+                                  "standing down" % waited)
                         self.state = self.NORMAL
                         self.sup_driving = False
                     elif outcome == self.CLEAR_PENDING:
@@ -3435,7 +3575,6 @@ class Watcher:
             # every poll but re-parsed only when the file's mtime changes.
             self._refresh_control()
             said = self._deliver_say()
-            self.gate.tick()
 
             # A /clear has been typed and we are waiting for it to actually run.
             # This sits ABOVE every occupancy guard on purpose: a just-cleared
@@ -3555,7 +3694,10 @@ class Watcher:
                     self.stall_log_at = 0.0
                     if self._arm_nudge(path, pct):
                         self.state = self.NUDGED
-                    continue            # held by the gate: still NORMAL, asked again next poll
+                        continue
+                    # Held by the gate: still NORMAL and asked again next poll; the
+                    # supervisor still runs, so an idle session between the soft and
+                    # hard lines behind a draft is not left unsupervised.
                 self._supervise(path, pct)
                 continue
 
@@ -3783,18 +3925,23 @@ class SubagentWatcher:
         if self.ready_event is not None and not self.ready_event.is_set():
             self._log("inject skipped (TUI not ready): %s" % first)
             return False
-        if self.gate is not None and self.gate.admit(Inject.BREAKER) is Verdict.HOLD:
-            self._log("inject held (the user has an unsent draft): %s" % first)
-            return False
         line = " ".join(text.split())      # collapse all whitespace/newlines
-        with self.write_lock:
-            try:
-                os.write(self.master_fd, line.encode())
-                time.sleep(KEY_DELAY)
-                os.write(self.master_fd, b"\r")
-            except OSError as e:
-                self._log("inject failed (child gone?): %r" % e)
+        # The gate's turn lock: never type into the middle of the context watcher's
+        # own turn (its stash, settle and text are several writes).
+        with self.gate.turn if self.gate is not None else contextlib.nullcontext():
+            if self.gate is not None and self.gate.admit(Inject.BREAKER) is Verdict.HOLD:
+                self._log("inject held (the user has an unsent draft): %s" % first)
                 return False
+            with self.write_lock:
+                try:
+                    os.write(self.master_fd, line.encode())
+                    time.sleep(KEY_DELAY)
+                    os.write(self.master_fd, b"\r")
+                except OSError as e:
+                    self._log("inject failed (child gone?): %r" % e)
+                    return False
+            if self.gate is not None:
+                self.gate.injected_submit()
         self._injected_this_tick = True
         self._log("injected nudge: %s" % first)
         return True
@@ -3909,6 +4056,9 @@ def run_proxy(cfg, cwd, sdir, logpath):
     # One gate for everything that types into the session (see PromptGate).
     gate = PromptGate(cfg, cwd, lambda m: watcher._log(m))
     watcher = Watcher(cfg, master_fd, write_lock, cwd, sdir, logf, pid=pid, gate=gate)
+    # The gate's hold record can be written by the circuit breaker too, with the
+    # context watcher off, so its exclude does not depend on cfg.enabled.
+    _git_exclude(cwd, HOLD_FILE + "*")
     if cfg.enabled:
         t = threading.Thread(target=watcher.run, daemon=True)
         t.start()
@@ -3916,7 +4066,6 @@ def run_proxy(cfg, cwd, sdir, logpath):
         # record it so resume_autoload.sh can tell a sibling session's own
         # startup apart from "nothing is watching this directory anymore".
         write_watcher_pidfile(cwd, os.getpid())
-        _git_exclude(cwd, HOLD_FILE + "*")     # the gate's hold record (PromptGate)
 
     # Circuit breaker: a second daemon thread evaluating subagent transcripts.
     # Alerts always; injects a Tier-A nudge only when CCB_MAX_TIER>=nudge on a
@@ -4079,13 +4228,14 @@ def say_status(cwd, path, pending, now):
     message that was already waiting (so the new one was not queued), else the new
     one was just queued. The truth comes from the watcher's hold record and its
     liveness record, never from a promise."""
-    notice = hold_notice(read_hold_file(cwd, now), now)
+    live = _live_watcher_here(cwd)
+    notice = hold_notice(read_hold_file(cwd, now), now) if live else None
     if notice:
         if pending:
-            return (f"a message is still pending in {path} and is not being typed.",
+            return (f"a message is still pending in {path} and is not being typed yet.",
                     notice + [f"Yours was not queued. To {SEND_BOTH}."])
-        return "NOT typed yet, and not about to be.", notice
-    if _live_watcher_here(cwd):
+        return "queued, NOT typed yet.", notice
+    if live:
         if pending:
             return (f"a message is still pending in {path}; "
                     "send again after the watcher's next poll"), []

@@ -325,6 +325,15 @@ def test_draft_gate_keystrokes_without_enter_block_the_ping(h):
     assert h.logged("unsent keystrokes")
 
 
+def test_a_ping_the_gate_refuses_at_the_last_moment_is_not_counted(h, monkeypatch):
+    """The gate is asked once more as the ping is typed; a keystroke in between
+    means no ping, so none is counted or logged as sent."""
+    monkeypatch.setattr(h.w, "_inject", lambda *a, **kw: False)
+    assert h.tick() == 0
+    assert h.w.kw_pings == 0 and h.w.kw_ping_at == 0.0
+    assert not h.logged("keep-warm ping 1/")
+
+
 def test_draft_gate_skips_the_ping_without_holding_it(h):
     """A ping that cannot go is dropped, not queued: it must not enter the hold
     record, or a typing user would see "keepwarm held 15 min" on their status line.

@@ -67,16 +67,26 @@ seg=""
 if [ -n "$dir" ] && [ -r "$dir/.ccage-hold$slot" ]; then
     line="$(jq -r 'select(now <= .expires) | "\(.pid)\t\(.alert)"' "$dir/.ccage-hold$slot" 2>/dev/null)" || line=""
     pid="${line%%$'\t'*}"
-    if [ -n "$line" ] && [ -n "${line#*$'\t'}" ] && kill -0 "$pid" 2>/dev/null; then
+    case "$pid" in ''|*[!0-9]*|0) pid="" ;; esac   # a positive pid only: kill -0 0 or -1 means a group
+    if [ -n "$pid" ] && [ -n "${line#*$'\t'}" ] && kill -0 "$pid" 2>/dev/null; then
         seg="${line#*$'\t'}"
     fi
 fi
 
 # Hand the ORIGINAL stdin to the real statusline. The wrapped command arrives
 # as a single argument (quoted by the seeder) and ran under a shell before we
-# existed, so run it under one again. No argument → tee-only: emit nothing.
+# existed, so run it under one again. No argument → tee-only: emit only the
+# hold alert, if there is one. With an alert, the real line is read first so an
+# empty one leaves no dangling separator (the common no-alert path still execs).
 if [ "$#" -gt 0 ] && [ -n "$1" ]; then
-    [ -n "$seg" ] && printf '\033[1;31m%s\033[0m | ' "$seg"
-    printf '%s' "$input" | exec bash -c "$1"
+    if [ -z "$seg" ]; then
+        printf '%s' "$input" | bash -c "$1"
+    else
+        out="$(printf '%s' "$input" | bash -c "$1")"
+        if [ -n "$out" ]; then printf '\033[1;31m%s\033[0m | %s' "$seg" "$out"
+        else printf '\033[1;31m%s\033[0m' "$seg"; fi
+    fi
+elif [ -n "$seg" ]; then
+    printf '\033[1;31m%s\033[0m' "$seg"
 fi
 exit 0
