@@ -325,6 +325,17 @@ def test_draft_gate_keystrokes_without_enter_block_the_ping(h):
     assert h.logged("unsent keystrokes")
 
 
+def test_draft_gate_skips_the_ping_without_holding_it(h):
+    """A ping that cannot go is dropped, not queued: it must not enter the hold
+    record, or a typing user would see "keepwarm held 15 min" on their status line.
+    The draft itself is still published (--say reads it)."""
+    h.w.note_user_input(b"half a mess")
+    assert h.tick() == 0
+    h.w.gate.tick()
+    rec = AUTO.read_hold_file(str(h.cwd))
+    assert rec["held"] == [] and rec["draft_since"] is not None
+
+
 def test_draft_gate_cleared_by_an_enter_that_ends_the_input(h):
     h.w.note_user_input(b"half")
     h.w.note_user_input(b"done\r")

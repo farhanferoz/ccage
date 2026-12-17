@@ -1229,8 +1229,8 @@ cwd, pid, say_held, age, updated_ago = sys.argv[2], int(sys.argv[3]), sys.argv[4
 now = time.time()
 held = [{"kind": "say", "reason": "draft", "since": now - age, "detail": ""}] if say_held == "yes" else []
 json.dump({"version": m.HOLD_FILE_VERSION, "pid": pid, "updated": now - updated_ago,
-           "stale_after_s": 36, "alert_after_s": 900, "draft": True, "draft_since": now - age,
-           "held": held}, open(m.hold_path(cwd), "w"))
+           "stale_after_s": 36, "alert_after_s": 900, "draft_since": now - age,
+           "verdicts": {"say": "hold"}, "held": held}, open(m.hold_path(cwd), "w"))
 PY
 }
 

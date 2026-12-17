@@ -68,6 +68,8 @@ class Rig:
         self.w = AUTO.Watcher(self.cfg, wr, threading.Lock(), str(self.cwd), str(sdir),
                               io.StringIO())
         self.w._log = self.logs.append
+        self.prepped = []                                  # the caller's own work, run once the turn goes
+        self.w._clean_input = lambda: self.prepped.append("clean_input")
         self.cfg.stash_settle_s = 0.0                     # the real pauses are not what is tested
         self.w._type = lambda text, **kw: AUTO.Watcher._type(self.w, text, **{**kw, "settle": 0})
         self.w.tui_ready.set()
@@ -134,8 +136,8 @@ def test_settings_come_from_the_environment_and_a_bad_kind_is_named(monkeypatch)
         5.0, 60.0, 7, 0.1)
     assert cfg.stash_kinds == {Inject.SAY, Inject.HARD_NUDGE}
     warns = cfg.validate()
-    assert any("unknown kind 'bogus'" in w for w in warns)
-    assert any("'breaker' cannot stash" in w for w in warns)
+    assert any("'bogus' is not a kind that can stash" in w for w in warns)
+    assert any("'breaker' is not a kind that can stash" in w for w in warns)
 
 
 # ------------------------------------------------------------- the hold file
@@ -151,8 +153,10 @@ def test_hold_file_names_what_is_held_and_goes_when_the_hold_ends(tmp_path):
     gate.admit(Inject.SAY)                               # asked again on a later poll
     gate.tick()
     rec = AUTO.read_hold_file(str(tmp_path), now=clock.now)
-    assert rec["draft"] is True
+    assert rec["draft_since"] == 1_000_000.0
     assert rec["alert_after_s"] == cfg.hold_alert_s
+    assert rec["expires"] == clock.now + rec["stale_after_s"]
+    assert rec["alert"] == ""                            # 10 minutes: held, not yet stuck (15)
     assert [(h["kind"], h["reason"], h["since"]) for h in rec["held"]] == [
         ("say", "draft", 1_000_000.0)]
     assert any("hold: say waits (draft)" in m for m in logs)
@@ -168,8 +172,7 @@ def test_a_hold_nobody_keeps_is_not_believed(tmp_path):
     tell a sender, or the user, that a dead watcher is holding their message."""
     now = 2_000_000.0
     rec = {"version": AUTO.HOLD_FILE_VERSION, "pid": os.getpid(), "updated": now,
-           "stale_after_s": 36, "alert_after_s": 900, "draft": True, "draft_since": now,
-           "held": []}
+           "stale_after_s": 36, "alert_after_s": 900, "draft_since": now, "held": []}
     path = AUTO.hold_path(str(tmp_path))
 
     def read(**over):
@@ -317,15 +320,18 @@ CALLERS = {
 @pytest.mark.parametrize("name", list(CALLERS))
 def test_every_caller_types_into_a_clear_box_and_never_into_a_draft(rig, name):
     call, kind = CALLERS[name]
-    rig.w._clean_input = lambda: None                    # Esc and Ctrl+U are _clean_input's, not the gate's
     rig.type_draft()
     assert not call(rig), "typed while the user was still typing"
-    assert rig.typed() == b""
+    assert rig.typed() == b"" and rig.prepped == []
     assert rig.w.nudge_at == 0.0 and rig.w.clear_at == 0.0 and rig.w.sup_pokes == 0, \
         "a held turn must leave the caller's state alone"
     assert any("waits (draft)" in m and kind.value in m for m in rig.logs)
     rig.clear_box()
     assert call(rig)
+    if name in ("clear",):
+        assert rig.prepped == ["clean_input"], "the clear must wipe the line first"
+    if "nudge" in name or name in ("weekly floor", "supervisor escalation"):
+        assert rig.w.nudge_at > 0.0, "a nudge that went must be stamped"
     sent = rig.typed()
     assert sent.endswith(b"\r") and len(sent) > 2 and not sent.startswith(AUTO.STASH_KEY)
 
@@ -336,7 +342,6 @@ def test_a_turn_that_must_go_stashes_the_draft_instead_of_submitting_it(rig, nam
     line after it, so the user's text is never part of what is submitted. The draft
     is still the gate's (Claude Code puts it back), so the next turn stashes again."""
     call, _ = CALLERS[name]
-    rig.w._clean_input = lambda: None
     rig.type_draft(quiet=True)
     assert call(rig)
     sent = rig.typed()
@@ -365,7 +370,7 @@ def test_a_held_soft_nudge_becomes_the_backstop_once_occupancy_reaches_it(rig):
     assert rig.w._arm_nudge(str(rig.transcript), hard + 1) is True         # at the line: backstop
     assert rig.w.hard_fired is True                      # so the NUDGED branch does not fire it twice
     assert b"hard backstop" in rig.typed()
-    assert any("sending the hard backstop" in m for m in rig.logs)
+    assert any("sent the hard backstop" in m for m in rig.logs)
 
 
 def test_the_user_typing_right_now_holds_even_the_backstop(rig):
@@ -421,7 +426,7 @@ def test_the_breakers_nudge_waits_for_the_draft_too(tmp_path):
 
 def test_sender_notice_names_the_hold_its_cause_and_the_remedy():
     now = 2_000_000.0
-    rec = {"alert_after_s": 900, "draft": True, "draft_since": now - 7200,
+    rec = {"alert_after_s": 900, "draft_since": now - 7200, "verdicts": {"say": "hold"},
            "held": [{"kind": "say", "reason": "draft", "since": now - 7200, "detail": ""}]}
     held = "\n".join(AUTO.hold_notice(rec, now))
     assert "HELD since" in held and "2 hours" in held
@@ -429,5 +434,27 @@ def test_sender_notice_names_the_hold_its_cause_and_the_remedy():
     assert "SendMessage" in held and "is showing it now" in held
     rec["held"] = []                                     # the draft is there, nobody has asked yet
     assert "WILL BE HELD" in "\n".join(AUTO.hold_notice(rec, now))
-    rec["draft"] = False
+    rec["verdicts"] = {"say": "stash"}                   # the gate would go ahead: nothing to warn of
+    assert AUTO.hold_notice(rec, now) is None
+    rec["verdicts"], rec["draft_since"] = {"say": "go"}, None
     assert AUTO.hold_notice(rec, now) is None and AUTO.hold_notice(None, now) is None
+
+
+def test_the_record_carries_the_alert_and_the_say_verdict_the_gate_would_give_now(tmp_path):
+    clock = Clock()
+    cfg = AUTO.Config([])
+    gate = AUTO.PromptGate(cfg, str(tmp_path), lambda m: None, clock=clock)
+    gate.note_user_input(b"x")
+    gate.admit(Inject.SAY)
+    rec = AUTO.read_hold_file(str(tmp_path), now=clock.now)
+    assert rec["alert"] == "" and rec["verdicts"] == {"say": "hold"}   # held, not yet stuck
+    clock.now += cfg.hold_alert_s + 60
+    gate.admit(Inject.SAY)
+    gate.tick()
+    rec = AUTO.read_hold_file(str(tmp_path), now=clock.now)
+    assert rec["alert"] == "ccage: say held 16 min (draft)"
+    cfg.stash_kinds = cfg.stash_kinds | {Inject.SAY}     # now a quiet draft would be stashed
+    clock.now += cfg.draft_quiet_s
+    gate.tick()
+    rec = AUTO.read_hold_file(str(tmp_path), now=clock.now)
+    assert rec["verdicts"] == {"say": "stash"}

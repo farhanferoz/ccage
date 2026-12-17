@@ -194,34 +194,33 @@ JSON
     [ "$(cat "$SETTINGS")" = "not json at all" ]
 }
 
-@test "tee: a stuck hold is shown ahead of the real status line, and only a fresh, live, stuck one" {
+@test "tee: the record's alert is shown ahead of the real status line, only while it is unexpired and its watcher alive" {
     DIR="$BATS_TEST_TMPDIR/proj"
     mkdir -p "$DIR"
     INPUT="$BATS_TEST_TMPDIR/hold-input.json"
     printf '{"workspace":{"project_dir":"%s"}}' "$DIR" > "$INPUT"
     now="$(date +%s)"
-    write_rec() {  # $1 pid, $2 seconds since the hold began, $3 seconds since the file was refreshed
-        printf '{"version":1,"pid":%s,"updated":%s,"stale_after_s":36,"alert_after_s":900,"draft":true,"draft_since":%s,"held":[{"kind":"say","reason":"draft","since":%s,"detail":""}]}' \
-            "$1" "$((now - $3))" "$((now - $2))" "$((now - $2))" > "$DIR/.ccage-hold"
+    write_rec() {  # $1 pid, $2 alert text, $3 seconds until the record expires
+        printf '{"pid":%s,"expires":%s,"alert":"%s"}' "$1" "$((now + $3))" "$2" > "$DIR/.ccage-hold"
     }
     run_tee() { run bash -c "CLAUDE_CONFIG_DIR='$BATS_TEST_TMPDIR' bash '$TEE_SRC' 'printf real-status' < '$INPUT'"; }
 
-    write_rec "$$" 3000 0                         # stuck for 50 minutes, live, fresh
+    write_rec "$$" "ccage: say held 50 min (draft)" 30       # stuck, live, unexpired
     run_tee
     [ "$status" -eq 0 ]
     [[ "$output" == *"ccage: say held 50 min (draft)"* ]]
     [[ "$output" == *"real-status" ]]
-    write_rec "$$" 300 0                          # held, but not yet stuck
+    write_rec "$$" "" 30                                      # held but not stuck: the watcher left the alert empty
     run_tee
     [ "$output" = "real-status" ]
-    write_rec "$$" 3000 600                       # its watcher stopped refreshing it
+    write_rec "$$" "ccage: say held 50 min (draft)" -5        # its watcher stopped refreshing it
     run_tee
     [ "$output" = "real-status" ]
     sleep 0.1 & dead=$!; wait "$dead"
-    write_rec "$dead" 3000 0                      # its watcher is gone
+    write_rec "$dead" "ccage: say held 50 min (draft)" 30     # its watcher is gone
     run_tee
     [ "$output" = "real-status" ]
-    rm -f "$DIR/.ccage-hold"                      # no record: the line is untouched
+    rm -f "$DIR/.ccage-hold"                                  # no record: the line is untouched
     run_tee
     [ "$output" = "real-status" ]
 }
