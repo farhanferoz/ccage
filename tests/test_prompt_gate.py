@@ -25,9 +25,11 @@ AUTO = load_ccage_auto("ccage_auto_gate")
 Inject, Verdict, HoldReason = AUTO.Inject, AUTO.Verdict, AUTO.HoldReason
 
 # The kinds that go ahead over a draft once the user has been quiet: the ones a
-# session can overflow, strand or stall without. Pinned here as the decision the
-# plan (plans/2026-12-17-say-delivery-hold.md) justifies, not read back from the code.
-MUST_GO = {Inject.HARD_NUDGE, Inject.STALL_NUDGE, Inject.WEEKLY_FLOOR, Inject.SUPERVISOR,
+# session can overflow, strand or stall without, and a --say message, which another
+# session is waiting on (2026-12-17: one sat two hours behind a deleted line). Pinned
+# here as the decision the plan (plans/2026-12-17-say-delivery-hold.md) justifies,
+# not read back from the code.
+MUST_GO = {Inject.SAY, Inject.HARD_NUDGE, Inject.STALL_NUDGE, Inject.WEEKLY_FLOOR, Inject.SUPERVISOR,
            Inject.CLEAR, Inject.RESUME, Inject.INIT}
 
 
@@ -220,6 +222,7 @@ def test_hold_file_names_what_is_held_and_goes_when_the_hold_ends(tmp_path):
     clock = Clock()
     logs = []
     cfg = AUTO.Config([])
+    cfg.stash_kinds = cfg.stash_kinds - {Inject.SAY}     # a --say set to wait for Enter
     gate = AUTO.PromptGate(cfg, str(tmp_path), logs.append, clock=clock)
     gate.note_user_input(b"x")
     assert gate.admit(Inject.SAY) is Verdict.HOLD
@@ -283,6 +286,7 @@ def test_tick_forgets_holds_nobody_asks_about_and_alerts_once_when_stuck(tmp_pat
     clock = Clock()
     logs = []
     cfg = AUTO.Config([])
+    cfg.stash_kinds = cfg.stash_kinds - {Inject.SAY}     # a --say set to wait for Enter
     gate = AUTO.PromptGate(cfg, str(tmp_path), logs.append, clock=clock)
     gate.note_user_input(b"x")
     gate.admit(Inject.SAY)
@@ -348,11 +352,15 @@ def test_an_old_say_waits_for_the_first_prompt_and_says_so(rig):
     assert rig.w._deliver_say() is True
 
 
-def test_say_over_a_stale_draft_waits_by_default_and_goes_when_the_kind_is_allowed(rig):
+def test_say_over_a_stale_draft_goes_by_default_and_waits_when_the_kind_is_removed(rig):
+    """The keystroke view cannot see a line deleted by hand, so a --say that waited
+    for Enter sat two hours behind an empty box (2026-12-17). By default it stashes
+    whatever may be there once the user is quiet; Claude Code puts it back."""
     _queue_say(rig)
     rig.type_draft(quiet=True)
-    assert rig.w._deliver_say() is False                 # a message can wait for Enter
-    rig.cfg.stash_kinds = rig.cfg.stash_kinds | {Inject.SAY}
+    rig.cfg.stash_kinds = rig.cfg.stash_kinds - {Inject.SAY}
+    assert rig.w._deliver_say() is False                 # configured to wait for Enter
+    rig.cfg.stash_kinds = AUTO.Config([]).stash_kinds    # the default
     assert rig.w._deliver_say() is True
     assert rig.typed() == b"\x13hello\r"
 
@@ -534,6 +542,7 @@ def test_sender_notice_names_the_hold_its_cause_and_the_remedy():
 def test_the_record_carries_the_alert_and_the_say_verdict_the_gate_would_give_now(tmp_path):
     clock = Clock()
     cfg = AUTO.Config([])
+    cfg.stash_kinds = cfg.stash_kinds - {Inject.SAY}     # a --say set to wait for Enter
     gate = AUTO.PromptGate(cfg, str(tmp_path), lambda m: None, clock=clock)
     gate.note_user_input(b"x")
     gate.admit(Inject.SAY)
@@ -544,7 +553,7 @@ def test_the_record_carries_the_alert_and_the_say_verdict_the_gate_would_give_no
     gate.tick()
     rec = AUTO.read_hold_file(str(tmp_path), now=clock.now)
     assert rec["alert"] == "ccage: say held 16 min (draft)"
-    cfg.stash_kinds = cfg.stash_kinds | {Inject.SAY}     # now a quiet draft would be stashed
+    cfg.stash_kinds = AUTO.Config([]).stash_kinds        # the default: a quiet draft is stashed
     clock.now += cfg.draft_quiet_s
     gate.tick()
     rec = AUTO.read_hold_file(str(tmp_path), now=clock.now)

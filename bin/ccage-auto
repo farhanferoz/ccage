@@ -375,7 +375,7 @@ HOLD_STALE_POLLS = 3
 STASH_KEY = b"\x13"
 # Kinds that may go ahead over a draft once the user has been quiet for DRAFT_QUIET_S,
 # by stashing it first. The rest wait for the box to clear. Names are Inject values.
-STASH_KINDS_DEFAULT = "hard_nudge,stall_nudge,weekly_floor,supervisor,clear,resume,init"
+STASH_KINDS_DEFAULT = "say,hard_nudge,stall_nudge,weekly_floor,supervisor,clear,resume,init"
 # fact: the hold record's file name (slot-suffixed like the say file) and its layout version.
 HOLD_FILE = ".ccage-hold"
 HOLD_FILE_VERSION = 1
@@ -1575,7 +1575,10 @@ HOLD_WORDS = {
         ("the user has unsent keystrokes in that session's prompt box (a half-typed "
          "message, or text deleted without pressing Enter; the watcher cannot tell "
          "those apart)"),
-        "pressing Enter in that session"),
+        ("pressing Enter in that session, or a pause in their typing "
+         "(CCAGE_AUTOCK_DRAFT_QUIET_S, 2 minutes by default): the watcher then stashes "
+         "whatever is in the box, types the message, and Claude Code puts the text back, "
+         "unless that session's CCAGE_AUTOCK_STASH_KINDS leaves out say")),
     HoldReason.STASH_OCCUPIED: HoldText(
         "a stashed draft and a new one are both waiting",
         ("the user stashed a draft (Ctrl+S) and has typed another; stashing again would "

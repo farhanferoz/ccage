@@ -643,9 +643,9 @@ The gate knows the box only from the keystrokes that reach the session: any keys
 
 | Turn | While a draft is there |
 |---|---|
-| `--say` message, keep-warm ping | waits for Enter (a `--say` kind can be moved to stash with `CCAGE_AUTOCK_STASH_KINDS`) |
+| keep-warm ping | waits for Enter |
 | soft checkpoint nudge, weekly-floor warning, circuit-breaker nudge | waits |
-| hard backstop and re-nudge, silent-stall nudge, weekly-floor stand-down, supervisor poke and its checkpoint request, `/clear`, resume prompt, kick-off prompt | waits while you type, then stashes. Held at the hard line a soft nudge is asked again as the backstop. A session cannot fill its window behind a false draft: the longest it waits is `CCAGE_AUTOCK_DRAFT_QUIET_S` after your last keystroke, and the hard line is at 60% of the window by default |
+| `--say` message, hard backstop and re-nudge, silent-stall nudge, weekly-floor stand-down, supervisor poke and its checkpoint request, `/clear`, resume prompt, kick-off prompt | waits while you type, then stashes. Held at the hard line a soft nudge is asked again as the backstop. A session cannot fill its window behind a false draft: the longest it waits is `CCAGE_AUTOCK_DRAFT_QUIET_S` after your last keystroke, and the hard line is at 60% of the window by default |
 
 `/exit` at a finished session is not an injected turn and is not gated.
 
@@ -860,7 +860,7 @@ Every duration, window, cap and count the tools use is a variable with today's v
 | `CCAGE_AUTOCK_WEEKLY_WARN_MARGIN` | `5.0` | Remaining-% above the weekly floor at which the warn stage fires. |
 | `CCAGE_AUTOCK_WEEKLY_STALE_S` | `1800.0` | Seconds after which a weekly-limit sensor reading counts as unknown. |
 | `CCAGE_AUTOCK_DRAFT_QUIET_S` | `120` | Seconds without a keystroke before a turn that must not wait goes ahead over a draft, by stashing it. |
-| `CCAGE_AUTOCK_STASH_KINDS` | `hard_nudge,stall_nudge,weekly_floor,supervisor,clear,resume,init` | Kinds of injected turn that may go ahead over a draft (`say`, `keepwarm`, `soft_nudge`, `weekly_warn` can be added; `breaker` cannot). The rest wait for the box to clear. |
+| `CCAGE_AUTOCK_STASH_KINDS` | `say,hard_nudge,stall_nudge,weekly_floor,supervisor,clear,resume,init` | Kinds of injected turn that may go ahead over a draft (`keepwarm`, `soft_nudge`, `weekly_warn` can be added; `breaker` cannot). The rest wait for the box to clear. |
 | `CCAGE_AUTOCK_STASH_SETTLE_S` | `0.3` | Seconds after the stash key before the line is typed. |
 | `CCAGE_AUTOCK_HOLD_ALERT_S` | `900` | Age (s) at which a hold is stuck: the status line shows it. Carried in the hold record. |
 | `CCAGE_AUTOCK_HOLD_STALE_POLLS` | `3` | Polls without a refresh after which readers stop believing a hold record. |

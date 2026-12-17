@@ -1309,6 +1309,7 @@ assert typed() == b"" and os.path.exists(path)
 
 wat.state = wat.NORMAL
 wat.gate.draft = True                    # the user is half-way through a message
+wat.gate.user_at = time.time()           # and still typing (a draft left alone is stashed)
 wat._deliver_say()
 assert typed() == b"" and os.path.exists(path)
 
