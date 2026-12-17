@@ -4,6 +4,10 @@ All notable changes to ccage. Format follows [Keep a Changelog](https://keepacha
 
 ## [Unreleased]
 
+## [0.31.1] — 2026-12-17
+
+Patch: a `--say` message no longer waits behind a line you deleted.
+
 ### Fixed
 
 - **A `--say` message no longer waits behind a line you deleted.** The watcher sees only keystrokes, so a line cleared with Esc, Ctrl-U or backspace still looked like a draft, and 0.31.0 held `--say` until the next Enter. `say` is now in the default `CCAGE_AUTOCK_STASH_KINDS`: once you have stopped typing for `CCAGE_AUTOCK_DRAFT_QUIET_S` (2 minutes), the watcher stashes whatever may be in the box with Ctrl+S, types the message, and Claude Code puts your text back. Ctrl+S on an empty box does nothing, so a false draft costs nothing. Leave `say` out of the setting to wait for Enter as before.
