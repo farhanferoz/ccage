@@ -328,7 +328,7 @@ def test_draft_gate_keystrokes_without_enter_block_the_ping(h):
 def test_draft_gate_cleared_by_an_enter_that_ends_the_input(h):
     h.w.note_user_input(b"half")
     h.w.note_user_input(b"done\r")
-    h.w.kw_enter_at = time.time() - QUIET - 60      # its prompt row landed after it
+    h.w.gate.enter_at = time.time() - QUIET - 60      # its prompt row landed after it
     assert h.tick() == 1
 
 
@@ -350,7 +350,7 @@ def test_picker_gate_an_enter_that_wrote_nothing_blocks_the_ping(h):
 
 def test_picker_gate_clears_once_the_transcript_records_the_enter(h):
     h.w.note_user_input(b"/model\r")
-    h.w.kw_enter_at = time.time() - QUIET - 60      # the row landed after the Enter
+    h.w.gate.enter_at = time.time() - QUIET - 60      # the row landed after the Enter
     assert h.tick() == 1
 
 
@@ -358,7 +358,7 @@ def test_draft_gate_terminal_reports_are_not_keystrokes(h):
     """Focus and mouse reports arrive on stdin with nobody typing; counting them
     would leave a draft behind after every window switch."""
     h.w.note_user_input(b"\x1b[I\x1b[O\x1b[<64;10;5M\x1b[<0;10;5m")
-    assert h.w.kw_draft is False and h.w.kw_user_at == 0.0
+    assert h.w.gate.draft is False and h.w.gate.user_at == 0.0
     assert h.tick() == 1
 
 
@@ -372,7 +372,7 @@ def _ping_and_reply(h):
 def test_reset_on_a_user_keystroke(h):
     h.w.kw_pings, h.w.kw_ping_at = 3, time.time() - 10
     h.w.note_user_input(b"x\r")
-    h.w.kw_enter_at = time.time() - QUIET - 60      # its prompt row landed after it
+    h.w.gate.enter_at = time.time() - QUIET - 60      # its prompt row landed after it
     h.tick()
     assert h.w.kw_pings == 1            # reset to 0, then this poll's ping
 

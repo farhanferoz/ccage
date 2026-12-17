@@ -43,10 +43,46 @@ if command -v jq >/dev/null 2>&1 && [ -d "$state_dir" ]; then
     fi
 fi
 
+# A held message, ahead of the real status line. ccage-auto writes
+# <project>/.ccage-hold[.<slot>] (JSON, see PromptGate in bin/ccage-auto) while it
+# is NOT typing something into this session, and refreshes it every poll. Shown
+# only when the record is fresh, its watcher is alive, and a hold has lasted
+# alert_after_s (CCAGE_AUTOCK_HOLD_ALERT_S, carried in the record so this script
+# holds no number). Prints nothing otherwise, and on any failure.
+hold_segment() {
+    command -v jq >/dev/null 2>&1 || return 0
+    local dir slot rec pid
+    dir="$(printf '%s' "$input" | jq -r '.workspace.project_dir // .workspace.current_dir // .cwd // empty' 2>/dev/null)"
+    [ -n "$dir" ] || return 0
+    slot=""
+    case "${CCAGE_SLOT:-}" in
+        ''|*[!A-Za-z0-9_-]*) ;;
+        *) slot=".$CCAGE_SLOT" ;;
+    esac
+    rec="$dir/.ccage-hold$slot"
+    [ -r "$rec" ] || return 0
+    pid="$(jq -r '.pid // empty' "$rec" 2>/dev/null)"
+    [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null || return 0
+    jq -r --argjson now "$(date +%s)" '
+        . as $r
+        | select($r.version == 1 and ($now - $r.updated) <= $r.stale_after_s)
+        | [$r.held[] | select(($now - .since) >= $r.alert_after_s)]
+        | sort_by(.since)
+        | if length == 0 then empty
+          else "ccage: \(map(.kind) | join(", ")) held \((($now - .[0].since) / 60) | floor) min (\(.[0].reason | gsub("_"; " ")))"
+          end' "$rec" 2>/dev/null
+}
+
 # Hand the ORIGINAL stdin to the real statusline. The wrapped command arrives
 # as a single argument (quoted by the seeder) and ran under a shell before we
 # existed, so run it under one again. No argument → tee-only: emit nothing.
 if [ "$#" -gt 0 ] && [ -n "$1" ]; then
+    seg="$(hold_segment)"
+    if [ -n "$seg" ]; then
+        out="$(printf '%s' "$input" | bash -c "$1")"
+        printf '\033[1;31m%s\033[0m | %s\n' "$seg" "$out"
+        exit 0
+    fi
     printf '%s' "$input" | exec bash -c "$1"
 fi
 exit 0

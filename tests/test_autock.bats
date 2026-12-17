@@ -1215,6 +1215,60 @@ PY
     [[ "$output" == *"next poll"* ]]
 }
 
+# The gate's hold record is the watcher's own statement of what it is not typing.
+# Written here with the live shell's pid, as the watcher writes it with its own.
+# $1 yes|no: is a --say message held? $2 seconds the hold/draft has lasted;
+# $3 seconds since the record was last refreshed.
+write_draft_hold() {
+    python3 - "$AUTO" "$REPO" "$$" "$@" <<'PY'
+import importlib.util, importlib.machinery, json, sys, time
+loader = importlib.machinery.SourceFileLoader("ccageauto", sys.argv[1])
+spec = importlib.util.spec_from_loader("ccageauto", loader)
+m = importlib.util.module_from_spec(spec); loader.exec_module(m)
+cwd, pid, say_held, age, updated_ago = sys.argv[2], int(sys.argv[3]), sys.argv[4], float(sys.argv[5]), float(sys.argv[6])
+now = time.time()
+held = [{"kind": "say", "reason": "draft", "since": now - age, "detail": ""}] if say_held == "yes" else []
+json.dump({"version": m.HOLD_FILE_VERSION, "pid": pid, "updated": now - updated_ago,
+           "stale_after_s": 36, "alert_after_s": 900, "draft": True, "draft_since": now - age,
+           "held": held}, open(m.hold_path(cwd), "w"))
+PY
+}
+
+@test "--say tells the sender the truth: held and why, held-to-be, a stale record ignored, and the pending refusal names the hold" {
+    printf 'pid=%d\n' "$$" > "$REPO/.ccage-autock.pid.$$"      # a live watcher of this slot
+    # Held for two hours behind a draft: the incident.
+    write_draft_hold yes 7200 0
+    run conf --say first
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"NOT typed yet"* ]]
+    [[ "$output" == *"HELD since"* ]]
+    [[ "$output" == *"2 hours"* ]]
+    [[ "$output" == *"unsent keystrokes"* ]]
+    [[ "$output" == *"press Enter in that session"* ]]
+    [[ "$output" == *"SendMessage"* ]]
+    [[ "$output" != *"typed within one poll"* ]]
+    # A second sender is not told to "send again after the next poll".
+    run conf --say second
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"still pending"* ]]
+    [[ "$output" == *"HELD since"* ]]
+    [[ "$output" == *"Yours was not queued"* ]]
+    [[ "$output" != *"next poll"* ]]
+    [ "$(cat "$REPO/.ccage-say")" = "first" ]
+    rm -f "$REPO/.ccage-say"
+    # A draft is there but the watcher has not asked yet: it will be held.
+    write_draft_hold no 120 0
+    run conf --say first
+    [[ "$output" == *"WILL BE HELD"* ]]
+    rm -f "$REPO/.ccage-say"
+    # A record its watcher stopped refreshing is not believed.
+    write_draft_hold yes 7200 600
+    run conf --say first
+    [[ "$output" == *"a session is running here: typed within one poll"* ]]
+    [[ "$output" != *"HELD"* ]]
+    rm -f "$REPO/.ccage-say" "$REPO/.ccage-autock.pid.$$"
+}
+
 @test "Watcher._deliver_say: types a queued message once, only when ready, not clearing and no draft open, an old one after the first prompt with its time, never another slot's (unit)" {
     run python3 - "$AUTO" "$REPO" "$SDIR" <<'PY'
 import importlib.util, importlib.machinery, os, re, sys, threading, time
@@ -1252,11 +1306,11 @@ wat._deliver_say()                     # it would land in the session being wipe
 assert typed() == b"" and os.path.exists(path)
 
 wat.state = wat.NORMAL
-wat.kw_draft = True                    # the user is half-way through a message
+wat.gate.draft = True                    # the user is half-way through a message
 wat._deliver_say()
 assert typed() == b"" and os.path.exists(path)
 
-wat.kw_draft = False
+wat.gate.draft = False
 wat.paused = True                      # pause governs checkpoints, not messages
 wat._deliver_say()
 assert typed() == b"hello there\r", "not typed"
@@ -1268,7 +1322,7 @@ assert typed() == b""
 queue("from a previous run", age=2 * 86400 + 60)   # queued while no session ran here
 wat._deliver_say()                     # no first prompt yet: a start-up dialog may be showing
 assert typed() == b"" and os.path.exists(path)
-wat.kw_enter_at = time.time()          # the user has sent the first prompt
+wat.gate.enter_at = time.time()          # the user has sent the first prompt
 wat._deliver_say()                     # typed, led by when it was queued
 got = typed()
 assert re.fullmatch(rb"\[queued \d{4}-\d\d-\d\d \d\d:\d\d, 2 days before this session started; "
@@ -1782,6 +1836,27 @@ PY
         CCAGE_AUTOCK_KEEPWARM_INTERVAL_S FAKE_EXIT_ON_LOG
     [ "$status" -eq 0 ]
     ! cap_has "b'[keep-warm]'"
+}
+
+@test "--say end to end: a draft after the first prompt holds the message and says why, Enter delivers it, and the hold record leaves with the watcher" {
+    conf --say "check the registry"
+    export FAKE_TOKENS=150000 FAKE_DEADLINE=6 FAKE_PRINT_READY=1
+    # Enter, then keystrokes with no Enter: the first prompt has gone, a draft is open.
+    printf 'go\rhalf' > "$BATS_TEST_TMPDIR/stdin.txt"
+    export DRIVE_STDIN_FILE="$BATS_TEST_TMPDIR/stdin.txt"
+    drive idle "--poll 1 --no-keepwarm"
+    [ "$status" -eq 0 ]
+    grep -q 'hold: say waits (draft)' "$CAGE/ccage-autock.log"
+    ! cap_has "b'check the registry'"
+    [ -e "$REPO/.ccage-say" ]                           # still queued, not lost
+    [ ! -e "$REPO/.ccage-hold" ]                        # the record does not outlive its watcher
+    # The same message with the draft sent: typed, and no hold.
+    printf 'go\rhalf\r' > "$BATS_TEST_TMPDIR/stdin.txt"
+    drive idle "--poll 1 --no-keepwarm"
+    unset DRIVE_STDIN_FILE FAKE_TOKENS FAKE_DEADLINE FAKE_PRINT_READY
+    [ "$status" -eq 0 ]
+    cap_has "b'check the registry'"
+    [ ! -e "$REPO/.ccage-say" ]
 }
 
 @test "--keepwarm off|on writes the switch, --no-keepwarm is a launch flag, and --status shows both" {

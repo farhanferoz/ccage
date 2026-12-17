@@ -91,7 +91,7 @@ class Harness:
         w._supervisor_poke = lambda idle_min, detail: (
             self.pokes.append(idle_min), setattr(w, "sup_pokes", w.sup_pokes + 1),
             setattr(w, "sup_acted_at", time.time()))
-        w._arm_nudge = lambda path, pct: self.nudges.append(pct)
+        w._arm_nudge = lambda path, pct, **kw: (self.nudges.append(pct), True)[1]
         w._parked = lambda path: {"jobs": {}}
         w._job_state = lambda rec: state
         w._worked_since = lambda path, when: False

@@ -631,6 +631,28 @@ Full design rationale (sensor verification, decisions locked, non-goals): [`docs
 
 ---
 
+## Prompt gate for `ccage-auto` injected turns [shipped]
+
+Every turn `ccage-auto` types into the session asks one gate, `PromptGate` in `bin/ccage-auto`, whether the prompt box may hold your text. Before 2026-12-17 only `--say` and keep-warm looked. A deleted line made both wait for ever (two hours, three projects' messages, every sender told "typed within one poll"), while the nudges, the supervisor poke, the weekly floor and the resume prompt never looked and typed into a half-typed message and submitted it.
+
+The gate knows the box only from the keystrokes that reach the session: any keystroke not ending in Enter marks a draft, and Esc, Ctrl-U and a deleted line cannot be seen, so the mark stays until the next Enter. Terminal focus and mouse reports are not keystrokes. For each kind of turn the gate answers:
+
+- **Type**: no draft.
+- **Hold**: a draft, and either you typed within `CCAGE_AUTOCK_DRAFT_QUIET_S` (120 s), or the kind may wait. The caller changes nothing and asks again next poll.
+- **Stash**: a draft you have left for `CCAGE_AUTOCK_DRAFT_QUIET_S`, and a kind that must not wait. The watcher sends Ctrl+S (Claude Code's `chat:stash`), types its line, and Claude Code puts your text back into the box when the line is submitted. Measured on 2.1.351: the restore also follows a `/clear`, and Ctrl+S on an empty box with nothing stashed does nothing, so a false draft costs nothing. Your text is never submitted and never lost. If a future Claude Code stops restoring it, the text stays stashed and Ctrl+S brings it back. Limit: a stash you made yourself is replaced by the second one.
+
+| Turn | While a draft is there |
+|---|---|
+| `--say` message, keep-warm ping | waits for Enter (a `--say` kind can be moved to stash with `CCAGE_AUTOCK_STASH_KINDS`) |
+| soft checkpoint nudge, weekly-floor warning, circuit-breaker nudge | waits |
+| hard backstop and re-nudge, silent-stall nudge, weekly-floor stand-down, supervisor poke and its checkpoint request, `/clear`, resume prompt, kick-off prompt | waits while you type, then stashes. Held at the hard line a soft nudge is asked again as the backstop. A session cannot fill its window behind a false draft: the longest it waits is `CCAGE_AUTOCK_DRAFT_QUIET_S` after your last keystroke, and the hard line is at 60% of the window by default |
+
+`/exit` at a finished session is not an injected turn and is not gated.
+
+**The hold record.** While anything is held or a draft is in the box the watcher writes `.ccage-hold` (`.ccage-hold.<slot>` under `CCAGE_SLOT`; git-excluded) in the project folder, refreshes it every poll, and removes it when both end. JSON: `version`, `pid`, `updated`, `stale_after_s` (polls times `CCAGE_AUTOCK_HOLD_STALE_POLLS`), `alert_after_s`, `draft`, `draft_since` (the last keystroke), and `held`: a list of `{kind, reason, since, detail}`. A reason is `draft`, `tui_not_ready`, `clearing` or `first_prompt_pending`. A reader trusts a record only while its watcher is alive and has refreshed it.
+
+**Who reads it.** `ccage-auto --say` tells the sender the truth: the message is held since when and why, how to release it (press Enter in that session), and that Claude Code's own cross-session message tool reaches that session now; a second sender is told the same instead of "send again after the next poll". The status-line tee (`share/hooks/ccage-statusline-tee.sh`) puts `ccage: say held 50 min (draft)` ahead of your status line once a hold is older than `CCAGE_AUTOCK_HOLD_ALERT_S`; the watcher also logs `HOLD ALERT` once. Every hold start and end is logged, with the reason and how long it lasted.
+
 ## Keep-warm pings for `ccage-auto` (`CCAGE_AUTOCK_KEEPWARM`) [shipped]
 
 An idle session's prompt cache expires after an hour, and the next turn then pays to rewrite the whole conversation. A keep-warm ping is one minimal typed turn that re-reads the cached conversation at the cache-read price ($0.20 per million tokens on Opus 5.5) and resets the one-hour clock, while a lapsed cache costs a full rewrite at $5 per million or more, so one avoided rebuild pays for about 25 pings. A watched `ccage-auto` session does this by default, with nothing for the model to arm; the manual `/keepwarm` loop below is for sessions that are not under `ccage-auto`.
@@ -837,6 +859,11 @@ Every duration, window, cap and count the tools use is a variable with today's v
 | `CCAGE_AUTOCK_COLLISION_MARGIN` | `10.0` | Percentage points above soft used as hard when an explicit soft and hard collide. |
 | `CCAGE_AUTOCK_WEEKLY_WARN_MARGIN` | `5.0` | Remaining-% above the weekly floor at which the warn stage fires. |
 | `CCAGE_AUTOCK_WEEKLY_STALE_S` | `1800.0` | Seconds after which a weekly-limit sensor reading counts as unknown. |
+| `CCAGE_AUTOCK_DRAFT_QUIET_S` | `120` | Seconds without a keystroke before a turn that must not wait goes ahead over a draft, by stashing it. |
+| `CCAGE_AUTOCK_STASH_KINDS` | `hard_nudge,stall_nudge,weekly_floor,supervisor,clear,resume,init` | Kinds of injected turn that may go ahead over a draft (`say`, `keepwarm`, `soft_nudge`, `weekly_warn` can be added; `breaker` cannot). The rest wait for the box to clear. |
+| `CCAGE_AUTOCK_STASH_SETTLE_S` | `0.3` | Seconds after the stash key before the line is typed. |
+| `CCAGE_AUTOCK_HOLD_ALERT_S` | `900` | Age (s) at which a hold is stuck: the status line shows it. Carried in the hold record. |
+| `CCAGE_AUTOCK_HOLD_STALE_POLLS` | `3` | Polls without a refresh after which readers stop believing a hold record. |
 | `CCAGE_AUTOCK_KEEPWARM_OWN_TURN_S` | `120.0` | Seconds after a keep-warm ping within which transcript growth is the ping's own turn. |
 | `CCAGE_AUTOCK_INJECTION_TOLERANCE_S` | `30` | Seconds within which a typed turn is attributed to ccage-auto's own injection rather than the user. Read by `ccage-auto` and by `stop_continuation_guard.sh`, so the two cannot drift. |
 | `CCAGE_AUTOCK_SUP_WAIT_MAX_S` | `86400.0` | Ceiling (s) on any declared wait the supervisor honours, whatever ttl the spec asked for. |

@@ -193,3 +193,35 @@ JSON
     _ccage_seed_statusline_tee "$CAGE"
     [ "$(cat "$SETTINGS")" = "not json at all" ]
 }
+
+@test "tee: a stuck hold is shown ahead of the real status line, and only a fresh, live, stuck one" {
+    DIR="$BATS_TEST_TMPDIR/proj"
+    mkdir -p "$DIR"
+    INPUT="$BATS_TEST_TMPDIR/hold-input.json"
+    printf '{"workspace":{"project_dir":"%s"}}' "$DIR" > "$INPUT"
+    now="$(date +%s)"
+    write_rec() {  # $1 pid, $2 seconds since the hold began, $3 seconds since the file was refreshed
+        printf '{"version":1,"pid":%s,"updated":%s,"stale_after_s":36,"alert_after_s":900,"draft":true,"draft_since":%s,"held":[{"kind":"say","reason":"draft","since":%s,"detail":""}]}' \
+            "$1" "$((now - $3))" "$((now - $2))" "$((now - $2))" > "$DIR/.ccage-hold"
+    }
+    run_tee() { run bash -c "CLAUDE_CONFIG_DIR='$BATS_TEST_TMPDIR' bash '$TEE_SRC' 'printf real-status' < '$INPUT'"; }
+
+    write_rec "$$" 3000 0                         # stuck for 50 minutes, live, fresh
+    run_tee
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"ccage: say held 50 min (draft)"* ]]
+    [[ "$output" == *"real-status" ]]
+    write_rec "$$" 300 0                          # held, but not yet stuck
+    run_tee
+    [ "$output" = "real-status" ]
+    write_rec "$$" 3000 600                       # its watcher stopped refreshing it
+    run_tee
+    [ "$output" = "real-status" ]
+    sleep 0.1 & dead=$!; wait "$dead"
+    write_rec "$dead" 3000 0                      # its watcher is gone
+    run_tee
+    [ "$output" = "real-status" ]
+    rm -f "$DIR/.ccage-hold"                      # no record: the line is untouched
+    run_tee
+    [ "$output" = "real-status" ]
+}

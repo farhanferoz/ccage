@@ -4,8 +4,15 @@ All notable changes to ccage. Format follows [Keep a Changelog](https://keepacha
 
 ## [Unreleased]
 
+### Added
+
+- **One prompt gate for every turn `ccage-auto` types.** Nudges, stall nudges, the weekly floor, supervisor pokes, `/clear`, the resume prompt, the kick-off prompt, `--say` messages, keep-warm pings and the circuit breaker's nudge all ask `PromptGate` whether the box may hold your text. A kind that may wait waits for Enter; the ones a session cannot do without (the hard backstop, the stall nudge, the weekly stand-down, the supervisor, `/clear`, the resume prompt) wait while you type, then stash your draft with Ctrl+S, type, and Claude Code puts the draft back on submit. Settings `CCAGE_AUTOCK_DRAFT_QUIET_S`, `_STASH_KINDS`, `_STASH_SETTLE_S`, `_HOLD_ALERT_S`, `_HOLD_STALE_POLLS`; design in docs/FEATURES.md.
+- **A hold record and a status-line alert.** While something is held the watcher writes `.ccage-hold` in the project folder; the status-line tee shows `ccage: say held 50 min (draft)` once a hold passes `CCAGE_AUTOCK_HOLD_ALERT_S`, and the log says when a hold starts, ends and becomes stuck.
+
 ### Fixed
 
+- **`--say` no longer promises delivery it cannot make.** A deleted line left the watcher believing the box held a draft; `--say` and keep-warm waited on it with no limit and no word (2026-12-17: messages from three projects sat two hours behind "typed within one poll"). `--say` now reads the hold record and tells the sender the message is held, since when, why, and that pressing Enter in that session releases it; a second sender is told the same instead of "send again after the next poll".
+- **Injected turns no longer type into a half-typed message.** Only `--say` and keep-warm looked at the box; the nudges, supervisor pokes, weekly-floor messages and the resume prompt typed into it and submitted the user's text with their own Enter.
 - **Cages load the master's `CLAUDE.md` and `rules` again.** Claude Code 2.1.347 stopped reading `~/.claude/CLAUDE.md` and `~/.claude/rules` when `CLAUDE_CONFIG_DIR` is set, so every cage ran without the global instructions. With `CCAGE_SHARE_FROM` set, a launch now also links `rules` and writes a one-line `CLAUDE.md` importing the master's; a cage's own `CLAUDE.md` or `rules` is left alone. A `CCAGE_SHARE_DIRS` you set yourself needs `rules CLAUDE.md` added.
 - **The startup-size check counts a linked `rules` folder once.** It listed the master's files and the cage's by path, so linked rules counted twice and could refuse an edit that was within budget.
 
