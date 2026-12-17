@@ -137,13 +137,62 @@ plan_status_counts() {
     printf '%s %s %s %s\n' "$open_t" "$((open_t + done_t))" "$docs" "$finished"
 }
 
+# plan_batch_lines DOC
+#   A pile's batch lines, in order: `- Batch <N or letter>, <name>: <items>` (programme-plan skill,
+#   'Piles and batches'). Lettered batches count too: 17 Dec 2026 the work list's live 'Batch C' was
+#   skipped by a digits-only match, and session start named Batch 0 as current while C was in hand.
+plan_batch_lines() {
+    grep -E '^- Batch [0-9A-Z]+( DONE)?[,:]' "$1" 2>/dev/null
+}
+
+# plan_batch_current_index DOC
+#   1-based index, among plan_batch_lines, of the first batch not finished; empty when all are.
+#   Finished = DONE in the line's head, before its first ':' ("- Batch C DONE, cleanup: ..."):
+#   an item's own "(DONE)" further along the line does not finish the batch (17 Dec 2026, Batch C's
+#   line held "0.95 (DONE)" and a whole-line match skipped the batch in hand).
+plan_batch_current_index() {
+    plan_batch_lines "$1" | awk '{ head = $0; sub(/:.*/, "", head); if (head !~ /DONE/) { print NR; exit } }'
+}
+
+# plan_batch_segment DOC
+#   "Batch C: 1 of 3 open (0.97) | 6 batches after" for the first batch line not marked DONE; its
+#   items are the ids in the line that are checkbox items of DOC (`- [ ] <id>` / `- [x] <id>`).
+#   Prints nothing when DOC has no batch lines; "batches: all N DONE" when every one is marked.
+#   Owner 17 Dec 2026, of the old segment: "It shows 19 open of 206 ... This is ridiculous."
+plan_batch_segment() {
+    local doc="$1" batches current n_all idx name ids id open_ids="" n_items=0 n_open=0
+    batches="$(plan_batch_lines "$doc")"
+    [ -n "$batches" ] || return 0
+    n_all="$(printf '%s\n' "$batches" | wc -l | tr -d ' ')"
+    idx="$(plan_batch_current_index "$doc")"
+    if [ -z "$idx" ]; then printf 'batches: all %s DONE\n' "$n_all"; return 0; fi
+    current="$(printf '%s\n' "$batches" | sed -n "${idx}p")"
+    name="$(printf '%s' "$current" | sed -E 's/^- (Batch [0-9A-Z]+).*/\1/')"
+    ids="$(printf '%s' "$current" | grep -oE '(^|[^0-9.])[0-9]+\.[0-9]+' | grep -oE '[0-9]+\.[0-9]+' | awk '!seen[$0]++')"
+    for id in $ids; do
+        if grep -qE "^- \[ \] ${id//./\\.} " "$doc"; then
+            n_items=$((n_items + 1)); n_open=$((n_open + 1)); open_ids="${open_ids:+$open_ids, }$id"
+        elif grep -qE "^- \[[xX]\] ${id//./\\.} " "$doc"; then
+            n_items=$((n_items + 1))
+        fi
+    done
+    printf '%s: %s of %s open%s | %s batches after\n' "$name" "$n_open" "$n_items" \
+        "${open_ids:+ ($open_ids)}" "$((n_all - idx))"
+}
+
 # plan_status_segment RESUME BASE
-#   The status line's plan segment, open items first: "plan 42 open / 102 (10 docs, 2 finished)".
+#   The status line's plan segment. The current batch of the first listed document that holds a
+#   pile (plan_batch_segment); otherwise open items first: "plan 42 open / 102 (10 docs, 2 finished)".
 #   "plan: no checkboxes to count" when documents are listed but none carries a box; nothing when
 #   no listed document exists. (Open first, as session start reads "N of M items OPEN"; the older
 #   segment showed DONE/TOTAL over the first five documents and was read as the open count.)
 plan_status_segment() {
-    local open_t total docs finished
+    local open_t total docs finished doc seg
+    while IFS= read -r doc; do
+        [ -n "$doc" ] || continue
+        seg="$(plan_batch_segment "$doc")"
+        if [ -n "$seg" ]; then printf '%s\n' "$seg"; return 0; fi
+    done <<<"$(plan_doc_paths "$1" "$2")"
     read -r open_t total docs finished <<<"$(plan_status_counts "$1" "$2")"
     if [ "$total" -gt 0 ]; then
         printf 'plan %s open / %s (%s docs, %s finished)\n' "$open_t" "$total" "$docs" "$finished"
