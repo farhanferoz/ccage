@@ -152,24 +152,29 @@ def test_one_broken_project_does_not_stop_the_check_of_the_others(home, capsys):
     assert "start ccage-remote@proj.service" in calls
 
 
-def test_listeners_card_is_archived_and_kept_on_record_when_that_fails(home):
+def test_listeners_card_is_archived_once_and_its_pointer_stays(home):
+    """Without the pointer Claude refuses the next listener for minutes."""
     home_dir, _ = home
     path, settings, sent = pointer(home_dir), remote.Settings.load(), []
 
     def fail(*_):
         raise OSError("network down")
 
-    remote.remove_listener_cards(settings, home_dir / ".claude-proj", fail)
-    assert path.exists()
-    remote.remove_listener_cards(settings, home_dir / ".claude-proj", lambda *a: sent.append(a[2:]))
+    cage = home_dir / ".claude-proj"
+    assert not remote.remove_listener_cards(settings, cage, fail)
+    for _ in range(2):
+        assert remote.remove_listener_cards(settings, cage, lambda *a: sent.append(a[2:]))
     assert sent == [("session_9", "POST", "/archive", {})]
-    assert not path.exists()
+    assert path.exists()
+    path.write_text('{"sessionId": "session_10"}')  # the next listener's
+    assert remote.remove_listener_cards(settings, cage, lambda *a: sent.append(a[2:]))
+    assert [card for card, *_ in sent] == ["session_9", "session_10"]
 
     def unknown(*_):
         raise urllib.error.HTTPError("url", 404, "Not Found", {}, None)
 
-    path.write_text('{"sessionId": "session_9"}')
-    assert remote.remove_listener_cards(settings, home_dir / ".claude-proj", unknown)
+    path.write_text('{"sessionId": "session_11"}')
+    assert remote.remove_listener_cards(settings, cage, unknown)
     assert not path.exists()
 
 

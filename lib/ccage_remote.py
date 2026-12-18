@@ -459,11 +459,18 @@ def remove_listener_cards(
     """Archive the cards a stopped listener left, so the terminal session's (`keep`) is the
     only one. False when one is still there.
 
-    Claude keeps the listener's card in `projects/*/bridge-pointer.json`. The next listener
-    finds it archived and makes a new one. A card that could not be archived keeps its
-    pointer, so the next start reuses it instead of adding a second.
+    Claude keeps the listener's card in `projects/*/bridge-pointer.json`, and that file stays:
+    with it the next listener takes its folder over at once, finds the card archived and makes
+    a new one. Without it Claude's service takes the next listener for a stranger and refuses
+    it for minutes, "already served by a terminal" (2026-12-18). Cards already archived are
+    remembered, so each costs one request.
     """
-    all_gone = True
+    record = settings.state_dir / f"{cage_dir.name}.archived.json"
+    try:
+        archived = set(json.loads(record.read_text(encoding="utf-8")))
+    except (OSError, ValueError, TypeError):
+        archived = set()
+    all_gone, still_named = True, set()
     for pointer in sorted((cage_dir / "projects").glob("*/bridge-pointer.json")):
         card = "?"
         try:
@@ -472,14 +479,20 @@ def remove_listener_cards(
             # fact: a listener's pointer says `standalone`; another kind is not ours to archive
             if card == keep or data.get("source", "standalone") != "standalone":
                 continue
-            (call or _call)(settings, cage_dir, card, "POST", "/archive", {})
+            if card not in archived:
+                (call or _call)(settings, cage_dir, card, "POST", "/archive", {})
+                log(settings, "card-removed", f"card={card}")
+            still_named.add(card)
         except (OSError, ValueError, KeyError, TypeError) as exc:
-            if getattr(exc, "code", None) != NOT_FOUND:
+            if getattr(exc, "code", None) == NOT_FOUND:
+                pointer.unlink(missing_ok=True)  # nothing left to take over
+                log(settings, "card-removed", f"card={card} was unknown to the service")
+            else:
                 log(settings, "card-not-removed", f"card={card} {type(exc).__name__}: {exc}")
                 all_gone = False
-                continue
-        pointer.unlink(missing_ok=True)
-        log(settings, "card-removed", f"card={card}")
+    if still_named != archived:
+        settings.state_dir.mkdir(parents=True, exist_ok=True)
+        record.write_text(json.dumps(sorted(still_named)), encoding="utf-8")
     return all_gone
 
 

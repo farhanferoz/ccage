@@ -123,9 +123,10 @@ def test_listeners_card_is_removed_for_a_session_that_started_without_the_wrappe
     pointer.write_text('{"sessionId": "session_9"}')
     project.session()
     assert project.check() is Next.AGAIN  # no login in this cage, so the request fails
-    monkeypatch.setattr(remote, "_call", lambda *a, **k: None)
+    sent = []
+    monkeypatch.setattr(remote, "_call", lambda settings, cage, card, *a, **k: sent.append(card))
     assert project.check() is Next.DONE
-    assert not pointer.exists()
+    assert sent == ["session_9"]
 
 
 def test_sessions_own_card_is_never_archived_as_the_listeners(project, monkeypatch):
@@ -319,8 +320,21 @@ def test_refusal_is_acted_on_when_printed_not_when_the_listener_exits(tmp_path):
     assert took < 10
 
 
-def test_archived_card_is_noticed_although_its_process_is_still_ending(tmp_path):
-    body = "s = session(0.5)\nsay('Session completed (4m) cse_1')\ns.wait()\ntime.sleep(30)\n"
+def test_listener_is_told_that_its_output_is_a_log(tmp_path):
+    """Else Claude draws a status screen, and neither a refusal nor an archive is ever printed."""
+    body = (
+        "import os\nout = os.fstat(1)\n"
+        "plain = os.environ['JOURNAL_STREAM'] == f'{out.st_dev}:{out.st_ino}'\n"
+        "say('already served by a terminal' if plain else 'Capacity: 1/32')\n"
+    )
+    assert run_fake(tmp_path, body)[0] is Ended.REFUSED
+
+
+@pytest.mark.parametrize(
+    "line", ["Session disconnected · session_1", "Session failed cse_1: Process exited with error", "Session completed (4m) cse_1"]
+)
+def test_archived_card_is_noticed_although_its_process_is_still_ending(tmp_path, line):
+    body = f"s = session(0.5)\nsay({line!r})\ns.wait()\ntime.sleep(30)\n"
     why, _, took = run_fake(tmp_path, body)
     assert why is Ended.ARCHIVED
     assert took < 10

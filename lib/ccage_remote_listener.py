@@ -25,7 +25,8 @@ from ccage_remote import CardState, Settings
 
 # Facts: what `claude remote-control` prints (2.1.352, read from its journal 2026-12-18).
 REFUSED_TEXT = "already served by a terminal"
-SESSION_ENDED_TEXT = "Session completed"
+# An archived card prints the first and, as its process is killed, the last (2026-12-18).
+SESSION_ENDED_TEXTS = ("Session disconnected", "Session completed", "Session failed")
 STOPPING_TEXT = "Shutting down"
 SESSION_EXIT_LOOKS, SESSION_EXIT_LOOK_S = 20, 0.1  # up to 2 s for an ended session's process to go
 STOOD_DOWN = 4  # `serve`'s exit code for it; the service is not restarted on this one
@@ -227,10 +228,26 @@ def holds_session(listener_pid: int) -> bool:
 def run_listener(
     argv: list[str], cwd: Path, stop_timeout_s: float, echo: Callable[[str], None] = print
 ) -> tuple[Ended, int]:
-    """Run one listener until it ends, is refused, or loses its last session."""
-    with subprocess.Popen(
-        argv, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
-    ) as proc:
+    """Run one listener until it ends, is refused, or loses its last session.
+
+    Claude prints plain lines only where JOURNAL_STREAM names its output (systemd's way to
+    say "this is the journal"); anywhere else it draws a status screen, which never says
+    that a session ended (2026-12-18). So the variable names this pipe.
+    """
+    reader, writer = os.pipe()
+    pipe = os.fstat(writer)
+    env = {**os.environ, "JOURNAL_STREAM": f"{pipe.st_dev}:{pipe.st_ino}"}
+    try:
+        proc = subprocess.Popen(
+            argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=writer, stderr=subprocess.STDOUT, text=True
+        )
+    except OSError:
+        os.close(reader)
+        raise
+    finally:
+        os.close(writer)
+    proc.stdout = os.fdopen(reader, encoding="utf-8", errors="replace")
+    with proc:
         why = Ended.EXITED
         try:
             for line in proc.stdout or ():
@@ -241,7 +258,7 @@ def run_listener(
                     break
                 if STOPPING_TEXT in line:
                     break  # it was told to stop; the sessions it now ends were not archived
-                if SESSION_ENDED_TEXT in line and lost_last_session(proc.pid):
+                if any(text in line for text in SESSION_ENDED_TEXTS) and lost_last_session(proc.pid):
                     why = Ended.ARCHIVED
                     break
             else:
