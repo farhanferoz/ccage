@@ -4,6 +4,17 @@ All notable changes to ccage. Format follows [Keep a Changelog](https://keepacha
 
 ## [Unreleased]
 
+## [0.31.2] — 2026-12-18
+
+Patch: "checkpoint final" in your own words marks the session done, install.sh keeps hand-edited copies, and two stop-guard fixes.
+
+### Fixed
+
+- **Asking for the final checkpoint in your own words marks the session done.** The exemption that lets the owner's request through while they are present accepted only a message that was exactly the request in a fixed form, so "Okay, in that case, can you do checkpoint final and close the session?" was refused (2026-12-10 and again 2026-12-18). A sentence of the owner's newest message that names the final checkpoint now counts, unless that sentence says not to or asks about it, the message defers it (later, wait, until, after, once), or it is quoted.
+- **`install.sh` no longer replaces a copy changed by hand.** It records a checksum of every file it installs (`~/.local/state/ccage/installed.cksum`, `CCAGE_INSTALL_MANIFEST`); a target changed since then, and not what would be installed now, is kept, the rest is installed, and the run fails naming the file and the repo file the change belongs in. 0.31.0's install had replaced two hooks fixed in place in `~/.claude`. A target with no record is backed up and replaced as before.
+- **A worker that ended on a refusal, a stop sequence or a TaskStop counts as finished** in the stop guard (it waited on `end_turn` only); measured over 359 worker transcripts, 4 ended those ways.
+- **The stop guard's serialisation message names its real ways out**: a `Waiting on <worker>, which must return <what>` line, or touching the printed serial-gate marker for a long wait. It asked for wording the check did not accept, and blocked replies that did what it said (StratSense, 2026-12-11; fixed in place 2026-12-15 and lost to the 0.31.0 install; now in ccage).
+
 ## [0.31.1] — 2026-12-17
 
 Patch: a `--say` message no longer waits behind a line you deleted.
