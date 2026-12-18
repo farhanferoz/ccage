@@ -108,9 +108,43 @@ fi
 ccage_resolve_shell
 source_line="for f in \"$rcd\"/*.sh; do [ -r \"\$f\" ] && . \"\$f\"; done; unset f"
 
+# The checksum of every file this installer puts down, keyed by its path, so a later run can tell a copy that was
+# changed by hand since then: it is neither what was installed nor what would be installed now. Such a copy is kept
+# and named, never replaced (2026-12-17: the 0.31.0 install replaced two hooks edited in place in ~/.claude, a
+# status-line change and the stop guard's corrected message, and nothing said so). A target with no record yet
+# (installed before this list existed) is backed up and replaced, as before.
+install_manifest="${CCAGE_INSTALL_MANIFEST:-${XDG_STATE_HOME:-$HOME/.local/state}/ccage/installed.cksum}"
+edited_by_hand=""   # one "dest<TAB>src" line per copy kept; a string, not an array (bash 3.2 with set -u)
+
+_file_cksum() { cksum < "$1" | awk '{print $1 "-" $2}'; }
+
+_recorded_cksum() {
+    [ -f "$install_manifest" ] || return 0
+    awk -F'\t' -v p="$1" '$2 == p { c = $1 } END { if (c != "") print c }' "$install_manifest"
+}
+
+_record_cksum() {
+    [ "${dry_run:-0}" = 1 ] && return 0
+    local dest="$1" tmp
+    mkdir -p "$(dirname "$install_manifest")"
+    tmp="$install_manifest.tmp.$$"
+    { [ -f "$install_manifest" ] && awk -F'\t' -v p="$dest" '$2 != p' "$install_manifest"
+      printf '%s\t%s\n' "$(_file_cksum "$dest")" "$dest"; } > "$tmp"
+    mv "$tmp" "$install_manifest"
+}
+
 install_file() {
-    local src="$1" dest="$2" mode="${3:-0644}"
+    local src="$1" dest="$2" mode="${3:-0644}" recorded
     [ -f "$src" ] || { printf 'source file not found: %s\n' "$src" >&2; exit 1; }
+    if [ -f "$dest" ] && ! cmp -s "$src" "$dest"; then
+        recorded="$(_recorded_cksum "$dest")"
+        if [ -n "$recorded" ] && [ "$recorded" != "$(_file_cksum "$dest")" ]; then
+            printf 'KEPT %s: changed by hand since the last install\n' "$dest" >&2
+            edited_by_hand="$edited_by_hand$dest	$src
+"
+            return 0
+        fi
+    fi
     # Back up an existing, different target before overwriting it — a file
     # like claude-isolation.sh is sourced by every interactive shell, so a bad
     # overwrite (syntax error, unwanted downgrade) breaks every new shell, not
@@ -130,6 +164,7 @@ install_file() {
     run mkdir -p "$(dirname "$dest")"
     run cp "$src" "$dest"
     run chmod "$mode" "$dest"
+    _record_cksum "$dest"
     printf 'installed %s\n' "$dest"
 }
 
@@ -291,4 +326,11 @@ else
 fi
 
 [ -f "$rcd/claude-overrides.sh" ] || printf 'tip: cp %s/share/claude-overrides.sh.example %s/claude-overrides.sh\n     to customize per-path config dirs, per-PWD env, or settings seeding.\n' "$REPO_ROOT" "$rcd"
+if [ -n "$edited_by_hand" ]; then
+    printf '\nNOT installed: these copies were changed by hand after the last install, so replacing them would lose that change:\n' >&2
+    printf '%s' "$edited_by_hand" | while IFS='	' read -r dest src; do
+        printf '  %s\n    carry the change into %s (or, to drop it, delete %s), then run install.sh again\n' "$dest" "$src" "$dest" >&2
+    done
+    exit 1
+fi
 printf 'done. open a new shell (or: source %s) to activate.\n' "$rc"

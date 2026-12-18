@@ -88,6 +88,13 @@ for d in "$prefix/share/ccage/lib" "$prefix/share/ccage/prompts"; do
         fi
     fi
 done
+# The installer's checksum list of what it put down (install.sh, install_manifest).
+install_manifest="${CCAGE_INSTALL_MANIFEST:-${XDG_STATE_HOME:-$HOME/.local/state}/ccage/installed.cksum}"
+if [ -f "$install_manifest" ]; then
+    run rm -f "$install_manifest"
+    printf 'removed %s\n' "$install_manifest"
+    [ "$dry_run" = 1 ] || rmdir "$(dirname "$install_manifest")" 2>/dev/null || true
+fi
 if [ -d "$prefix/share/ccage" ]; then
     if [ "$dry_run" = 1 ]; then
         printf '+ rmdir %s/share/ccage (if empty)\n' "$prefix"

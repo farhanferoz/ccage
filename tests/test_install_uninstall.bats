@@ -85,18 +85,29 @@ setup() {
     [ ! -f "$FAKE_HOME/.bashrc.d/claude-ccusage.sh" ]
 }
 
-@test "install_file: backs up an existing modified target, but not on a fresh or no-op install" {
+@test "install_file: keeps a copy changed by hand since the last install, names it and fails; backs up an unrecorded one" {
     HOME="$FAKE_HOME" "$REPO_ROOT/install.sh" --shell bash --prefix "$FAKE_HOME/.local" >/dev/null
     # Fresh install: no target existed beforehand, so no backup should appear.
     ! ls "$FAKE_HOME/.bashrc.d"/claude-isolation.sh.pre-update-* >/dev/null 2>&1
 
-    # Modify the installed target, then reinstall — must back up the old content.
+    # Changed by hand after it was installed (2026-12-17: an in-place hook fix lost to a reinstall): kept as it
+    # is, the rest still installed, and the run fails naming the file and where the change belongs.
     printf '# locally modified\n' >> "$FAKE_HOME/.bashrc.d/claude-isolation.sh"
+    run env HOME="$FAKE_HOME" "$REPO_ROOT/install.sh" --shell bash --prefix "$FAKE_HOME/.local"
+    [ "$status" -eq 1 ]
+    grep -qx '# locally modified' "$FAKE_HOME/.bashrc.d/claude-isolation.sh"
+    [[ "$output" == *"carry the change into "*"/share/claude-isolation.sh"* ]]
+    [ -f "$FAKE_HOME/.local/bin/ccage" ]
+    ! ls "$FAKE_HOME/.bashrc.d"/claude-isolation.sh.pre-update-* >/dev/null 2>&1
+
+    # A copy with no record (installed before the list existed) is backed up and replaced, as before.
+    rm "$FAKE_HOME/.local/state/ccage/installed.cksum"
     HOME="$FAKE_HOME" "$REPO_ROOT/install.sh" --shell bash --prefix "$FAKE_HOME/.local" >/dev/null
     local backup
     backup=$(ls "$FAKE_HOME/.bashrc.d"/claude-isolation.sh.pre-update-* 2>/dev/null | head -1)
     [ -n "$backup" ]
     grep -qx '# locally modified' "$backup"
+    cmp -s "$REPO_ROOT/share/claude-isolation.sh" "$FAKE_HOME/.bashrc.d/claude-isolation.sh"
 
     # Re-running install again (target now byte-identical to source) must not
     # add a second backup — no litter on a no-op reinstall.
