@@ -4,6 +4,10 @@ All notable changes to ccage. Format follows [Keep a Changelog](https://keepacha
 
 ## [Unreleased]
 
+## [0.32.0] — 2026-12-18
+
+Minor: `ccage remote`, one phone card per project, and unattended starts that no longer stop at a first-run screen.
+
 ### Added
 
 - **`ccage remote`: one phone card per project.** The first message sent to a card starts the project in `ccage-auto`, in a shpool or tmux session the computer can open; archiving the card checkpoints and closes the session, and a fresh card comes back. It reacts to events through a systemd path unit instead of polling. Linux with systemd; off until `ccage remote install` and `CCAGE_REMOTE=1`.
