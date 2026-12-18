@@ -545,12 +545,26 @@ def _last_row(path):
     return None
 
 
+# How a worker's turn ends, read from its last transcript row. MEASURED 18 Dec 2026 over the last
+# rows of 359 worker transcripts in one project: 341 `end_turn`, 2 `refusal`, 1 `stop_sequence`
+# (all finished), 10 `api-request` rows (a request in flight: working), 4 `tool_use` (working or
+# dead; the stale timer decides), and 1 user row refusing a tool with toolDenialKind
+# `user-rejected`: a worker stopped by TaskStop, held as working for AGENT_STALE_S on 16 Dec 2026
+# because only `end_turn` counted. A `permission-rule` refusal (a hook or rule saying no) was never
+# a last row in 89 transcripts that had one: the worker goes on, so it does not end a turn.
+FINISHED_STOP_REASONS = frozenset({"end_turn", "refusal", "stop_sequence"})
+STOPPING_DENIALS = frozenset({"user-rejected"})
+
+
 def _turn_finished(row):
-    """True when a worker's last row is an assistant turn that ended with no tool call."""
+    """True when a worker's last row ends its turn: an assistant turn ended with no tool call, or a
+    tool call the user (or TaskStop) rejected."""
+    if row.get("toolDenialKind") in STOPPING_DENIALS:
+        return True
     msg = row.get("message")
     if not isinstance(msg, dict) or msg.get("role") != "assistant":
         return False
-    if msg.get("stop_reason") != "end_turn":
+    if msg.get("stop_reason") not in FINISHED_STOP_REASONS:
         return False
     return not any(isinstance(c, dict) and c.get("type") == "tool_use"
                    for c in (msg.get("content") or []))

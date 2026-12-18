@@ -339,6 +339,16 @@ def test_agent_carrier_is_judged_from_the_worker_transcript(tmp_path):
     last_row({"type": "assistant", "message": {"role": "assistant", "stop_reason": "end_turn",
                                                "content": [{"type": "text", "text": "Done."}]}})
     assert "1.11: " in c.stop("Waiting on the worker.", extra={"background_tasks": teammate})
+    # Other ends of a turn (measured 18 Dec 2026): a refusal, a stop sequence, and a worker stopped by TaskStop,
+    # whose last row is its rejected tool call. A rule's refusal does not end it: the worker carries on.
+    for row in ({"type": "assistant", "message": {"role": "assistant", "stop_reason": "refusal", "content": []}},
+                {"type": "assistant", "message": {"role": "assistant", "stop_reason": "stop_sequence", "content": []}},
+                {"type": "user", "toolDenialKind": "user-rejected", "message": {"role": "user", "content": []}}):
+        last_row(row)
+        c.tool_call()                                          # each stop judged afresh, not yielded on a streak
+        assert "1.11: " in c.stop("Waiting on the worker.", extra={"background_tasks": teammate}), row
+    last_row({"type": "user", "toolDenialKind": "permission-rule", "message": {"role": "user", "content": []}})
+    assert c.stop("Waiting on the worker.", extra={"background_tasks": teammate}) == ""
     last_row({"type": "api-request"})
     old = 1_000_000_000
     os.utime(stem + ".jsonl", (old, old))                      # a worker that died stops writing
