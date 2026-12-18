@@ -59,7 +59,7 @@ Bash function `claude()` in claude-isolation.sh runs:
    ├─ _ccage_bootstrap_dir "$CLAUDE_CONFIG_DIR" "$PWD":
    │     ├─ mkdir -p
    │     ├─ Write .owning_path if absent
-   │     └─ Patch hasCompletedOnboarding=true into .claude.json (unless opt-out)
+   │     └─ Patch the first-run flags into .claude.json (unless opt-out)
    │     └─ _ccage_share_dirs (if CCAGE_SHARE_FROM set)
    │
    ├─ _ccage_write_signore (unless opt-out): writes baseline .claudesignore if missing

@@ -84,7 +84,7 @@ Every setting is an environment variable with the default shown. Set them before
 | `CCAGE_KEEP_ATTRIBUTION=1` | off | Leave `CLAUDE_CODE_ATTRIBUTION_HEADER` alone (ccage otherwise sets it to `0`) |
 | `CCAGE_KEEP_AUTOUPDATER=1` | off | Leave `DISABLE_AUTOUPDATER` alone (ccage otherwise sets it to `1`) |
 | `CCAGE_NO_AUTO_SIGNORE=1` | off | Do not create a baseline `.claudesignore` |
-| `CCAGE_NO_ONBOARDING_PATCH=1` | off | Do not pre-set `hasCompletedOnboarding` |
+| `CCAGE_NO_ONBOARDING_PATCH=1` | off | Do not pre-set the first-run flags (`hasCompletedOnboarding`, `hasCompletedClaudeInChromeOnboarding`) |
 | `CCAGE_NO_RESUME_PROMPT=1` | off | Skip the cost prompt for `claude -r` and `claude -c` |
 | `CCAGE_RESUME_PROMPT_MIN_USD` | `0.25` | Estimated rewrite cost (dollars) below which the prompt is skipped |
 | `CCAGE_SHARE_FROM` | unset | Master dir whose `commands`, `agents`, `skills` and `rules` are symlinked into each cage, and whose `CLAUDE.md` is imported |
@@ -158,7 +158,7 @@ Setting `CLAUDE_CONFIG_DIR` by hand for every `cd` fixes all of this, and ccage 
 1. Computes a config dir from `$PWD`: `~/.claude-<basename>` by default.
 2. Appends an 8-character hash of the full path when two different paths share a basename.
 3. Writes a `.owning_path` marker the first time a dir is used, so a later call from another path takes the hash fallback instead of silently sharing.
-4. Pre-sets `hasCompletedOnboarding` on a fresh config dir, so credentials held elsewhere are not followed by the login flow.
+4. Pre-sets `hasCompletedOnboarding` and `hasCompletedClaudeInChromeOnboarding`, so neither the login flow nor the Claude in Chrome introduction holds up a launch.
 5. Drops a baseline `.claudesignore` in any repo without one, which keeps `node_modules`, virtualenvs and build output out of the context window.
 6. Exports `CLAUDE_CODE_ATTRIBUTION_HEADER=0`. Claude Code otherwise sends an `x-anthropic-billing-header` containing a `cch=<hash>` that rotates per request and destabilises prompt-cache keys. Mechanism: [claude-code-router PR #1220](https://github.com/musistudio/claude-code-router/pull/1220), [cc-switch issue #2025](https://github.com/farion1231/cc-switch/issues/2025). This is one cache-invalidation source among several. [anthropics/claude-code#40652](https://github.com/anthropics/claude-code/issues/40652) is an adjacent open bug that ccage does not fix, and [claude-code-cache-fix](https://github.com/cnighswonger/claude-code-cache-fix) is complementary.
 7. Exports `DISABLE_AUTOUPDATER=1`, because parallel sessions racing on a self-update can corrupt the install. Bump the CLI manually.

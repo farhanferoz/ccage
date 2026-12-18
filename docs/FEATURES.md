@@ -29,7 +29,12 @@ Each `$PWD` resolves to a distinct config dir. Keying rules, in order:
 
 ## Onboarding-flag patch [shipped]
 
-On first use of a config dir, ccage writes `{"hasCompletedOnboarding": true}` into `<config-dir>/.claude.json` so the user isn't dropped into the login flow when valid credentials exist elsewhere. If the file already exists and is missing the flag, ccage uses `python3` to add it while preserving other keys.
+At every launch ccage makes sure `<config-dir>/.claude.json` carries two first-run flags, each of which skips a screen that waits for Enter and so stops a session started with nobody at the terminal:
+
+- `hasCompletedOnboarding`: the login flow, which otherwise appears even when valid credentials exist elsewhere.
+- `hasCompletedClaudeInChromeOnboarding`: the Claude in Chrome introduction.
+
+Only a missing flag is added (with `python3`); other keys, and a flag you set to `false`, are kept. A file that does not parse is left alone.
 
 ### Opt-out
 - `CCAGE_NO_ONBOARDING_PATCH=1` — never touch `.claude.json`.
@@ -882,7 +887,6 @@ Every duration, window, cap and count the tools use is a variable with today's v
 | `CCAGE_AUTOCK_INIT_READY_POLL_S` | `0.5` | Slice (s) of each wait for the TUI ready marker before the kickoff prompt. |
 | `CCAGE_AUTOCK_INIT_PAINT_SETTLE` | `1.0` | Seconds to let the first frame finish painting before the kickoff prompt. |
 | `CCAGE_AUTOCK_SCAN_WINDOW_S` | `60` | Seconds from launch during which the bypass screen is looked for. |
-| `CCAGE_AUTOCK_READY_SLACK_S` | `5.0` | Seconds added to `CCAGE_AUTOCK_INIT_DELAY` for the ready-marker scan window. |
 | `CCAGE_AUTOCK_SCAN_BUF_BYTES` | `4096` | ANSI-stripped output bytes kept for matching the bypass screen and ready marker. |
 
 ### `ccage-watch` (`CCAGE_WATCH_*`)

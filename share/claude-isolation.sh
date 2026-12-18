@@ -12,7 +12,7 @@
 #   CCAGE_KEEP_ATTRIBUTION=1     — don't touch CLAUDE_CODE_ATTRIBUTION_HEADER
 #   CCAGE_KEEP_AUTOUPDATER=1     — don't touch DISABLE_AUTOUPDATER
 #   CCAGE_NO_AUTO_SIGNORE=1      — don't create a baseline .claudesignore
-#   CCAGE_NO_ONBOARDING_PATCH=1  — don't pre-set hasCompletedOnboarding
+#   CCAGE_NO_ONBOARDING_PATCH=1  — don't pre-set the first-run flags
 #
 # Config:
 #   CCAGE_ROOT                   — parent dir for isolated configs (default: $HOME)
@@ -119,24 +119,35 @@ _ccage_config_dir_for() {
     printf '%s\n' "$candidate"
 }
 
-# ---- patch hasCompletedOnboarding into an existing .claude.json ----
+# ---- pre-set the first-run flags in a cage's .claude.json ----
+# Each flag skips a screen that waits for Enter, which stops a session started with
+# nobody at the terminal: the login flow, and the Claude in Chrome introduction
+# (2026-12-18). Only a missing flag is added; a flag the user set to false stays.
+# A .claude.json that does not parse is left alone: another session may be writing it.
 _ccage_patch_onboarding() {
     local cj="$1"
     if [ ! -f "$cj" ]; then
-        printf '%s\n' '{"hasCompletedOnboarding":true}' > "$cj" 2>/dev/null
+        printf '%s\n' '{"hasCompletedOnboarding":true,"hasCompletedClaudeInChromeOnboarding":true}' > "$cj" 2>/dev/null
         return
     fi
-    if ! grep -q '"hasCompletedOnboarding"' "$cj" 2>/dev/null; then
+    if ! grep -q '"hasCompletedOnboarding"' "$cj" 2>/dev/null ||
+       ! grep -q '"hasCompletedClaudeInChromeOnboarding"' "$cj" 2>/dev/null; then
         command -v python3 >/dev/null 2>&1 || return 0
         python3 - "$cj" <<'PY' 2>/dev/null || true
-import json, sys
-p = sys.argv[1]
+import json, os, shutil, sys, tempfile
+p = os.path.realpath(sys.argv[1])
+with open(p, encoding="utf-8") as f: text = f.read()
+d = json.loads(text) if text.strip() else {}
+for flag in ("hasCompletedOnboarding", "hasCompletedClaudeInChromeOnboarding"):
+    d.setdefault(flag, True)
+fd, tmp = tempfile.mkstemp(prefix=".claude.json.", dir=os.path.dirname(p))
 try:
-    with open(p) as f: d = json.load(f)
-except Exception:
-    d = {}
-d["hasCompletedOnboarding"] = True
-with open(p, "w") as f: json.dump(d, f, indent=2)
+    with os.fdopen(fd, "w", encoding="utf-8") as f: json.dump(d, f, indent=2, ensure_ascii=False)
+    shutil.copymode(p, tmp)
+    os.replace(tmp, p)
+except BaseException:
+    os.unlink(tmp)
+    raise
 PY
     fi
 }

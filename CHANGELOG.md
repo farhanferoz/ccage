@@ -4,6 +4,16 @@ All notable changes to ccage. Format follows [Keep a Changelog](https://keepacha
 
 ## [Unreleased]
 
+### Fixed
+
+- **The Claude in Chrome introduction no longer holds up a launch.** It waits for Enter, so a session started with nobody at the terminal stopped there (2026-12-18). ccage now pre-sets `hasCompletedClaudeInChromeOnboarding` in every cage at launch, beside `hasCompletedOnboarding` and with the same opt-out (`CCAGE_NO_ONBOARDING_PATCH=1`).
+- **Adding a first-run flag cannot damage `.claude.json`.** A file that did not parse was replaced by one holding only the flag; it is now left alone, and the write is atomic and keeps the file's mode.
+- **`ccage-auto` notices the prompt however late it appears.** It looked for 60 seconds, so a start-up screen left open longer kept every `--say` held (`tui_not_ready`) for the rest of the session. A prompt not drawn within `CCAGE_AUTOCK_INIT_DELAY` is now logged.
+
+### Removed
+
+- `CCAGE_AUTOCK_READY_SLACK_S`: there is no longer a window for it to extend.
+
 ## [0.31.2] — 2026-12-18
 
 Patch: "checkpoint final" in your own words marks the session done, install.sh keeps hand-edited copies, and two stop-guard fixes.

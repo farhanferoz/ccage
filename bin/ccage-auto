@@ -443,11 +443,9 @@ EXIT_POLL_S = _num(os.environ.get("CCAGE_AUTOCK_EXIT_POLL_S"), 0.2)
 BYPASS_KEY_DELAY = _num(os.environ.get("CCAGE_AUTOCK_BYPASS_KEY_DELAY"), 0.3)
 INIT_READY_POLL_S = _num(os.environ.get("CCAGE_AUTOCK_INIT_READY_POLL_S"), 0.5)
 INIT_PAINT_SETTLE = _num(os.environ.get("CCAGE_AUTOCK_INIT_PAINT_SETTLE"), 1.0)
-# Screen scanning at startup: seconds the bypass screen is looked for, the slack
-# added to CCAGE_AUTOCK_INIT_DELAY for the ready marker, and the ANSI-stripped
-# bytes kept for matching.
+# Screen scanning at startup: seconds the bypass screen is looked for, and the
+# ANSI-stripped bytes kept for matching.
 SCAN_WINDOW_S = _num(os.environ.get("CCAGE_AUTOCK_SCAN_WINDOW_S"), 60)
-READY_SLACK_S = _num(os.environ.get("CCAGE_AUTOCK_READY_SLACK_S"), 5.0)
 SCAN_BUF_BYTES = int(_num(os.environ.get("CCAGE_AUTOCK_SCAN_BUF_BYTES"), 4096))
 # The TUI lays words out with cursor-move escapes rather than spaces, so once the
 # escapes are stripped the screen text has NO spaces in it at all. Screen matching
@@ -3491,8 +3489,14 @@ class Watcher:
             while not self.stop and not self._inject(Inject.INIT, cfg.init_prompt):
                 self.gate.tick()                   # the hold record keeps its heartbeat
                 time.sleep(cfg.poll)
+        prompt_late = False
         while not self.stop:
             time.sleep(cfg.poll)
+            if not prompt_late and not self.tui_ready.is_set() \
+               and time.time() - self.start_time > cfg.init_delay:
+                prompt_late = True
+                self._log("prompt not drawn %.0fs after launch: a start-up screen is probably "
+                          "waiting for a key in this session's terminal" % cfg.init_delay)
             # Every poll refreshes the hold record, whichever branch below `continue`s
             # first (the stand-down CLEARING branch did, and the record went stale).
             self.gate.tick()
@@ -4122,12 +4126,12 @@ def run_proxy(cfg, cwd, sdir, logpath):
                     break
                 os.write(1, data)
                 # Scan only while something still needs detecting: the bypass
-                # screen (60s window) or TUI readiness (until found or the
-                # kickoff ceiling + slack lapses) — never for the whole session.
+                # screen (60s window) or TUI readiness. Readiness has no time limit:
+                # a start-up screen can wait for a person for any length of time, and
+                # a limit left every later --say held for the whole session (2026-12-18).
                 elapsed = time.time() - started
                 scan_window = elapsed < SCAN_WINDOW_S
-                ready_window = elapsed < max(SCAN_WINDOW_S, cfg.init_delay + READY_SLACK_S)
-                if (not watcher.tui_ready.is_set() and ready_window) or (not bypass_done and scan_window):
+                if not watcher.tui_ready.is_set() or (not bypass_done and scan_window):
                     out_buf = ANSI.sub(b"", out_buf + data)[-SCAN_BUF_BYTES:]
                     # Match the screen's distinctive title AND its accept-option
                     # label, not the bare words "Bypass"/"accept" — those occur in

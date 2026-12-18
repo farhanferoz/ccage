@@ -1569,6 +1569,32 @@ PY
     ! grep -q "soft threshold hit" "$CAGE/ccage-autock.log" 2>/dev/null
 }
 
+# 2026-12-18: the Claude in Chrome introduction waited for Enter past the old scan
+# window, readiness was never noticed, and --say stayed held for the whole session.
+@test "a start-up screen that outlasts the scan window is reported, then the prompt is still noticed" {
+    cat > "$BATS_TEST_TMPDIR/slowstart.py" <<'PY'
+import os, sys, time
+log = sys.argv[1]
+def wait_for(text):
+    end = time.time() + 15
+    while time.time() < end:
+        if os.path.exists(log) and text in open(log, encoding="utf-8").read():
+            return
+        time.sleep(0.05)
+print("Claude in Chrome - enter to continue", flush=True)
+wait_for("prompt not drawn")
+print("\u276f ", flush=True)
+wait_for("TUI ready-marker seen")
+PY
+    run bash -c "cd '$REPO' && PYTHONIOENCODING=utf-8 \
+        CCAGE_AUTOCK_EXEC='python3 \"$BATS_TEST_TMPDIR/slowstart.py\" \"$CAGE/ccage-autock.log\"' \
+        CCAGE_AUTOCK_INIT_DELAY=0.2 CCAGE_AUTOCK_SCAN_WINDOW_S=0.2 \
+        '$AUTO' --poll 1 </dev/null"
+    [ "$status" -eq 0 ]
+    grep -q "prompt not drawn" "$CAGE/ccage-autock.log"
+    grep -q "TUI ready-marker seen" "$CAGE/ccage-autock.log"
+}
+
 @test "status: launch command includes --no-chrome by default" {
     run bash -c "cd '$REPO' && '$AUTO' --status"
     [ "$status" -eq 0 ]
