@@ -352,6 +352,22 @@ def test_an_old_say_waits_for_the_first_prompt_and_says_so(rig):
     assert rig.w._deliver_say() is True
 
 
+def test_a_prompt_from_the_phone_counts_as_the_first_prompt(rig):
+    """It never passes this terminal, so no Enter is seen (2026-12-18: a resumed session
+    driven from the phone held a message, and the request to close it, all day)."""
+    _queue_say(rig, age=200_000)
+
+    def answer(at):
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(at))
+        with open(rig.transcript, "a") as f:
+            f.write(json.dumps({"type": "assistant", "timestamp": stamp}) + "\n")
+
+    answer(rig.w.start_time - 60)                        # a resumed transcript's old answer
+    assert rig.w._deliver_say() is False
+    answer(rig.w.start_time + 60)
+    assert rig.w._deliver_say() is True
+
+
 def test_say_over_a_stale_draft_goes_by_default_and_waits_when_the_kind_is_removed(rig):
     """The keystroke view cannot see a line deleted by hand, so a --say that waited
     for Enter sat two hours behind an empty box (2026-12-17). By default it stashes

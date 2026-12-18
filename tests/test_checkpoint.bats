@@ -288,6 +288,18 @@ repo_git() { git -C "$REPO" -c user.name=t -c user.email=t@example.invalid "$@";
     [ "$status" -eq 0 ]
 }
 
+@test "a slot's done marker is its own: the main session's stays apart" {
+    ( cd "$REPO" && git init -q )
+    in_repo bash "$HELPER" mark-done
+    CCAGE_SLOT=bg run in_repo bash "$HELPER" mark-done
+    [ "$status" -eq 0 ]
+    [ -f "$REPO/.ccage-session-done.bg" ]
+    grep -qxF '.ccage-session-done.bg' "$REPO/.git/info/exclude"
+    CCAGE_SLOT=bg run in_repo bash "$HELPER" clear-done
+    [ ! -e "$REPO/.ccage-session-done.bg" ]
+    [ -f "$REPO/.ccage-session-done" ]
+}
+
 @test "mark-done outside a git repo: writes the marker, no crash, no exclude" {
     run in_repo bash "$HELPER" mark-done
     [ "$status" -eq 0 ]

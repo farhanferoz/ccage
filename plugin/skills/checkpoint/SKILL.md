@@ -667,8 +667,8 @@ if and only if the last checkpoint was a `--final`.
 
 You never write or delete this file by hand — §3 step 8 calls
 `checkpoint-init.sh mark-done` / `clear-done`, which also keeps it out of git. It
-is deliberately **not** slot-scoped: it's a coarse per-directory "helpers may stand
-down" signal, and one fixed name keeps every consumer trivially simple.
+is slot-scoped like RESUME (`.ccage-session-done.<slot>` under `CCAGE_SLOT`), so
+finishing one session does not close another one open in the same folder.
 
 **When to reach for `--final`:** the session's actual task is done and you're
 winding down — the human is wrapping up for the day, or an autonomous `ccage-auto`

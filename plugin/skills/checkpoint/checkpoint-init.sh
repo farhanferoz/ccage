@@ -29,11 +29,6 @@ set -u
 
 cmd="${1:-paths}"
 
-# The done-marker is intentionally NOT slot-scoped: it is a coarse per-directory
-# "helpers may stand down" signal, and keeping one fixed name keeps every
-# consumer (this script, the SessionStart hook, ccage-auto) trivially simple.
-marker=".ccage-session-done"
-
 # ---- slot-aware filenames (component G), mirroring the wrapper's validation ---
 slot=""
 case "${CCAGE_SLOT:-}" in
@@ -42,6 +37,8 @@ case "${CCAGE_SLOT:-}" in
     *)                slot=".${CCAGE_SLOT}" ;;
 esac
 resume="RESUME${slot}.md"
+# One per slot too: with one name per folder, finishing one session closed its sibling (2026-12-18).
+marker=".ccage-session-done${slot}"
 # File names are a format fact: the personal log, and the name it had before.
 history="HISTORY${slot}.md"
 legacy_history="CHANGELOG${slot}.md"

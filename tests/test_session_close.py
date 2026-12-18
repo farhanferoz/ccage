@@ -294,6 +294,112 @@ def test_sighup_kills_a_subshell_launcher_that_sigterm_cannot(tmp_path):
         os.close(fd)
 
 
+@pytest.mark.parametrize("second_hangup", ["exits", "ignored"])
+def test_close_session_ends_a_claude_left_stopped_by_its_shells_death(tmp_path, monkeypatch, second_hangup):
+    """2026-12-18: the shell died on SIGHUP, claude stopped instead, and the close
+    was logged as done while claude held the pty open for good."""
+    import pty
+
+    pidfile = tmp_path / "claude.pid"
+    target = tmp_path / "target"
+    target.write_text(
+        "#!/usr/bin/env python3\n"
+        "import os, signal, sys, time\n"
+        "first = []\n"
+        "def hup(*_):\n"
+        "    first.append(time.monotonic())\n"
+        # The shell and the kernel both hang up at once; ours comes a full grace later.
+        f"    if {second_hangup == 'exits'} and time.monotonic() - first[0] > 0.5:\n"
+        "        os._exit(0)\n"
+        "signal.signal(signal.SIGHUP, hup)\n"
+        f"open({str(pidfile)!r} + '.tmp', 'w').write(str(os.getpid()))\n"
+        f"os.rename({str(pidfile)!r} + '.tmp', {str(pidfile)!r})\n"
+        "while True:\n"
+        "    if first: os.kill(os.getpid(), signal.SIGSTOP)\n"
+        "    time.sleep(0.05)\n")
+    target.chmod(0o755)
+    monkeypatch.setattr(AUTO, "EXIT_GRACE", 0.1)
+    monkeypatch.setattr(AUTO, "EXIT_KILL_GRACE", 1.0)
+    pid, fd = pty.fork()
+    if pid == 0:
+        try:
+            os.execv("/bin/bash", ["/bin/bash", "--norc", "-ic", f"( : hook; {target} ); true"])
+        finally:
+            os._exit(127)
+    claude = None
+    try:
+        deadline = time.time() + 15
+        while not pidfile.exists() and time.time() < deadline:
+            time.sleep(0.05)
+        claude = int(pidfile.read_text())
+        rw = RecordingWatcher(tmp_path)
+        rw.w.pid, rw.w.fd = pid, fd
+        monkeypatch.setattr(rw.w, "_clean_input", lambda: None)
+        rw.w._close_session()
+        assert not _runs(claude), rw.logs
+        assert any("SIGHUP to its group" in line for line in rw.logs)
+        assert any("SIGKILL to its group" in line for line in rw.logs) is (second_hangup == "ignored")
+    finally:
+        for left in (pid, claude):
+            if left:
+                try:
+                    os.kill(left, signal.SIGKILL)
+                except OSError:
+                    pass
+        os.close(fd)
+
+
+def test_close_never_signals_the_watchers_own_group_or_one_already_gone(tmp_path, monkeypatch):
+    rw = RecordingWatcher(tmp_path)
+    monkeypatch.setattr(AUTO.os, "tcgetpgrp", lambda fd: os.getpgrp())
+    assert rw.w._foreground_group() is None
+    gone = subprocess.Popen(["true"], start_new_session=True)
+    gone.wait()
+    sent = []
+    real = os.killpg
+    monkeypatch.setattr(AUTO.os, "killpg", lambda g, sig: sent.append(sig) if sig else real(g, sig))
+    rw.w._end_group(None)
+    rw.w._end_group(gone.pid)
+    assert sent == []
+
+
+def test_close_on_exit_still_ends_a_claude_left_behind(tmp_path, monkeypatch):
+    """The shell can go within the first wait while claude stays, in the shell's own group."""
+    monkeypatch.setattr(AUTO, "EXIT_KILL_GRACE", 0.5)
+    left = subprocess.Popen(["sleep", "60"], start_new_session=True)
+    threading.Thread(target=left.wait, daemon=True).start()
+    rw = RecordingWatcher(tmp_path)
+    rw.w.pid = left.pid
+    monkeypatch.setattr(AUTO.os, "tcgetpgrp", lambda fd: left.pid)
+    monkeypatch.setattr(rw.w, "_clean_input", lambda: None)
+    monkeypatch.setattr(rw.w, "_await_exit", lambda t: True)
+    try:
+        rw.w._close_session()
+        assert not _runs(left.pid), rw.logs
+    finally:
+        if left.poll() is None:
+            left.kill()
+
+
+def test_the_done_marker_of_one_slot_is_not_anothers(tmp_path, monkeypatch):
+    """2026-12-18: finishing a folder's main session closed the slot session beside it."""
+    slots = {"": ".ccage-session-done", "bg": ".ccage-session-done.bg", "two": ".ccage-session-done.two"}
+    for done, marker in slots.items():
+        (tmp_path / marker).touch()
+        for slot in slots:
+            monkeypatch.setenv("CCAGE_SLOT", slot)
+            assert (AUTO.session_done_mtime(str(tmp_path)) > 0) is (slot == done), (done, slot)
+        (tmp_path / marker).unlink()
+
+
+def _runs(pid):
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    return True
+
+
 # --------------------------------------------------------------------------
 # done-marker grace: the close must not cut off the turn that wrote the marker
 # --------------------------------------------------------------------------

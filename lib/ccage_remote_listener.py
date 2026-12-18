@@ -33,11 +33,17 @@ STOOD_DOWN = 4  # `serve`'s exit code for it; the service is not restarted on th
 CHANGE_LOOK_S = 0.2  # between two looks at the folder, only while a check is already waiting
 SESSION_ARG = "--sdk-url"  # fact: an argument only the listener's own sessions carry
 
+SESSION_DONE_MARKER = ".ccage-session-done"  # and ".<slot>": ccage-auto's session_done_marker()
 CLOSE_REQUEST = (
     "The owner archived this session's phone card, which means: close this session. "
-    "Run /checkpoint now (a plain checkpoint), then run `touch .ccage-session-done` in the "
+    "Run /checkpoint now (a plain checkpoint), then run `touch {marker}` in the "
     "project folder and stop; ccage-auto closes the session once the turn is quiet."
 )
+
+
+def close_request(slug: str, project_dir: Path) -> str:
+    slot = remote.slot_of(slug, project_dir)
+    return CLOSE_REQUEST.format(marker=SESSION_DONE_MARKER + (f".{slot}" if slot else ""))
 
 
 # ---- check: one step towards the right state ----------------------------------------------
@@ -161,7 +167,7 @@ def check(
         if not can_close(session.pid):
             # A request would wait for the next ccage-auto session here, and close that one.
             remote.log(settings, "close-not-possible", f"slug={slug} pid={session.pid} is not under ccage-auto")
-        elif not send(slug, project_dir, CLOSE_REQUEST):
+        elif not send(slug, project_dir, close_request(slug, project_dir)):
             remote.log(settings, "close-not-sent", f"slug={slug} another message is waiting")
             return Next.AGAIN
         else:

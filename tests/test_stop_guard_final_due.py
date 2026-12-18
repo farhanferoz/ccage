@@ -85,10 +85,11 @@ def run(plan, tasks, reply=REPLY_WAIT, marker=False, serial_gate=False, transcri
                 os.utime(mark, (now - injected_ago, now - injected_ago))
         with open(os.path.join(project, "plan.md"), "w") as f:
             f.write(plan)
-        with open(os.path.join(project, "RESUME.md"), "w") as f:
+        slot = (extra_env or {}).get("CCAGE_SLOT", "")
+        with open(os.path.join(project, f"RESUME.{slot}.md" if slot else "RESUME.md"), "w") as f:
             f.write("# RESUME\n\n### Plan\n- `plan.md` - the plan.\n\n## Next\n")
         if marker:
-            open(os.path.join(project, ".ccage-session-done"), "w").close()
+            open(os.path.join(project, marker if isinstance(marker, str) else ".ccage-session-done"), "w").close()
         if serial_gate:
             gate_dir = os.path.join(tmp, "projects", re.sub(r"[^A-Za-z0-9]", "-", project), "s-final-due")
             os.makedirs(gate_dir)
@@ -133,6 +134,12 @@ def test_final_due(name, plan, tasks, reply, marker, gate, expect, must):
     got, out = run(plan, tasks, reply, marker, gate)
     assert got == expect, name
     assert must is None or must in out, name
+
+
+@pytest.mark.parametrize("marker, due", [(".ccage-session-done", True), (".ccage-session-done.bg", False)])
+def test_final_due_reads_this_slots_marker_only(marker, due):
+    got, _ = run(PLAN_JOBS, [WAITER], marker=marker, extra_env={"CCAGE_SLOT": "bg"})
+    assert got == due
 
 
 # ---- who counts as present: the reader behind trigger 7's "the owner has not typed recently" ----

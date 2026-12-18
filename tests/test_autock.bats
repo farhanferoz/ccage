@@ -851,6 +851,20 @@ PY
     cap_has "b'/exit'"                              # closed claude session
 }
 
+@test "another session finishing in the same folder does not close this slot's session" {
+    # 2026-12-18: the folder's main session marked itself done and the slot session beside
+    # it was closed with questions to its user open. The fake writes the main session's marker.
+    export CCAGE_SLOT=bg FAKE_DONE_LINGER=6
+    CAGE="$CCAGE_ROOT/.claude-repo--bg" SDIR="$CCAGE_ROOT/.claude-repo--bg/projects/$SLUG"
+    mkdir -p "$SDIR"
+    drive done "--soft 10 --hard 90 --poll 1"
+    [ "$status" -eq 0 ]
+    cap_has "b'auto-checkpoint'"                    # the watcher is running and typing
+    [ -f "$REPO/.ccage-session-done" ]
+    ! cap_has "b'/exit'"
+    ! grep -q "session marked done" "$CAGE/ccage-autock.log"
+}
+
 @test "a --final completion marker with --no-exit-on-done does not type /exit" {
     drive done "--no-exit-on-done --soft 10 --hard 90 --poll 1"
     [ "$status" -eq 0 ]

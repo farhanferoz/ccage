@@ -199,7 +199,7 @@ def test_archiving_the_card_asks_the_session_to_close_once(project):
     for _ in range(3):
         assert project.check() is Next.DONE
     assert project.asked == ["session_1"]
-    assert project.said == [listener_side.CLOSE_REQUEST]
+    assert project.said == [listener_side.close_request("proj", project.cage)]
 
 
 @pytest.mark.parametrize("state", [CardState.LIVE, CardState.UNKNOWN])
@@ -300,7 +300,7 @@ def test_change_during_a_check_is_looked_at_because_systemd_drops_it(project):
 
     assert listener_side.settle(project.settings, project.cage, step) is Next.DONE
     assert len(looks) == 2
-    assert project.said == [listener_side.CLOSE_REQUEST]
+    assert project.said == [listener_side.close_request("proj", project.cage)]
 
 
 # ---- run_listener: real processes ----------------------------------------------------------
@@ -406,3 +406,9 @@ def test_serve_replaces_an_archived_card_at_once_and_retries_a_refusal(project):
 def test_serve_does_not_spin_when_a_card_ends_as_soon_as_it_appears(project):
     _, waits = serve(project, [(Ended.SESSION_ENDED, 0), (Ended.EXITED, 0)], lasted_s=1.0)
     assert waits == [project.settings.settle_s]
+
+
+def test_the_close_request_names_the_marker_of_its_own_slot():
+    folder = Path("/x/proj")
+    assert "`touch .ccage-session-done`" in listener_side.close_request("proj", folder)
+    assert "`touch .ccage-session-done.bg`" in listener_side.close_request("proj--bg", folder)

@@ -4,6 +4,12 @@ All notable changes to ccage. Format follows [Keep a Changelog](https://keepacha
 
 ## [Unreleased]
 
+### Fixed
+
+- **A session driven only from the phone receives its waiting `--say` messages, and closes when its card is archived.** A message queued before a session started waits for the first prompt, and only an Enter typed at the terminal counted as one. In a session resumed at the terminal and then used from the phone the message waited all day, and the close request behind it was refused, so archiving the card did nothing (2026-12-18). An answer from Claude since the start now counts as well.
+- **Closing a session ends Claude itself, not only the shell around it.** When `/exit` is not taken in time `ccage-auto` hangs up the shell, and once Claude was left stopped there: the close was logged as done, `ccage-auto` never returned and the phone card did not come back (2026-12-18). What outlives the shell is now hung up, woken, and killed if it still stays.
+- **Finishing one session no longer closes another in the same folder.** `/checkpoint --final` and an archived phone card wrote one `.ccage-session-done` per folder, so a second session there, in its own slot, closed as well, with questions to its user still open (2026-12-18). The marker is now per slot, `.ccage-session-done.<slot>`, like RESUME. A slot session started before this update still reads the old name, so restart it once: until then finishing it or archiving its card does not close it, and its neighbour finishing still does.
+
 ## [0.32.1] — 2026-12-18
 
 Patch: a restored phone card is archived again by the next terminal session.

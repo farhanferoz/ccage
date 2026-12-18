@@ -1025,6 +1025,25 @@ def latest_usage(path):
     return None, None
 
 
+def replied_since(path, since):
+    """Has Claude answered in this transcript at or after `since` (epoch seconds)?
+
+    Reads the row's own time, not the file's: `--resume` appends to a transcript
+    full of an earlier session's answers."""
+    for line in reversed(_tail(path)):
+        if b'"assistant"' not in line:
+            continue
+        try:
+            row = json.loads(line)
+            if row.get("type") != "assistant":
+                continue
+            at = datetime.datetime.fromisoformat(row["timestamp"].replace("Z", "+00:00"))
+        except (ValueError, AttributeError, KeyError):
+            continue
+        return at.timestamp() >= since
+    return False
+
+
 class CacheTier(str, enum.Enum):
     """Which prompt-cache lifetime the session's own writes landed in."""
     HOUR = "1h"
@@ -1171,14 +1190,18 @@ def read_weekly_state(config_dir, now=None):
 
 
 # The completion marker written by `/checkpoint --final` (see the checkpoint
-# skill). Deliberately a single fixed name, not slot-scoped: a coarse
-# "the session's work is done, helpers may stand down" signal for this directory.
+# skill), one per slot, like RESUME: two sessions can share a folder, and with one
+# shared name finishing one closed the other too (2026-12-18).
 SESSION_DONE_MARKER = ".ccage-session-done"
 
 
+def session_done_marker():
+    return SESSION_DONE_MARKER + slot_suffix()
+
+
 def session_done_mtime(cwd):
-    """mtime of the .ccage-session-done marker in cwd, or 0 if absent."""
-    p = os.path.join(cwd, SESSION_DONE_MARKER)
+    """mtime of this slot's completion marker in cwd, or 0 if absent."""
+    p = os.path.join(cwd, session_done_marker())
     try:
         return os.path.getmtime(p)
     except OSError:
@@ -1381,6 +1404,7 @@ def write_watcher_pidfile(cwd, pid):
     if not _atomic_write_text(path, text, tmp=tmp):
         return
     _git_exclude(cwd, WATCHER_PIDFILE_GLOB)
+    _git_exclude(cwd, session_done_marker())      # a close request has it written by hand
     _sweep_dead_watcher_pidfiles(cwd, pid)
 
 
@@ -2474,15 +2498,23 @@ class Watcher:
 
         These are facts about the session, not the prompt box: the box is the
         gate's (a draft). The first prompt is waited for so an old message never
-        answers a start-up dialog or joins the user's first message."""
+        answers a start-up dialog or joins the user's first message. A prompt sent
+        from the phone never passes this terminal, so an answer from Claude counts
+        as well as an Enter (2026-12-18: a resumed session driven from the phone
+        held a message all day, and with it the request to close the session)."""
         if self.state == self.CLEARING:
             return HoldReason.CLEARING
         if not self.tui_ready.is_set():
             return HoldReason.TUI_NOT_READY
-        started = bool(self.cfg.init_prompt) or self.gate.enter_at > 0
-        if queued < self.start_time and not started:
+        if queued < self.start_time and not self._had_first_prompt():
             return HoldReason.FIRST_PROMPT_PENDING
         return None
+
+    def _had_first_prompt(self):
+        if self.cfg.init_prompt or self.gate.enter_at > 0:
+            return True
+        path = active_jsonl(self.sdir, self.start_time)
+        return path is not None and replied_since(path, self.start_time)
 
     def _deliver_say(self):
         """Type the message `ccage-auto --say` queued for this slot, once.
@@ -2715,19 +2747,64 @@ class Watcher:
         every ordinary exit to chase a line whose information ("we escalated") is
         already in the line above it."""
         self._clean_input()
+        group = self._foreground_group()         # unreadable once the pty child is gone
         self._type("/exit", settle=KEY_DELAY, mark=False)
         if self._await_exit(EXIT_GRACE):
             self._log("claude session closed on /exit")
+            self._end_group(group)
             return
         self._log("no exit %gs after /exit — SIGHUP to the pty child" % EXIT_GRACE)
         self._signal(signal.SIGHUP)
         if self._await_exit(EXIT_KILL_GRACE):
             self._log("claude session closed on SIGHUP")
+            self._end_group(group)
             return
         self._log("still alive after SIGHUP — SIGKILL")
         self._signal(signal.SIGKILL)
         if not self._await_exit(EXIT_KILL_GRACE):
             self._log("WARNING: pty child %s survived SIGKILL" % self.pid)
+        self._end_group(group)
+
+    def _foreground_group(self):
+        """The process group claude runs in; None when it cannot be read or is the
+        watcher's own, which must never be signalled."""
+        try:
+            group = os.tcgetpgrp(self.fd)
+        except OSError:
+            return None
+        return group if group > 1 and group != os.getpgrp() else None
+
+    def _end_group(self, group) -> None:
+        """End what outlived the pty child.
+
+        The child's death is not claude's: on 2026-12-18 claude was left STOPPED,
+        holding the pty open, so this process never returned and the phone card never
+        came back. A stopped process acts on a signal only once continued. Nothing to
+        do in the ordinary case, where claude is gone within the first wait."""
+        if group is None or self._await_group_exit(group, EXIT_KILL_GRACE):
+            return
+        for sig in (signal.SIGHUP, signal.SIGKILL):
+            self._log("claude outlived its shell — %s to its group %d" % (sig.name, group))
+            for each in (sig, signal.SIGCONT):
+                with contextlib.suppress(OSError):
+                    os.killpg(group, each)
+            if self._await_group_exit(group, EXIT_KILL_GRACE):
+                return
+        self._log("WARNING: process group %d survived SIGKILL" % group)
+
+    @staticmethod
+    def _await_group_exit(group, timeout) -> bool:
+        deadline = time.time() + timeout
+        while True:
+            try:
+                os.killpg(group, 0)
+            except ProcessLookupError:
+                return True
+            except OSError:
+                return False
+            if time.time() >= deadline:
+                return False
+            time.sleep(EXIT_POLL_S)
 
     def _clear_outcome(self):
         """Where the in-flight /clear stands: CONFIRMED, TIMEOUT or PENDING.
@@ -3433,14 +3510,14 @@ class Watcher:
             # reading the file by hand). Says WHO decided — a human finding
             # this later should not have to guess whether the model ran
             # `/checkpoint --final` or the supervisor closed the loop itself.
-            with open(os.path.join(self.cwd, SESSION_DONE_MARKER), "w") as fh:
+            with open(os.path.join(self.cwd, session_done_marker()), "w") as fh:
                 fh.write("session marked done by ccage-auto's supervisor: %s\n"
                          % datetime.datetime.now(datetime.timezone.utc)
                              .strftime("%Y-%m-%dT%H:%M:%SZ"))
         except OSError:
             return False
         self._log("SUPERVISOR: checkpoint confirmed, nothing running — "
-                  "wrote %s; standing down" % SESSION_DONE_MARKER)
+                  "wrote %s; standing down" % session_done_marker())
         return True
 
     def _transcript_quiet_for(self):
@@ -3554,13 +3631,13 @@ class Watcher:
                         self.sup_driving = False
                 if not cfg.exit_on_done:
                     self._log("session marked done (%s) — standing down; "
-                              "no more nudges/clears" % SESSION_DONE_MARKER)
+                              "no more nudges/clears" % session_done_marker())
                     self.stop = True
                     break
                 if self.done_seen_at == 0.0:
                     self.done_seen_at = time.time()
                     self._log("session marked done (%s) — closing the claude "
-                              "session once the turn goes quiet" % SESSION_DONE_MARKER)
+                              "session once the turn goes quiet" % session_done_marker())
                 # Do NOT close on the very next poll. _close_session leads with an
                 # ESC, which INTERRUPTS a running turn, and the marker is written
                 # part-way through one: the checkpoint skill writes it at step 8

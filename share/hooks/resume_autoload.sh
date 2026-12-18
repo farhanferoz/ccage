@@ -112,7 +112,8 @@ resume="$base/RESUME${slot}.md"
 # working again, so state left over from a previous run would falsely quit or
 # mis-tune today's helpers. Clear both on startup and resume only.
 #
-# BUT both files are scoped to the PROJECT DIRECTORY, not to any one session —
+# BUT both files live in the PROJECT DIRECTORY, not in any one session (the done
+# marker is per slot, the control file is shared by all slots) —
 # and `startup` fires for EVERY new session that starts in that directory, not
 # just a restart of the one ccage-auto is actually watching. Confirmed live
 # 2026-07-20 (see plans/wave2-task6-findings.md): an unrelated second session
@@ -153,8 +154,12 @@ resume="$base/RESUME${slot}.md"
 # unsuffixed name is still read, so a watcher started before an upgrade keeps
 # its protection.
 if [ "$src" = "startup" ] || [ "$src" = "resume" ]; then
-    if [ -f "$base/.ccage-session-done" ] || [ -f "$base/.ccage-autock.conf" ]; then
+    done_marker="$base/.ccage-session-done${slot}"
+    if [ -f "$done_marker" ] || [ -f "$base/.ccage-autock.conf" ]; then
+        # The control file is shared by every slot here; the done marker is this slot's own,
+        # so only a live watcher of the same slot keeps it.
         watcher_elsewhere=0
+        watcher_same_slot=0
         for pidfile in "$base"/.ccage-autock.pid "$base"/.ccage-autock.pid.*; do
             # Unmatched glob stays literal in POSIX sh — the -f test drops it.
             [ -f "$pidfile" ] || continue
@@ -199,11 +204,14 @@ if [ "$src" = "startup" ] || [ "$src" = "resume" ]; then
                 [ "$diff" -le "$start_tolerance" ] || continue
             fi
             watcher_elsewhere=1
-            break
+            # No slot line: a watcher from before the line existed, which may be this slot's.
+            if ! grep -q '^slot=' "$pidfile" || grep -qxF "slot=${slot}" "$pidfile"; then
+                watcher_same_slot=1
+                break
+            fi
         done
-        if [ "$watcher_elsewhere" -eq 0 ]; then
-            rm -f "$base/.ccage-session-done" "$base/.ccage-autock.conf" 2>/dev/null
-        fi
+        [ "$watcher_same_slot" -eq 1 ] || rm -f "$done_marker" 2>/dev/null
+        [ "$watcher_elsewhere" -eq 1 ] || rm -f "$base/.ccage-autock.conf" 2>/dev/null
     fi
 fi
 

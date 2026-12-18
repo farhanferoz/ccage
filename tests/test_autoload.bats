@@ -563,6 +563,19 @@ pidfile_for() {  # pidfile_for PID -- write a liveness record for a real, live p
     [ -e "$REPO/.ccage-autock.conf" ]
 }
 
+@test "a live watcher of another slot keeps the shared control file, not this slot's done marker" {
+    : > "$REPO/.ccage-session-done"
+    : > "$REPO/.ccage-session-done.bg"
+    : > "$REPO/.ccage-autock.conf"
+    pidfile_for "$$"
+    printf 'slot=.bg\n' >> "$REPO/.ccage-autock.pid.$$"
+    run run_hook_src startup
+    [ "$status" -eq 0 ]
+    [ ! -e "$REPO/.ccage-session-done" ]
+    [ -e "$REPO/.ccage-session-done.bg" ]
+    [ -e "$REPO/.ccage-autock.conf" ]
+}
+
 @test "a legacy unsuffixed pidfile (watcher started before the upgrade) still blocks the clear" {
     : > "$REPO/.ccage-session-done"
     local elapsed start

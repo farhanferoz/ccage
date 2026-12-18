@@ -1537,7 +1537,7 @@ def unpushed_vs_ci():
 # (no agent at work, no question to the owner in this reply); the owner has not typed recently (the
 # drill: an owner mid-conversation forbids --final); the reply is not already checkpointing; and no
 # done marker exists. The hold names the drill's steps; a stop with work still running never fires it.
-FINAL_MARKER = ".ccage-session-done"
+FINAL_MARKER = ".ccage-session-done" + SLOT_SUFFIX
 _final_due = (
     reason is None and _boxes and not UNCARRIED and CARRIED_LOG and not asked
     and all(c.split(":", 1)[1].startswith(("job", "after")) for c in CARRIED_LOG)

@@ -166,7 +166,7 @@ the single done-marker check in step 1), no file changes, at most one short
 output line.
 
 1. **Session marked done?** Run one cheap check —
-   `test -e .ccage-session-done && echo done` in the project dir. If it prints
+   `test -e ".ccage-session-done${CCAGE_SLOT:+.$CCAGE_SLOT}" && echo done` in the project dir. If it prints
    `done`, a `/checkpoint --final` has declared the work finished (a signal that
    survives `/clear`), so stop: reply `keep-warm stopped — session marked done.`
    and do **not** reschedule. (The SessionStart hook clears this marker on both
