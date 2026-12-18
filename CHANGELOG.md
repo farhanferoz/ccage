@@ -4,6 +4,10 @@ All notable changes to ccage. Format follows [Keep a Changelog](https://keepacha
 
 ## [Unreleased]
 
+## [0.32.1] — 2026-12-18
+
+Patch: a restored phone card is archived again by the next terminal session.
+
 ### Fixed
 
 - **`ccage remote`: an archived card that was restored is archived again by the next terminal session.** It was remembered as archived for as long as Claude's own file named it, so it stayed on the phone as a second card. The log now says "its last session ended" for a headless card that ended, as a crash looks the same as an archive there.
