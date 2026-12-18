@@ -246,7 +246,8 @@ M1 = "M1 design the mean prior's build"
 def project(tmp_path):
     """The fixture project in tmp_path/proj as a git repository; returns (path, short hash of its commit)."""
     proj = tmp_path / "proj"
-    shutil.copytree(FIXTURE, proj)
+    # `copy`, not the default: it leaves the files' dates behind, and an old checkout is "stale"
+    shutil.copytree(FIXTURE, proj, copy_function=shutil.copy)
     for git in (["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "fixture"]):
         subprocess.run(["git", "-C", str(proj), *git], check=True)
     head = subprocess.run(["git", "-C", str(proj), "rev-parse", "--short=9", "HEAD"], capture_output=True,
