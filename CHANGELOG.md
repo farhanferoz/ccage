@@ -4,6 +4,10 @@ All notable changes to ccage. Format follows [Keep a Changelog](https://keepacha
 
 ## [Unreleased]
 
+## [0.32.2] — 2026-12-18
+
+Patch: archiving a phone card closes its session again when the session was used only from the phone.
+
 ### Fixed
 
 - **A session driven only from the phone receives its waiting `--say` messages, and closes when its card is archived.** A message queued before a session started waits for the first prompt, and only an Enter typed at the terminal counted as one. In a session resumed at the terminal and then used from the phone the message waited all day, and the close request behind it was refused, so archiving the card did nothing (2026-12-18). An answer from Claude since the start now counts as well.
