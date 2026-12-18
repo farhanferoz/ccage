@@ -1,0 +1,19 @@
+# Holds the phone card of ccage project %i while no terminal session does.
+[Unit]
+Description=ccage phone card for %i
+# Sessions may come and go quickly; `serve` itself never spins.
+StartLimitIntervalSec=0
+
+[Service]
+@ENVIRONMENT@
+ExecStart=@CCAGE@ remote serve %i
+KillSignal=SIGINT
+TimeoutStopSec=30
+Restart=always
+RestartSec=30
+# 3: not logged in, so a person has to act first. 4: a terminal session holds the card.
+SuccessExitStatus=4
+RestartPreventExitStatus=3 4
+
+[Install]
+WantedBy=default.target

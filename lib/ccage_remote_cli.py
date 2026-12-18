@@ -1,0 +1,443 @@
+"""`ccage remote`: the command line, the systemd units and the project list."""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import dataclasses
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import ccage_remote as remote
+import ccage_remote_listener as listener_side
+from ccage_remote import Settings
+
+UNITS = ("ccage-remote@.service", "ccage-remote@.path", "ccage-remote-check@.service",
+         "ccage-remote-check-all.service", "ccage-remote-check-all.timer")
+NOT_LOGGED_IN = 3  # the service's RestartPreventExitStatus: a person has to act first
+CONSENT_FLAGS = ("hasCompletedOnboarding", "remoteDialogSeen", "hasUsedRemoteControl")
+
+
+@dataclasses.dataclass(frozen=True)
+class Project:
+    slug: str
+    cage: Path
+    path: Path
+
+
+def unit(slug: str, kind: str = "service") -> str:
+    return f"ccage-remote@{slug}.{kind}"
+
+
+def systemctl(*args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(["systemctl", "--user", *args], capture_output=True, text=True, check=False)
+
+
+class SystemdListener:
+    def __init__(self, settings: Settings) -> None:
+        self._settle_s = settings.settle_s
+
+    def active(self, slug: str) -> bool:
+        state = systemctl("show", "-p", "ActiveState", "--value", unit(slug)).stdout.strip()
+        return state in ("active", "activating", "reloading")
+
+    def lost_card(self, slug: str) -> bool:
+        shown = systemctl("show", "-p", "MainPID", "-p", "ActiveEnterTimestampMonotonic", unit(slug)).stdout
+        values = dict(line.split("=", 1) for line in shown.splitlines() if "=" in line)
+        pid, since_us = int(values.get("MainPID") or 0), int(values.get("ActiveEnterTimestampMonotonic") or 0)
+        settled = since_us > 0 and time.monotonic() - since_us / 1e6 > self._settle_s
+        return pid > 0 and settled and not listener_side.holds_session(pid)
+
+    def start(self, slug: str) -> None:
+        self._do("start", slug)
+
+    def stop(self, slug: str) -> None:
+        self._do("stop", slug)
+
+    @staticmethod
+    def _do(action: str, slug: str) -> None:
+        res = systemctl(action, unit(slug))
+        if res.returncode != 0:
+            raise RuntimeError(f"systemctl --user {action} {unit(slug)}: {res.stderr.strip()}")
+
+
+# ---- projects ------------------------------------------------------------------------------
+
+
+def project(settings: Settings, name: str) -> Project:
+    """The project called `name` (a cage's name, or a folder), from its cage's owner marker."""
+    wanted = Path(name).expanduser().resolve() if name in (".", "..") or "/" in name else None
+    for cage in sorted(settings.cage_root.glob(f"{settings.cage_prefix}*")):
+        slug = cage.name[len(settings.cage_prefix) :]
+        if wanted is None and slug != name:
+            continue
+        with contextlib.suppress(OSError):
+            path = Path((cage / ".owning_path").read_text(encoding="utf-8").strip())
+            if wanted is None or path.resolve() == wanted:
+                if not path.is_dir():
+                    raise ValueError(f"{name}: its folder {path} no longer exists")
+                return Project(slug, cage, path)
+    raise ValueError(f"{name}: no ccage project of that name; run `claude` once in its folder first")
+
+
+def enabled_slugs() -> list[str]:
+    """Every project that is on: the ones whose path unit is enabled."""
+    wants = systemd_dir() / "default.target.wants"
+    head, tail = unit("", "path").split(".")[0], ".path"
+    return sorted(p.name[len(head) : -len(tail)] for p in wants.glob(f"{head}*{tail}"))
+
+
+def logged_in(cage: Path) -> bool:
+    if shutil.which("claude") is None:
+        raise ValueError(f"claude is not on PATH ({os.environ.get('PATH')}): run `ccage remote install` where it is")
+    env = {**os.environ, "CLAUDE_CONFIG_DIR": str(cage)}
+    res = subprocess.run(["claude", "auth", "status"], env=env, capture_output=True, text=True, check=False)
+    try:
+        return bool(json.loads(res.stdout[res.stdout.index("{") :])["loggedIn"])
+    except (ValueError, KeyError):
+        return False
+
+
+def accept_first_run_screens(target: Project) -> None:
+    """Answer the questions the listener would ask at a terminal it does not have."""
+
+    def answer(data: dict[str, Any]) -> None:
+        for flag in CONSENT_FLAGS:
+            data[flag] = True
+        entry = data.setdefault("projects", {}).setdefault(str(target.path), {})
+        entry["hasTrustDialogAccepted"] = True
+
+    _change_json(target.cage / ".claude.json", answer)
+
+
+def publish_terminal_sessions(target: Project) -> None:
+    """Have the project's terminal sessions publish a phone card, unless the user said no."""
+
+    def switch_on(data: dict[str, Any]) -> None:
+        if data.setdefault("remoteControlAtStartup", True) is not True:
+            raise ValueError(
+                f"{target.slug}: remoteControlAtStartup is off in {target.cage / 'settings.json'}, so its terminal "
+                "sessions would have no card; remove that setting first"
+            )
+
+    _change_json(target.cage / "settings.json", switch_on)
+
+
+def _change_json(path: Path, change: Callable[[dict[str, Any]], None]) -> None:
+    """Apply `change` to a cage's JSON file. Raises ValueError, and leaves the file alone, when
+    it does not parse: another session may be writing it."""
+    text = path.read_text(encoding="utf-8") if path.exists() else ""
+    data = json.loads(text) if text.strip() else {}
+    before = json.dumps(data)
+    change(data)
+    if json.dumps(data) == before:
+        return
+    path = path.resolve()
+    fd, tmp = tempfile.mkstemp(prefix=f"{path.name}.", dir=path.parent)  # mode 0600
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, indent=2, ensure_ascii=False)
+        os.replace(tmp, path)
+    except BaseException:
+        os.unlink(tmp)
+        raise
+
+
+# ---- commands --------------------------------------------------------------------------------
+
+
+def listener_argv(settings: Settings, slug: str, shell: str) -> list[str]:
+    """The listener, started through the user's interactive shell as ccage-auto starts Claude,
+    so the cage and everything their shell files set apply."""
+    return [
+        shell, "-ic", 'claude "$@"', shell, "remote-control",
+        "--spawn", "same-dir",
+        "--permission-mode", settings.permission_mode,
+        "--capacity", str(settings.capacity),
+        "--remote-control-session-name-prefix", settings.prefix,
+        "--name", settings.card_name(slug),
+        "--settings", str(session_settings_path(settings)),
+    ]  # fmt: skip
+
+
+def cmd_serve(settings: Settings, args: argparse.Namespace) -> int:
+    target = project(settings, args.project)
+    if not logged_in(target.cage):
+        print(f"not logged in: run `ccage remote login {target.slug}`", file=sys.stderr)
+        return NOT_LOGGED_IN
+    accept_first_run_screens(target)
+    os.environ["CCAGE_SLOT"] = remote.slot_of(target.slug, target.path)  # the shell below picks its cage by it
+    argv = listener_argv(settings, target.slug, os.environ.get("SHELL") or "/bin/sh")
+
+    def echo(line: str) -> None:
+        print(line, flush=True)
+
+    try:
+        return listener_side.serve(
+            settings,
+            target.slug,
+            lambda: listener_side.run_listener(argv, target.path, settings.stop_timeout_s, echo),
+        )
+    except KeyboardInterrupt:  # how the service is stopped
+        return 0
+
+
+def _check(settings: Settings, slug: str, hourly: bool = False) -> listener_side.Next:
+    target = project(settings, slug)
+    return listener_side.settle(
+        settings,
+        target.cage,
+        lambda: listener_side.check(settings, target.slug, target.path, SystemdListener(settings), hourly=hourly),
+    )
+
+
+def cmd_check(settings: Settings, args: argparse.Namespace) -> int:
+    failed = 0
+    for slug in args.projects or enabled_slugs():
+        try:
+            _check(settings, slug, hourly=not args.projects)
+        except (ValueError, RuntimeError) as exc:
+            remote.log(settings, "check-failed", f"slug={slug} {exc}")
+            print(f"ccage remote: {exc}", file=sys.stderr)
+            failed = 1
+    return failed
+
+
+def cmd_yield(settings: Settings, args: argparse.Namespace) -> int:
+    """Before a terminal session: stop the listener, remove its card, print the card's name."""
+    if args.project not in enabled_slugs():
+        return 0
+    target = project(settings, args.project)
+    with remote.project_lock(settings, target.slug):
+        remote.mark_launch(settings, target.slug, args.pid)
+        try:
+            listener = SystemdListener(settings)
+            if listener.active(target.slug):
+                listener.stop(target.slug)
+            remote.remove_listener_cards(settings, target.cage)
+        except BaseException:  # Ctrl-C included: no launch follows
+            remote.clear_launch(settings, target.slug, args.pid)
+            raise
+    remote.log(settings, "yield", f"slug={target.slug} shell={args.pid}")
+    print(settings.card_name(target.slug))
+    return 0
+
+
+def cmd_resume(settings: Settings, args: argparse.Namespace) -> int:
+    """After a terminal session: its launch is over, so the card goes back to the listener."""
+    remote.clear_launch(settings, args.project, args.pid)
+    if args.project in enabled_slugs():
+        _check(settings, args.project)
+    return 0
+
+
+def cmd_handoff(_settings: Settings, _args: argparse.Namespace) -> int:
+    return remote.handoff_hook()
+
+
+def cmd_enable(settings: Settings, args: argparse.Namespace) -> int:
+    if not (systemd_dir() / UNITS[0]).exists():
+        raise ValueError("the units are not installed: run `ccage remote install` first")
+    for name in args.projects:
+        target = project(settings, name)
+        if not re.fullmatch(r"[A-Za-z0-9_.:-]+", target.slug):
+            raise ValueError(f"{target.slug!r}: systemd needs a project name of letters, digits and _ . : - only")
+        if not logged_in(target.cage):
+            raise ValueError(f"{target.slug} is not logged in: run `ccage remote login {target.slug}`")
+        publish_terminal_sessions(target)
+        (target.cage / "sessions").mkdir(exist_ok=True)
+        _must("enable", unit(target.slug), unit(target.slug, "path"))
+        _must("start", unit(target.slug, "path"))
+        _check(settings, target.slug)
+        print(f"on: {target.slug} ({target.path}), card {settings.card_name(target.slug)}")
+    return 0
+
+
+def cmd_disable(settings: Settings, args: argparse.Namespace) -> int:
+    for slug in args.projects:
+        _must("disable", "--now", unit(slug, "path"), unit(slug))
+        remote.remove_listener_cards(settings, settings.cage_dir(slug))
+        print(f"off: {slug}")
+    return 0
+
+
+def cmd_login(settings: Settings, args: argparse.Namespace) -> int:
+    target = project(settings, args.project)
+    shell = os.environ.get("SHELL") or "/bin/sh"
+    env = {**os.environ, "CCAGE_SLOT": remote.slot_of(target.slug, target.path)}
+    return subprocess.run([shell, "-ic", "claude auth login"], cwd=target.path, env=env, check=False).returncode or _back_on(target.slug)
+
+
+def _back_on(slug: str) -> int:
+    """A listener that stopped for want of a login starts again."""
+    if slug in enabled_slugs():
+        _must("restart", unit(slug))
+    return 0
+
+
+def cmd_restart(_settings: Settings, args: argparse.Namespace) -> int:
+    for slug in args.projects:
+        _must("restart", unit(slug))
+    return 0
+
+
+def cmd_logs(_settings: Settings, args: argparse.Namespace) -> int:
+    units = [f"--unit={unit(args.project)}", f"--unit=ccage-remote-check@{args.project}.service"]
+    return subprocess.run(["journalctl", "--user", *units, "-n", str(args.lines)], check=False).returncode
+
+
+def cmd_status(settings: Settings, _args: argparse.Namespace) -> int:
+    slugs = enabled_slugs()
+    if not slugs:
+        print("no project is on; turn one on with `ccage remote enable <project>`")
+        return 0
+    listener = SystemdListener(settings)
+    width = max(map(len, slugs))
+    for slug in slugs:
+        session = remote.live_terminal_session(settings.cage_dir(slug))
+        if session is not None:
+            state = f"terminal session (pid {session.pid})" + ("" if session.card else ", no phone card")
+        elif remote.launch_under_way(settings, slug):
+            state = "terminal session starting; if it stays so, a start-up screen is waiting for a key"
+        else:
+            state = "waiting for a message" if listener.active(slug) else "NO CARD: see `ccage remote logs`"
+        print(f"{slug:{width}}  {state}")
+    print(f"decisions: {settings.state_dir / 'remote.log'}")
+    return 0
+
+
+# ---- installation --------------------------------------------------------------------------------
+
+
+def systemd_dir() -> Path:
+    return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "systemd" / "user"
+
+
+def session_settings_path(settings: Settings) -> Path:
+    return settings.config_dir / "remote-session-settings.json"
+
+
+def _must(*args: str) -> None:
+    res = systemctl(*args)
+    if res.returncode != 0:
+        raise RuntimeError(f"systemctl --user {' '.join(args)}: {res.stderr.strip()}")
+
+
+def service_environment(settings: Settings) -> str:
+    """What the services need of the installing shell: they start with systemd's environment."""
+    values = {
+        "PATH": os.environ.get("PATH", ""),
+        "SHELL": os.environ.get("SHELL") or "/bin/sh",
+        "CCAGE_ROOT": str(settings.cage_root),
+        "CCAGE_PREFIX": settings.cage_prefix,
+    }
+    quoted = (f"{key}={value}".replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%") for key, value in values.items())
+    return "\n".join(f'Environment="{item}"' for item in quoted)
+
+
+def write_files(settings: Settings, ccage: str, templates: Path) -> None:
+    """The units, and the settings file that gives the listener's sessions the hand-over hook."""
+    target = systemd_dir()
+    target.mkdir(parents=True, exist_ok=True)
+    for name in UNITS:
+        text = (templates / name).read_text(encoding="utf-8")
+        text = text.replace("@ENVIRONMENT@", service_environment(settings))
+        text = text.replace("@CCAGE@", ccage).replace("@CAGE@", f"{settings.cage_root}/{settings.cage_prefix}%i")
+        (target / name).write_text(text, encoding="utf-8")
+    hook = {"type": "command", "command": f"{ccage} remote handoff", "timeout": 30}
+    settings.config_dir.mkdir(parents=True, exist_ok=True)
+    content = json.dumps({"hooks": {"UserPromptSubmit": [{"hooks": [hook]}]}}, indent=2) + "\n"
+    session_settings_path(settings).write_text(content, encoding="utf-8")
+
+
+def cmd_install(settings: Settings, _args: argparse.Namespace) -> int:
+    if shutil.which("systemctl") is None:
+        raise ValueError("`ccage remote` needs Linux with systemd; the rest of ccage works without it")
+    program = settings.terminal.value
+    if shutil.which(program) is None:
+        raise ValueError(f"{program} is not on PATH: install it, or set CCAGE_REMOTE_TERMINAL")
+    ccage = shutil.which("ccage")
+    if ccage is None:
+        raise ValueError("ccage is not on PATH: run install.sh first")
+    searched = systemctl("show", "-p", "UnitPath", "--value").stdout.split()
+    if str(systemd_dir()) not in searched:
+        raise ValueError(f"systemd does not read {systemd_dir()}: unset XDG_CONFIG_HOME for this command, or is there no user session?")
+    write_files(settings, ccage, Path(os.environ["CCAGE_SHARE"]) / "systemd")
+    _must("daemon-reload")
+    _must("enable", "--now", UNITS[-1])
+    if "no" in subprocess.run(
+        ["loginctl", "show-user", str(os.getuid()), "-p", "Linger", "--value"], capture_output=True, text=True, check=False
+    ).stdout.split():
+        print("note: the cards go when you log out; `loginctl enable-linger` keeps them.")
+    print("installed. Put `export CCAGE_REMOTE=1` in your shell files, then `ccage remote enable <project>`.")
+    return 0
+
+
+def cmd_uninstall(settings: Settings, _args: argparse.Namespace) -> int:
+    slugs = enabled_slugs()
+    if slugs:
+        cmd_disable(settings, argparse.Namespace(projects=slugs))
+    if (systemd_dir() / UNITS[-1]).exists():
+        _must("disable", "--now", UNITS[-1])
+    for name in UNITS:
+        (systemd_dir() / name).unlink(missing_ok=True)
+    session_settings_path(settings).unlink(missing_ok=True)
+    if shutil.which("systemctl") is not None:
+        _must("daemon-reload")
+    print("removed the units; remote.env is kept")
+    return 0
+
+
+def parser() -> argparse.ArgumentParser:
+    top = argparse.ArgumentParser(prog="ccage remote", description="One phone card per project (Remote Control).")
+    sub = top.add_subparsers(dest="command")
+
+    def add(name: str, func: Callable[[Settings, argparse.Namespace], int], text: str) -> argparse.ArgumentParser:
+        cmd = sub.add_parser(name, help=text, description=text)
+        cmd.set_defaults(func=func)
+        return cmd
+
+    add("status", cmd_status, "Who holds each project's card (the default).")
+    add("install", cmd_install, "Install the systemd units and the hand-over hook.")
+    add("uninstall", cmd_uninstall, "Turn every project off and remove the units.")
+    add("enable", cmd_enable, "Turn projects on.").add_argument("projects", nargs="+")
+    add("disable", cmd_disable, "Turn projects off.").add_argument("projects", nargs="+")
+    add("login", cmd_login, "Log a project in.").add_argument("project")
+    add("restart", cmd_restart, "Restart a project's listener.").add_argument("projects", nargs="+")
+    logs = add("logs", cmd_logs, "A project's listener log.")
+    logs.add_argument("project")
+    logs.add_argument("-n", "--lines", type=int, default=40)
+    add("check", cmd_check, "Internal: put projects in the right state now.").add_argument("projects", nargs="*")
+    add("serve", cmd_serve, "Internal: run a project's listener.").add_argument("project")
+    add("handoff", cmd_handoff, "Internal: the phone message hook.")
+    for name, func, text in (
+        ("yield", cmd_yield, "Internal: a terminal session is starting."),
+        ("resume", cmd_resume, "Internal: a terminal session has ended."),
+    ):
+        cmd = add(name, func, text)
+        cmd.add_argument("project")
+        cmd.add_argument("pid", type=int)
+    return top
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parser().parse_args(argv)
+    try:
+        settings = Settings.load()
+        return args.func(settings, args) if args.command else cmd_status(settings, args)
+    except (ValueError, RuntimeError) as exc:
+        print(f"ccage remote: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

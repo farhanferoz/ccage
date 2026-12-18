@@ -368,6 +368,18 @@ It writes a git-excluded control file (`.ccage-autock.conf`) in the project dir,
 
 > Caveat: unattended auto-resume types "resume from `RESUME.md`" with no person in the loop, so a crafted `RESUME.md` in an untrusted checkout is acted on immediately. Do not run `ccage-auto` unattended in untrusted repos. `CCAGE_NO_AUTOLOAD=1` disables the reload.
 
+## Phone cards (`ccage remote`)
+
+One Remote Control card per project in the Claude app. Send a message to a card and the project starts in `ccage-auto`, in a terminal session you can also open on the computer; archive the card and the session saves a checkpoint, closes, and leaves a fresh card. Linux with systemd, and off until you turn it on:
+
+```bash
+ccage remote install
+echo 'export CCAGE_REMOTE=1' >> ~/.bashrc
+ccage remote enable my-project
+```
+
+Phone guide, settings and limits: [docs/FEATURES.md](docs/FEATURES.md#phone-cards-ccage-remote-linux-with-systemd).
+
 ## Bridging work across sessions (`ccage-watch`)
 
 A session ends with something still running, such as CI on a pushed branch or a queue draining. A watcher started inside the Claude harness does not survive, because the harness kills backgrounded processes shortly after the session's last turn. `ccage-watch` is an operating-system process parented to init. It polls a shell command and, when the command exits 0, appends a marked block to the project's `RESUME.md`, which the auto-read hook loads at the next session start.

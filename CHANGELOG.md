@@ -4,6 +4,10 @@ All notable changes to ccage. Format follows [Keep a Changelog](https://keepacha
 
 ## [Unreleased]
 
+### Added
+
+- **`ccage remote`: one phone card per project.** The first message sent to a card starts the project in `ccage-auto`, in a shpool or tmux session the computer can open; archiving the card checkpoints and closes the session, and a fresh card comes back. It reacts to events through a systemd path unit instead of polling. Linux with systemd; off until `ccage remote install` and `CCAGE_REMOTE=1`.
+
 ### Fixed
 
 - **The Claude in Chrome introduction no longer holds up a launch.** It waits for Enter, so a session started with nobody at the terminal stopped there (2026-12-18). ccage now pre-sets `hasCompletedClaudeInChromeOnboarding` in every cage at launch, beside `hasCompletedOnboarding` and with the same opt-out (`CCAGE_NO_ONBOARDING_PATCH=1`).

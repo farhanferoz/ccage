@@ -1,0 +1,239 @@
+"""Tests for the `ccage remote` command line, units and card calls (lib/ccage_remote_cli.py)."""
+
+import json
+import os
+import signal
+import subprocess
+import sys
+import urllib.error
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "lib"))
+
+import ccage_remote as remote
+import ccage_remote_cli as cli
+import ccage_remote_listener as listener_side
+
+pytestmark = pytest.mark.skipif(not Path("/proc/self/stat").exists(), reason="reads /proc (Linux only)")
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    """A home with one project, `proj`, whose systemctl only records what it is asked."""
+    for name in [n for n in os.environ if n.startswith("CCAGE_")] + ["XDG_CONFIG_HOME", "XDG_STATE_HOME"]:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("CCAGE_REMOTE_PREFIX", "box")
+    (tmp_path / "work").mkdir()
+    cage = tmp_path / ".claude-proj"
+    cage.mkdir()
+    (cage / ".owning_path").write_text(f"{tmp_path / 'work'}\n")
+    calls = []
+    monkeypatch.setattr(
+        cli, "systemctl", lambda *a: calls.append(" ".join(a)) or subprocess.CompletedProcess(a, 0, "inactive\n", "")
+    )
+    return tmp_path, calls
+
+
+def turn_on(home_dir, slug="proj"):
+    wants = home_dir / ".config/systemd/user/default.target.wants"
+    wants.mkdir(parents=True, exist_ok=True)
+    (wants / f"ccage-remote@{slug}.path").touch()
+    (wants / f"ccage-remote@{slug}.service").touch()
+
+
+def pointer(home_dir, text='{"sessionId": "session_9"}'):
+    path = home_dir / ".claude-proj/projects/x/bridge-pointer.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(text)
+    return path
+
+
+def test_installed_units_watch_the_cages_sessions_with_the_users_environment(home, monkeypatch):
+    home_dir, _ = home
+    monkeypatch.setenv("PATH", '/opt/my "tools"/100%:/usr/bin')
+    cli.write_files(remote.Settings.load(), "/opt/ccage", ROOT / "share/systemd")
+    units = cli.systemd_dir()
+    assert f"PathChanged={home_dir}/.claude-%i/sessions" in (units / "ccage-remote@.path").read_text()
+    assert not [p.name for p in units.iterdir() if "@CCAGE@" in p.read_text() or "@CAGE@" in p.read_text()]
+    service = (units / "ccage-remote-check@.service").read_text()
+    assert 'Environment="PATH=/opt/my \\"tools\\"/100%%:/usr/bin"' in service
+    assert f'Environment="CCAGE_ROOT={home_dir}"' in service
+    assert f"RestartPreventExitStatus={cli.NOT_LOGGED_IN} {listener_side.STOOD_DOWN}" in (units / "ccage-remote@.service").read_text()
+    for name in ("ccage-remote@.service", "ccage-remote-check@.service"):
+        assert "StartLimitIntervalSec=0" in (units / name).read_text()  # else a burst ends the watching
+    hook = json.loads(cli.session_settings_path(remote.Settings.load()).read_text())
+    assert hook["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"] == "/opt/ccage remote handoff"
+
+
+def test_yield_names_the_card_only_for_a_project_that_is_on(home, capsys, monkeypatch):
+    home_dir, _ = home
+    monkeypatch.setattr(remote, "_call", lambda *a, **k: None)
+    assert cli.main(["yield", "proj", str(os.getpid())]) == 0
+    assert capsys.readouterr().out == ""
+    turn_on(home_dir)
+    assert cli.main(["yield", "proj", str(os.getpid())]) == 0
+    assert capsys.readouterr().out == "box:proj\n"
+    assert remote.launch_under_way(remote.Settings.load(), "proj")
+
+
+def test_yield_that_fails_leaves_no_launch_behind(home, monkeypatch):
+    home_dir, _ = home
+    turn_on(home_dir)
+
+    def interrupted(*_):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(remote, "remove_listener_cards", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        cli.main(["yield", "proj", str(os.getpid())])
+    assert not remote.launch_under_way(remote.Settings.load(), "proj")
+
+
+def test_resume_ends_the_launch_and_gives_the_card_back(home):
+    home_dir, calls = home
+    turn_on(home_dir)
+    remote.mark_launch(remote.Settings.load(), "proj", os.getpid())
+    assert cli.main(["resume", "proj", str(os.getpid())]) == 0
+    assert "start ccage-remote@proj.service" in calls
+
+
+def test_check_never_asks_claude_whether_it_is_logged_in(home, monkeypatch):
+    """That takes a second or more per project, and the check runs on every change."""
+    home_dir, calls = home
+    turn_on(home_dir)
+    monkeypatch.setattr(cli, "logged_in", lambda cage: pytest.fail("asked"))
+    assert cli.main(["check"]) == 0
+    assert "start ccage-remote@proj.service" in calls
+
+
+def test_enable_makes_terminal_sessions_publish_a_card_unless_the_user_said_no(home, monkeypatch, capsys):
+    home_dir, _ = home
+    turn_on(home_dir)
+    (cli.systemd_dir() / cli.UNITS[0]).touch()
+    monkeypatch.setattr(cli, "logged_in", lambda cage: True)
+    path = home_dir / ".claude-proj/settings.json"
+    path.write_text('{"statusLine": 1}')
+    assert cli.main(["enable", "proj"]) == 0
+    assert json.loads(path.read_text()) == {"statusLine": 1, "remoteControlAtStartup": True}
+    path.write_text('{"remoteControlAtStartup": false}')
+    assert cli.main(["enable", "proj"]) == 1
+    assert "remoteControlAtStartup" in capsys.readouterr().err
+    assert path.read_text() == '{"remoteControlAtStartup": false}'
+
+
+def test_only_the_check_of_every_project_is_the_hourly_one(home, monkeypatch):
+    turn_on(home[0])
+    seen = []
+    monkeypatch.setattr(cli.listener_side, "check", lambda *a, hourly: seen.append(hourly) or listener_side.Next.DONE)
+    cli.main(["check", "proj"])
+    cli.main(["check"])
+    assert seen == [False, True]
+
+
+def test_name_systemd_would_rewrite_is_refused(home, capsys):
+    home_dir, _ = home
+    (home_dir / ".claude-proj").rename(home_dir / ".claude-my proj")
+    turn_on(home_dir)
+    (cli.systemd_dir() / cli.UNITS[0]).touch()
+    assert cli.main(["enable", "my proj"]) == 1
+    assert "letters, digits" in capsys.readouterr().err
+
+
+def test_one_broken_project_does_not_stop_the_check_of_the_others(home, capsys):
+    home_dir, calls = home
+    turn_on(home_dir, "gone")
+    turn_on(home_dir)
+    assert cli.main(["check"]) == 1
+    assert "gone" in capsys.readouterr().err
+    assert "start ccage-remote@proj.service" in calls
+
+
+def test_listeners_card_is_archived_and_kept_on_record_when_that_fails(home):
+    home_dir, _ = home
+    path, settings, sent = pointer(home_dir), remote.Settings.load(), []
+
+    def fail(*_):
+        raise OSError("network down")
+
+    remote.remove_listener_cards(settings, home_dir / ".claude-proj", fail)
+    assert path.exists()
+    remote.remove_listener_cards(settings, home_dir / ".claude-proj", lambda *a: sent.append(a[2:]))
+    assert sent == [("session_9", "POST", "/archive", {})]
+    assert not path.exists()
+
+    def unknown(*_):
+        raise urllib.error.HTTPError("url", 404, "Not Found", {}, None)
+
+    path.write_text('{"sessionId": "session_9"}')
+    assert remote.remove_listener_cards(settings, home_dir / ".claude-proj", unknown)
+    assert not path.exists()
+
+
+@pytest.mark.usefixtures("home")
+def test_consent_is_added_to_the_cage_without_losing_anything():
+    target = cli.project(remote.Settings.load(), "proj")
+    path = target.cage / ".claude.json"
+    path.write_text(json.dumps({"oauthAccount": {"id": "é"}, "projects": {str(target.path): {"keep": 1}}}))
+    cli.accept_first_run_screens(target)
+    data = json.loads(path.read_text())
+    assert data["oauthAccount"] == {"id": "é"}
+    assert data["projects"][str(target.path)] == {"keep": 1, "hasTrustDialogAccepted": True}
+    assert path.stat().st_mode & 0o077 == 0
+    path.write_text('{"oauthAcc')
+    with pytest.raises(ValueError):
+        cli.accept_first_run_screens(target)
+    assert path.read_text() == '{"oauthAcc'
+
+
+def test_listener_asks_for_permission_unless_the_machine_says_otherwise(home, monkeypatch):
+    def mode():
+        argv = cli.listener_argv(remote.Settings.load(), "proj", "/bin/bash")
+        return argv[argv.index("--permission-mode") + 1], argv[argv.index("--name") + 1]
+
+    assert mode() == ("default", "box:proj")
+    monkeypatch.setenv("CCAGE_REMOTE_PERMISSION_MODE", "bypassPermissions")
+    assert mode()[0] == "bypassPermissions"
+
+
+def test_stopping_reaches_a_listener_below_an_interactive_shell(tmp_path):
+    """bash -ic neither ends on the signal nor passes it on."""
+    script = tmp_path / "claude.py"
+    script.write_text("import os, time\nprint('pid', os.getpid(), flush=True)\nprint('already served by a terminal', flush=True)\ntime.sleep(60)\n")
+    lines = []
+    argv = ["bash", "--norc", "-ic", f"f() {{ ( {sys.executable} {script} ); local rc=$?; return $rc; }}; f", "bash"]
+    why, _ = listener_side.run_listener(argv, tmp_path, 10, lines.append)
+    assert why is listener_side.Ended.REFUSED
+    pid = next(int(line.split()[1]) for line in lines if line.startswith("pid"))
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, signal.SIG_DFL)
+
+
+def test_title_is_put_right_once_and_never_over_the_users(home):
+    home_dir, _ = home
+    settings, cage, titles = remote.Settings.load(), home_dir / ".claude-proj", []
+    (cage / "sessions").mkdir()
+
+    class Off:
+        def active(self, slug):
+            return False
+
+        def lost_card(self, slug):
+            return False
+
+    def check(name, source):
+        data = {"pid": os.getpid(), "entrypoint": "cli", "bridgeSessionId": "session_1", "name": name, "nameSource": source}
+        (cage / "sessions/1.json").write_text(json.dumps(data))
+        listener_side.check(settings, "proj", home_dir, Off(), set_title=lambda *a: titles.append(a[2:]) or True)
+
+    check("my own name", "user")
+    check("box:proj", "derived")
+    assert titles == []
+    check("proj-af", "derived")
+    check("proj-af", "derived")
+    assert titles == [("session_1", "box:proj")]
+    check("proj-b2", "auto")  # after a /clear
+    assert len(titles) == 2

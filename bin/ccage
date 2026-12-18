@@ -11,6 +11,7 @@
 #   enable-mcp   — opt the current project into an MCP server (project .mcp.json)
 #   plan-report  — Progress items of a plan with their done-when checks run now; --stale: plans that fell behind
 #   review       — independent model review of one plan item
+#   remote       — one phone card per project (Remote Control)
 #   disable-mcp  — remove an MCP server from the current project's .mcp.json
 #   -h --help    — this message
 
@@ -135,6 +136,16 @@ case "${1:-}" in
         [ -n "$_ccage_plan_py" ] || { printf 'ccage: cannot locate ccage_plan.py\n' >&2; exit 2; }
         CCAGE_SHARE="$CCAGE_LIB" exec python3 "$_ccage_plan_py" "$cmd" "$@"
         ;;
+    remote)
+        shift
+        CCAGE_LIB=$(_ccage_resolve_lib) || exit $?
+        _ccage_remote_py=""
+        for _c in "$CCAGE_LIB/../lib/ccage_remote_cli.py" "$CCAGE_LIB/lib/ccage_remote_cli.py"; do
+            [ -f "$_c" ] && { _ccage_remote_py="$_c"; break; }
+        done
+        [ -n "$_ccage_remote_py" ] || { printf 'ccage: cannot locate ccage_remote_cli.py\n' >&2; exit 2; }
+        CCAGE_SHARE="$CCAGE_LIB" exec python3 "$_ccage_remote_py" "$@"
+        ;;
     -h|--help|"")
         cat <<EOF
 Usage: ccage <command> [args]
@@ -152,6 +163,8 @@ Commands:
   review        ccage review <plan.md> <ID> [--diff RANGE] [--files F...] [--model opus]
                 [--effort high]: independent model review of one plan item, saved to
                 <git root>/reviews/. Exit 0 PASS, 1 NEEDS_WORK, 2 error.
+  remote        One phone card per project (Remote Control): status, install, enable,
+                disable, login, restart, logs. Linux with systemd.
 
 Env:
   CCAGE_LIB           Override library directory (default: \$(dirname \$0)/../share).

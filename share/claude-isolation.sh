@@ -1277,6 +1277,25 @@ _ccage_collect_plugin_dirs() {
     done
 }
 
+# ---- phone cards (`ccage remote`), off unless CCAGE_REMOTE=1 ----
+# Is `claude "$@"` an interactive session, which publishes a phone card of its own?
+# Sets _ccage_remote_named=1 when the user has named it.
+_ccage_remote_is_session() {
+    _ccage_remote_named=""
+    case "${1:-}" in
+        remote-control|rc|auth|mcp|plugin|plugins|doctor|agents|attach|logs|stop|kill|rm|daemon|update|upgrade|install|purge|respawn|ultrareview|setup-token|auto-mode|gateway|import|accept-program)
+            return 1 ;;
+    esac
+    local arg
+    for arg in "$@"; do
+        case "$arg" in
+            -p|--print|-v|--version|-h|--help|--bg|--background) return 1 ;;
+            -n|--name|--name=*|--remote-control|--remote-control=*|--rc|--rc=*) _ccage_remote_named=1 ;;
+        esac
+    done
+    return 0
+}
+
 # ---- the wrapper ----
 claude() {
     if [ -n "${CCAGE_DISABLE:-}" ]; then
@@ -1309,6 +1328,15 @@ claude() {
     # picks handoff (in which case we don't exec claude).
     _ccage_intercept_resume "$@" || return $?
 
+    # The background listener gives up the project's phone card before this session
+    # publishes its own, and takes it back afterwards. `yield` prints the card's name,
+    # or nothing when the project is not on.
+    local remote_slug="" remote_name="" _ccage_remote_named=""
+    if [ "${CCAGE_REMOTE:-}" = 1 ] && _ccage_remote_is_session "$@"; then
+        remote_slug="${dir#"${CCAGE_ROOT:-$HOME}/${CCAGE_PREFIX:-.claude-}"}"
+        remote_name="$(command ccage remote yield "$remote_slug" "$$" 2>/dev/null)" || remote_name=""
+    fi
+
     # Subshell: gives the pre-exec hook's `export`s the same guarantee `local -x`
     # gives the wrapper's own vars above — scoped to this launch, gone when claude
     # exits, never leaked into the interactive shell. Free: bash execs the last
@@ -1322,6 +1350,7 @@ claude() {
         # seeded into a newborn cage gets wrapped on this same launch.
         _ccage_seed_statusline_tee "$CLAUDE_CONFIG_DIR"
         _ccage_collect_plugin_dirs   # opt-in: --plugin-dir flags for CCAGE_PLUGINS_FROM
+        [ -n "$remote_name" ] && [ -z "$_ccage_remote_named" ] && _ccage_extra_args+=(--name "$remote_name")
 
         # ${arr[@]+"${arr[@]}"} is the bash-3.2-safe idiom for expanding a possibly-
         # empty array under `set -u`. On bash 3.2 (macos default), expanding a
@@ -1329,4 +1358,9 @@ claude() {
         # treats it as empty. The pre-exec hook may have appended to extra_args, or not.
         command claude ${_ccage_extra_args[@]+"${_ccage_extra_args[@]}"} "$@"
     )
+    local claude_status=$?
+    if [ -n "$remote_name" ]; then
+        ( command ccage remote resume "$remote_slug" "$$" >/dev/null 2>&1 & )
+    fi
+    return "$claude_status"
 }

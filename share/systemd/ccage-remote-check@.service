@@ -1,0 +1,10 @@
+[Unit]
+Description=ccage phone card check for %i
+# No limit on starts: a busy session changes its file more than 5 times in 10 seconds, and
+# systemd's default limit then stops the path unit for good (2026-12-18).
+StartLimitIntervalSec=0
+
+[Service]
+@ENVIRONMENT@
+Type=oneshot
+ExecStart=@CCAGE@ remote check %i

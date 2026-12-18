@@ -1,0 +1,7 @@
+[Unit]
+Description=ccage phone card check for every project
+
+[Service]
+@ENVIRONMENT@
+Type=oneshot
+ExecStart=@CCAGE@ remote check

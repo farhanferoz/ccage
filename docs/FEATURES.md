@@ -826,6 +826,70 @@ Create `~/.claude-master/commands/`, `~/.claude-master/agents/`, `~/.claude-mast
 
 ---
 
+## Phone cards (`ccage remote`) [Linux with systemd]
+
+One Remote Control card per project in the Claude app, whether or not anything is running. While no terminal session is open, a background listener (`claude remote-control`) holds the card. The first message sent to it starts the project in `ccage-auto`, in a terminal session the computer can open, and that session publishes itself as the project's only card.
+
+### On the phone
+
+| You do | What happens |
+|---|---|
+| Tap a card | Nothing starts. You see the last state. |
+| Send the first message | The project starts in a terminal session with your message in it. The card closes and comes back under the same name within seconds. |
+| Send more messages | You are talking to that terminal session. |
+| Archive the card | The session saves a checkpoint and closes, then a fresh card appears. |
+
+On the computer, open the same session by the project's name: `shpool attach <project>` or `tmux attach -t <project>` (tmux shows a dot in the name as `_`). A session you start there with `claude` or `ccage-auto` takes the card, and closing it gives the card back. Only a session under `ccage-auto` can be closed by archiving; a plain `claude` just loses its card.
+
+### Set-up
+
+```bash
+ccage remote install                  # systemd units and the hand-over hook
+echo 'export CCAGE_REMOTE=1' >> ~/.bashrc
+ccage remote login my-project         # once per project
+ccage remote enable my-project
+ccage remote                          # who holds each card
+```
+
+### Settings
+
+In `~/.config/ccage/remote.env` as `KEY=value` lines; an environment variable wins over the file. Run `ccage remote restart <project>` after changing one that the listener reads.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `CCAGE_REMOTE_PREFIX` | host name | Cards are named `<prefix>:<project>`. |
+| `CCAGE_REMOTE_TERMINAL` | `shpool` | `shpool` or `tmux`. |
+| `CCAGE_REMOTE_LAUNCH` | `ccage-auto` | What a phone message starts. Add `--dangerously-skip-permissions` only if you accept that a message from your phone then runs commands unasked. |
+| `CCAGE_REMOTE_PERMISSION_MODE` | `default` | Permission mode of the listener's own session, used only when a terminal cannot be started. |
+| `CCAGE_REMOTE_CAPACITY` | `32` | Sessions one listener accepts. |
+| `CCAGE_REMOTE_TERM` | `xterm-256color` | `TERM` in the terminal session. |
+| `CCAGE_REMOTE_RETRY_DELAY_S` | `10` | Wait before looking again at something in flight, or retrying a refused listener. |
+| `CCAGE_REMOTE_CHECK_ATTEMPTS` | `6` | Looks one event gets. |
+| `CCAGE_REMOTE_SETTLE_S` | `30` | A card lost sooner than this after a start is replaced only after this wait. |
+| `CCAGE_REMOTE_STOP_TIMEOUT_S` | `15` | A listener that has not stopped by then is killed. |
+| `CCAGE_REMOTE_API_TIMEOUT_S` | `6` | Limit on one request to Claude's session service. |
+
+### How it stays right without polling
+
+A systemd path unit watches each project's `sessions` folder. Claude writes there when a session starts, ends, is renamed or loses its card, and each change runs one `ccage remote check <project>`, which costs nothing between events. The listener reacts to its own output. An hourly check is the safety net for a session that was killed outright.
+
+### Limits
+
+- An archive is recognised from a field of Claude's session service that is not documented. If it changes, archiving stops closing terminal sessions; nothing else is affected. A dropped network is never taken for an archive.
+- Every decision is logged in `~/.local/state/ccage/remote/remote.log`.
+
+- `enable` sets `remoteControlAtStartup` in the project's settings, because a terminal session has no card without it.
+- Every start of a terminal session archives the listener's card, so they collect in the app's archived list.
+- Slots of one folder share ccage's "session done" marker, so archiving the card of one closes every `ccage-auto` session in that folder.
+- A message over 100,000 bytes stays in the phone's own session.
+- The services use the `PATH` you installed from; run `ccage remote install` again when Claude or ccage moves. Without lingering (`loginctl enable-linger`) the cards go when you log out.
+
+### Opt-out
+
+`ccage remote disable <project>` for one project; `ccage remote uninstall` removes the units. Without `CCAGE_REMOTE=1` the `claude` wrapper does nothing new.
+
+---
+
 ## Plan contract (`plan_contract_guard.sh`, `ccage plan-report`, `ccage review`) [shipped]
 
 A `## Progress` checkbox line may end with ` — done when: `<command>``. The PreToolUse guard refuses to tick an item unless that command exits 0, and refuses to drop or change an item without an `owner approved: "<quote>"` line whose quote is in text the owner typed: a user turn, or a message typed while the session was working (recorded as a queued command; teammate messages, task notifications, command output, hook feedback, compaction summaries and the text ccage-auto types itself — auto-checkpoint and supervisor nudges, the post-`/clear` resume prompt, a `--say` message queued before the session started — do not count). Each `"..."` span on the approval line is tried. What needs approval is the ID and title (the text before the first ` — ` and before a check described in words, `done when: ...`), the write set (backticked paths) and the done-when; other text beside the write set, a check described in words, or evidence on an indented line below the item, does not. A check the item already describes in the plan as last committed may move, unchanged, into the ` — done when: ` slot without approval, and be ticked in the same edit if it passes: the command must be a backticked span right after `done when:`, or after a colon that follows it, in the item's checkbox line or the indented lines under it, before any line starting `evidence`. The guard logs each such `MOVE` with its command. A check first written since the last commit, or any other backticked text, counts as a new check. A check described in words runs to the next ` — ` part, so a write set after it is still compared. Items are keyed by first word, by title when first words collide ("Step 2", "Step 5"), and by the whole line when titles collide too. Checks run in the session's project folder when the plan is inside it, else in the plan's own git root (its nearest existing directory outside any repository), so a plan in another repository is checked there; they run in their own process group, and stop after 480 s per guard call. An Edit whose `old_string` matches only with curly quotes made straight (Claude Code's Edit applies such an edit) is judged with quotes folded on both sides, not let through. An unreadable transcript refuses the change; an internal error allows the edit. Every decision is logged, a refusal with its reasons, to `plan_contract_guard.log` in the config dir. Python 3.9+.

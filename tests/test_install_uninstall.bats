@@ -140,6 +140,8 @@ setup() {
     [ -f "$FAKE_HOME/.local/share/ccage/lib/subagent_watch.py" ]
     [ -f "$FAKE_HOME/.local/share/ccage/lib/ccb_types.py" ]
     [ -f "$FAKE_HOME/.local/share/ccage/lib/ccage_typed.py" ]
+    [ -f "$FAKE_HOME/.local/share/ccage/systemd/ccage-remote@.path" ]
+    "$FAKE_HOME/.local/bin/ccage" remote --help | grep -q "phone card"   # all its modules are there
     [ -x "$FAKE_HOME/.local/bin/ccb-report" ]
 }
 

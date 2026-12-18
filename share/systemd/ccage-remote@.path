@@ -1,0 +1,10 @@
+# Claude writes a file here when a session starts, ends, is renamed or loses its card.
+[Unit]
+Description=ccage sessions of %i
+
+[Path]
+PathChanged=@CAGE@/sessions
+Unit=ccage-remote-check@%i.service
+
+[Install]
+WantedBy=default.target

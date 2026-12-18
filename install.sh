@@ -205,6 +205,14 @@ if [ "$install_cli" = 1 ]; then
     install_file "$REPO_ROOT/lib/ccage_typed.py"         "$prefix/share/ccage/lib/ccage_typed.py"
     install_file "$REPO_ROOT/share/prompts/review.md"    "$prefix/share/ccage/prompts/review.md"
 
+    # `ccage remote`: phone cards. Inert until `ccage remote install` and CCAGE_REMOTE=1.
+    for remote_file in ccage_remote.py ccage_remote_listener.py ccage_remote_cli.py; do
+        install_file "$REPO_ROOT/lib/$remote_file" "$prefix/share/ccage/lib/$remote_file"
+    done
+    for remote_file in "$REPO_ROOT"/share/systemd/ccage-remote*; do
+        install_file "$remote_file" "$prefix/share/ccage/systemd/$(basename "$remote_file")"
+    done
+
     # ccage-auto's AskUserQuestion guard goes to the fixed hooks path (like the
     # session-docs hooks) — the installed ccage-auto resolves it there, since
     # $prefix/bin/../share/hooks does not exist in an installed layout. Inert

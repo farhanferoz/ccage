@@ -44,6 +44,12 @@ for f in claude-isolation.sh claude-ccusage.sh; do
     fi
 done
 
+# `ccage remote`: its systemd units run the CLI, so they go first, while it still exists.
+if [ -f "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/ccage-remote@.service" ] && [ -x "$prefix/bin/ccage" ]; then
+    run "$prefix/bin/ccage" remote uninstall ||
+        printf 'warning: the ccage-remote systemd units were not removed; run "systemctl --user disable --now" on them.\n' >&2
+fi
+
 # CLI dispatcher + handoff library.
 for name in ccage ccage-auto ccage-watch ccb-report; do
     if [ -f "$prefix/bin/$name" ]; then
@@ -57,7 +63,8 @@ if [ -f "$ask_guard" ]; then
     printf 'removed %s\n' "$ask_guard"
 fi
 for f in "$prefix/share/ccage/lib/ccage_plan.py" "$prefix/share/ccage/lib/ccage_typed.py" "$prefix/share/ccage/lib/ccb_types.py" \
-         "$prefix/share/ccage/lib/subagent_watch.py" "$prefix/share/ccage/prompts/review.md"; do
+         "$prefix/share/ccage/lib/subagent_watch.py" "$prefix/share/ccage/prompts/review.md" \
+         "$prefix"/share/ccage/lib/ccage_remote*.py "$prefix"/share/ccage/systemd/ccage-remote*; do
     if [ -f "$f" ]; then run rm -f "$f"; printf 'removed %s\n' "$f"; fi
 done
 if [ -f "$prefix/share/ccage/ccage-handoff.sh" ]; then
@@ -79,7 +86,7 @@ if [ -f "$prefix/share/ccage/claude-isolation.sh" ]; then
     printf 'removed %s/share/ccage/claude-isolation.sh\n' "$prefix"
 fi
 # rmdir the empty lib/, prompts/ and share/ccage dirs if we left them behind, but don't force.
-for d in "$prefix/share/ccage/lib" "$prefix/share/ccage/prompts"; do
+for d in "$prefix/share/ccage/lib" "$prefix/share/ccage/prompts" "$prefix/share/ccage/systemd"; do
     if [ -d "$d" ]; then
         if [ "$dry_run" = 1 ]; then
             printf '+ rmdir %s (if empty)\n' "$d"

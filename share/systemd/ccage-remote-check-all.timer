@@ -1,0 +1,10 @@
+# A safety net only: a session killed outright leaves its file behind and raises no event.
+[Unit]
+Description=Hourly ccage phone card check
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=1h
+
+[Install]
+WantedBy=timers.target
