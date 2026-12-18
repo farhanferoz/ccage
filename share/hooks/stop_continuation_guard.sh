@@ -57,6 +57,7 @@ import json
 import os
 import pathlib
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -655,15 +656,19 @@ def user_recently_typed():
         return True
 
 
+def serial_gate_path():
+    """This session's serial-gate marker: the file that declares a wait serial by design."""
+    return os.path.join(config, "projects", slug, session_id, "serial-gate")
+
+
 def serial_gate_active():
     """True if this session has a fresh marker declaring a serial wait.
 
     Same session dir as live_agents() -- both key on the shared project `slug`,
     just a different leaf file.
     """
-    marker = os.path.join(config, "projects", slug, session_id, "serial-gate")
     try:
-        return (time.time() - os.path.getmtime(marker)) <= SERIAL_GATE_WINDOW_S
+        return (time.time() - os.path.getmtime(serial_gate_path())) <= SERIAL_GATE_WINDOW_S
     except OSError:
         return False
 
@@ -1371,17 +1376,24 @@ elif open_items and not asked:
 # LIVE_WINDOW_S is -- an un-refreshed marker from a wait that is long over
 # must decay back to the default behaviour, not sit there disabling the
 # guard forever.
+#
+# The message names what is really checked (2026-12-15). It used to ask for "there
+# genuinely is none, naming what each worker must return", which ASKED_USER does
+# not match ("waiting on X" is what it matches), and it called turns that had
+# done work empty: 5 blocks in a row on 2026-12-14 and more on 2026-12-15, each
+# on a reply that said exactly what the message asked for.
 elif agents and not asked and not serial_gate_active():
     reason = (
-        "You are ending this turn with %d subagent(s) still running (%s), and your "
-        "final message contains no work of your own.\n"
+        "You are ending this turn with %d subagent(s) still running (%s).\n"
         "Their completion will re-invoke you, so this is not a deadlock — it is a "
         "SERIALISATION: the window while they work is being spent idle, turning a "
         "parallel plan into a sequential one.\n"
         "DO NOW: identify work that does NOT depend on their output and do it. If "
-        "there genuinely is none, say so explicitly, naming what each worker must "
-        "return before you can proceed — then stopping is correct and this will "
-        "allow it." % (len(agents), ", ".join(agents[:4]))
+        "there genuinely is none, end the reply with one line of this form, then stop:\n"
+        "  Waiting on <worker>, which must return <what you need from it>.\n"
+        "For a long wait with several turns in it, declare it once instead:\n"
+        "  touch %s\n"
+        "That holds for %d minutes, then this check returns." % (len(agents), ", ".join(agents[:4]), shlex.quote(serial_gate_path()), SERIAL_GATE_WINDOW_S // 60)
     )
 elif ((PROMISED_LATER.search(tail) or jobs)
         and not watcher_armed() and ccage_watch_available()):
