@@ -22,7 +22,7 @@ Command line (used by checkpoint-init.sh mark-done):
   ccage_typed.py recent [--transcript FILE | --config DIR --project DIR [--session ID]] [--slot SLOT]
 Exit 0 typed within the window, 1 not typed, 3 no transcript found, 4 transcript unreadable, 5 the
 newest typed row is the owner asking for --final: their own `/checkpoint` with `final` in its arguments,
-or a message that is exactly that request in plain words ("can you do checkpoint final?", `_REQUEST`) (the owner
+or a message whose own words ask for it ("Okay, in that case, can you do checkpoint final?", `_plain_request`) (the owner
 asked, so it is not a session deciding on its own while they are present). One line
 on stdout says why. The window and tolerance come from CCAGE_STOPGUARD_ATTENDED_WINDOW_S and
 CCAGE_AUTOCK_INJECTION_TOLERANCE_S; a value that is not a non-negative number is ignored, with a
@@ -66,20 +66,36 @@ EXIT_TYPED, EXIT_NOT_TYPED, EXIT_NO_TRANSCRIPT, EXIT_UNREADABLE, EXIT_OWNER_FINA
 # arguments sit in these tags inside a `type: user` row's string content.
 _COMMAND_NAME = re.compile(r"<command-name>/(?:[\w-]+:)?checkpoint</command-name>")
 _COMMAND_ARGS = re.compile(r"<command-args>(.*?)</command-args>", re.DOTALL)
-# The owner asking for it in plain words: the WHOLE message must be the request, in a small fixed grammar: an
-# optional lead (ok, okay, yes, so, now), an optional polite form (can/could/would/will you, please, let's, go
-# ahead and), a verb (do, run, make, take, write), an optional article, then "final checkpoint" or "checkpoint
-# final" (also --final, /checkpoint); or that phrase alone as a statement; optionally ending with please, now or
-# thanks. A second sentence, quote marks, a condition, a negation or a mention cannot fit, so all refuse: the
-# side that never pushes --final at a present owner. (Added 2026-12-10: the owner asked "Can you do checkpoint
-# final?" and was refused; four reviews showed every looser rule let a mention or a condition through.)
-_THE_THING = r"(?:final\s+checkpoint|/?checkpoint\s+(?:--)?final)"
-_LEAD = r"(?:(?:ok(?:ay)?|yes|so|now)[\s,]+)?"
-_POLITE = (r"(?:(?:please\s+)?(?:can|could|would|will)\s+you\s+(?:please\s+)?|please\s+|let['’]?s\s+"
-           r"|go\s+ahead\s+and\s+)?")
-_TAIL = r"(?:[\s,]+(?:please|now|thanks))?"
-_REQUEST = re.compile(rf"\s*{_LEAD}(?:{_POLITE}(?:do|run|make|take|write)\s+(?:(?:the|a|your|our)\s+)?{_THE_THING}"
-                      rf"{_TAIL}[\s.!?]*|(?:please\s+)?{_THE_THING}{_TAIL}[\s.!]*)", re.IGNORECASE)
+# The owner asking for it in plain words: a sentence of their message names it ("checkpoint final", "final
+# checkpoint", "checkpoint --final"), outside quote marks or a quoted (">") line, with nothing in that sentence
+# saying not to or asking about it, and no deferral anywhere in the message. Any lead or tail around the ask is
+# fine ("Okay, in that case, can you do checkpoint final and close the session?"). History: 2026-12-10 the owner
+# asked "Can you do checkpoint final?" and was refused; the fix then accepted only a message that was exactly the
+# request in a fixed grammar, which refused the owner again on 2026-12-18 for the words around the ask. The guard
+# stops a session choosing --final on its own while the owner is present; a sentence of the owner's own that
+# names the final checkpoint without a negation, a question about it or a deferral is the owner choosing it.
+_THE_THING = re.compile(r"\b(?:final\s+checkpoint|checkpoint\s+(?:--)?final)\b", re.IGNORECASE)
+_NOT_ASKING = re.compile(  # in the sentence that names it: a negation, or a question or remark about it
+    r"\b(?:not|no|never|dont|don['’]t|do\s+not|without|stop|what|why|how|whether|is|was|does|did|"
+    r"looks?|seems?|done|ran|wrong|explain)\b|n['’]t\b", re.IGNORECASE)
+_DEFERRED = re.compile(  # anywhere in the message: a condition or a delay on it
+    r"\b(?:wait\w*|later|tomorrow|until|once|after|unless|hold\s+off|not\s+yet)\b", re.IGNORECASE)
+_SENTENCE_END = re.compile(r"(?<=[.!?])\s+|\n+")
+_QUOTES = "\"“”"
+
+
+def _plain_request(text: str) -> bool:
+    """True when `text` is the owner asking for the final checkpoint in their own words (see _THE_THING)."""
+    if not text or _DEFERRED.search(text):
+        return False
+    for line in text.splitlines():
+        if line.lstrip().startswith(">"):
+            continue
+        for sentence in _SENTENCE_END.split(line):
+            if (_THE_THING.search(sentence) and not any(q in sentence for q in _QUOTES)
+                    and not _NOT_ASKING.search(sentence)):
+                return True
+    return False
 
 
 class TypedReadError(OSError):
@@ -131,14 +147,13 @@ def _typed_text(content: object) -> str:
 
 def owner_asked_final(row: dict) -> bool:
     """True if `row` is the owner asking for --final: their own `/checkpoint` invocation with `final` (or
-    `--final`) among its arguments, or a message that is exactly that request in plain words (`_REQUEST`). Either way it is the owner's request, not a
+    `--final`) among its arguments, or a message whose own words ask for it (`_plain_request`). Either way it is the owner's request, not a
     session deciding on its own while they are present."""
     content = (row.get("message") or {}).get("content")
     if isinstance(content, str) and _COMMAND_NAME.search(content):
         args = _COMMAND_ARGS.search(content)
         return bool(args) and any(tok in ("final", "--final") for tok in args.group(1).split())
-    text = _typed_text(content).strip()
-    return bool(_REQUEST.fullmatch(text))
+    return _plain_request(_typed_text(content))
 
 
 def last_typed_at(transcript: Path, since: float, **kw: object) -> float | None:
