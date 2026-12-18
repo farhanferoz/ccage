@@ -453,6 +453,16 @@ def set_card_title(settings: Settings, cage_dir: Path, card: str, title: str) ->
     return True
 
 
+def _archived_path(settings: Settings, cage_dir: Path) -> Path:
+    return settings.state_dir / f"{cage_dir.name}.archived.json"
+
+
+def forget_archived_cards(settings: Settings, cage_dir: Path) -> None:
+    """A listener is about to start and may take an archived card over, live again if the
+    owner restored it: the next terminal session has to archive it once more."""
+    _archived_path(settings, cage_dir).unlink(missing_ok=True)
+
+
 def remove_listener_cards(
     settings: Settings, cage_dir: Path, call: Callable[..., object] | None = None, keep: str | None = None
 ) -> bool:
@@ -463,9 +473,9 @@ def remove_listener_cards(
     with it the next listener takes its folder over at once, finds the card archived and makes
     a new one. Without it Claude's service takes the next listener for a stranger and refuses
     it for minutes, "already served by a terminal" (2026-12-18). Cards already archived are
-    remembered, so each costs one request.
+    remembered until a listener starts, so each costs one request a session.
     """
-    record = settings.state_dir / f"{cage_dir.name}.archived.json"
+    record = _archived_path(settings, cage_dir)
     try:
         archived = set(json.loads(record.read_text(encoding="utf-8")))
     except (OSError, ValueError, TypeError):

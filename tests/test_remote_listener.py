@@ -126,7 +126,14 @@ def test_listeners_card_is_removed_for_a_session_that_started_without_the_wrappe
     sent = []
     monkeypatch.setattr(remote, "_call", lambda settings, cage, card, *a, **k: sent.append(card))
     assert project.check() is Next.DONE
+    assert project.check() is Next.DONE
     assert sent == ["session_9"]
+    # The listener that comes back may hold the same card again, if the owner restored it.
+    project.session_gone()
+    serve(project, [(Ended.EXITED, 0)])
+    project.session()
+    assert project.check() is Next.DONE
+    assert sent == ["session_9", "session_9"]
 
 
 def test_sessions_own_card_is_never_archived_as_the_listeners(project, monkeypatch):
@@ -336,7 +343,7 @@ def test_listener_is_told_that_its_output_is_a_log(tmp_path):
 def test_archived_card_is_noticed_although_its_process_is_still_ending(tmp_path, line):
     body = f"s = session(0.5)\nsay({line!r})\ns.wait()\ntime.sleep(30)\n"
     why, _, took = run_fake(tmp_path, body)
-    assert why is Ended.ARCHIVED
+    assert why is Ended.SESSION_ENDED
     assert took < 10
 
 
@@ -392,10 +399,10 @@ def test_serve_stands_down_for_a_terminal_session_or_one_starting(project):
 
 
 def test_serve_replaces_an_archived_card_at_once_and_retries_a_refusal(project):
-    code, waits = serve(project, [(Ended.ARCHIVED, 0), (Ended.REFUSED, 0), (Ended.EXITED, 5)])
+    code, waits = serve(project, [(Ended.SESSION_ENDED, 0), (Ended.REFUSED, 0), (Ended.EXITED, 5)])
     assert (code, waits) == (5, [project.settings.retry_delay_s])
 
 
 def test_serve_does_not_spin_when_a_card_ends_as_soon_as_it_appears(project):
-    _, waits = serve(project, [(Ended.ARCHIVED, 0), (Ended.EXITED, 0)], lasted_s=1.0)
+    _, waits = serve(project, [(Ended.SESSION_ENDED, 0), (Ended.EXITED, 0)], lasted_s=1.0)
     assert waits == [project.settings.settle_s]

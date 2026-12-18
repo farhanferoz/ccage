@@ -216,7 +216,7 @@ def settle(
 
 class Ended(enum.Enum):
     REFUSED = "the folder is still served by the session that just closed"
-    ARCHIVED = "its card was archived"
+    SESSION_ENDED = "its last session ended"  # archived, as a rule; a crash prints the same
     EXITED = "it exited"
 
 
@@ -259,7 +259,7 @@ def run_listener(
                 if STOPPING_TEXT in line:
                     break  # it was told to stop; the sessions it now ends were not archived
                 if any(text in line for text in SESSION_ENDED_TEXTS) and lost_last_session(proc.pid):
-                    why = Ended.ARCHIVED
+                    why = Ended.SESSION_ENDED
                     break
             else:
                 return why, proc.wait()
@@ -311,6 +311,7 @@ def serve(
         if remote.live_terminal_session(settings.cage_dir(slug)) or remote.launch_under_way(settings, slug):
             remote.log(settings, "serve-stand-down", f"slug={slug}")
             return STOOD_DOWN
+        remote.forget_archived_cards(settings, settings.cage_dir(slug))
         started = clock()
         why, code = run()
         remote.log(settings, "serve-ended", f"slug={slug} {why.value} code={code}")
