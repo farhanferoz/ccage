@@ -2240,13 +2240,14 @@ two_plan_fixtures() {   # trunk.md: $1 open items, slot.md: $2 open items
     [[ "$output" == *"SERIALISATION"* ]]
 }
 
-@test "stop-guard: shape B's refusal never names the serial-gate marker (D15)" {
+@test "stop-guard: shape B's refusal names its ways out: the Waiting on line, and the serial-gate marker for a long wait (D15, owner 2026-12-10)" {
     local slug; slug="$(oracle_slug "$REPO")"
     mkdir -p "$CAGE/projects/$slug/sg3/subagents"
     touch "$CAGE/projects/$slug/sg3/subagents/agent-w1.jsonl"
     stopg "{\"session_id\":\"sg3\",\"cwd\":\"$REPO\",\"last_assistant_message\":\"Dispatched the worker.\"}"
     [[ "$output" == *'"decision"'* ]]
-    [[ "$output" != *"serial-gate"* ]]
+    [[ "$output" == *"Waiting on <worker>"* ]]
+    [[ "$output" == *"touch "*"sg3/serial-gate"* ]]
 }
 
 @test "stop-guard: a human typing recently lowers the block limit to 2 (attended), never switches shape B off" {
