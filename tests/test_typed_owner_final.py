@@ -52,3 +52,5 @@ SLASH = "<command-message>checkpoint</command-message>\n<command-name>/checkpoin
 ])
 def test_owner_asked_final(content, asked):
     assert t.owner_asked_final({"type": "user", "message": {"role": "user", "content": content}}) is asked
+    # the same words sent while the session was working (2026-12-19: the owner's request was not seen there)
+    assert t.owner_asked_final({"type": "attachment", "attachment": {"type": "queued_command", "prompt": content}}) is asked

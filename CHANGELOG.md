@@ -7,6 +7,7 @@ All notable changes to ccage. Format follows [Keep a Changelog](https://keepacha
 ### Fixed
 
 - **A refused stop no longer hides the turn's message.** The Stop guard held the turn open, so an owner who reads only the message that ends a turn (the phone) never saw the answer (2026-12-19: five answers in a row). The guard now lets the turn end and wakes the session with its reason straight after (`asyncRewake`, exit 2). A session started before this update keeps the blocking registration until it is restarted: `ccage-auto` loads its per-run settings file at launch, and that copy wins over the project's.
+- **A final checkpoint asked for mid-turn is recognised.** A message sent while the session works is stored as an attachment, and the reader behind `/checkpoint --final` looked only at messages that start a turn, so the owner's own request was refused as "the owner is present" (2026-12-19).
 
 ## [0.32.2] — 2026-12-18
 

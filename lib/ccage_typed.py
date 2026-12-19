@@ -149,7 +149,8 @@ def owner_asked_final(row: dict) -> bool:
     """True if `row` is the owner asking for --final: their own `/checkpoint` invocation with `final` (or
     `--final`) among its arguments, or a message whose own words ask for it (`_plain_request`). Either way it is the owner's request, not a
     session deciding on its own while they are present."""
-    content = (row.get("message") or {}).get("content")
+    queued = ccage_plan.queued_command(row)   # sent while the session was working: its text is the attachment's
+    content = queued.get("prompt") if queued is not None else (row.get("message") or {}).get("content")
     if isinstance(content, str) and _COMMAND_NAME.search(content):
         args = _COMMAND_ARGS.search(content)
         return bool(args) and any(tok in ("final", "--final") for tok in args.group(1).split())
