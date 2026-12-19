@@ -540,7 +540,8 @@ def write_guard_settings(sdir):
     if stop_guard:
         hooks["Stop"] = [{
             "matcher": "*",
-            "hooks": [{"type": "command",
+            # asyncRewake: the turn ends, so its message is delivered, and a refusal wakes the session after it
+            "hooks": [{"type": "command", "asyncRewake": True,
                        "command": "bash %s" % shlex.quote(stop_guard)}],
         }]
     payload = {"hooks": hooks}

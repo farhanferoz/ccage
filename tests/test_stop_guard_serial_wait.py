@@ -12,7 +12,7 @@ import subprocess
 import tempfile
 import time
 
-BLOCK_MARKER = '"decision": "block"'
+BLOCKED = 2  # the guard's refusal: exit 2, the reason on stderr
 GUARD = os.environ.get("STOP_GUARD", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "share", "hooks", "stop_continuation_guard.sh"))
 WORKER = {"id": "a1", "name": "worker-y", "type": "subagent", "status": "running"}
 DONE = "The tests pass and the change is committed."
@@ -26,8 +26,8 @@ def stop(config_dir, reply):
     env = dict(os.environ, CLAUDE_CONFIG_DIR=config_dir, CCLAUDE_STOPGUARD_MODE="enforce", CLAUDE_PROJECT_DIR=project, CCAGE_AUTONOMOUS="1")
     env.pop("CCAGE_SLOT", None)
     payload = {"session_id": "s-serial", "cwd": project, "last_assistant_message": reply, "background_tasks": [WORKER]}
-    out = subprocess.run(["bash", GUARD], input=json.dumps(payload), capture_output=True, text=True, env=env, timeout=60).stdout or ""
-    return BLOCK_MARKER in out, (json.loads(out).get("reason", "") if BLOCK_MARKER in out else "")
+    r = subprocess.run(["bash", GUARD], input=json.dumps(payload), capture_output=True, text=True, env=env, timeout=60)
+    return r.returncode == BLOCKED, r.stderr
 
 
 def test_following_the_message_ends_the_block(tmp_path):

@@ -2024,8 +2024,7 @@ path_sans_ccage_watch() {
 @test "stop-guard: unkept intent is caught WITHOUT the autonomous marker too" {
     run bash -c "echo '{\"session_id\":\"a\",\"cwd\":\"$REPO\",\"last_assistant_message\":\"Next I will run the suite.\"}' \
         | env -u CCAGE_AUTONOMOUS CLAUDE_CONFIG_DIR='$CAGE' bash '$STOPG'"
-    [ "$status" -eq 0 ]
-    [[ "$output" == *'"decision": "block"'* ]]
+    [ "$status" -eq 2 ]
     [[ "$output" == *"states an action you were about to take"* ]]
     [[ "$output" != *"nobody to prompt you"* ]]
 }
@@ -2033,7 +2032,7 @@ path_sans_ccage_watch() {
 @test "stop-guard: the autonomous reason is used when the marker IS set" {
     run bash -c "echo '{\"session_id\":\"a\",\"cwd\":\"$REPO\",\"last_assistant_message\":\"Next I will run the suite.\"}' \
         | env CCAGE_AUTONOMOUS=1 CLAUDE_CONFIG_DIR='$CAGE' bash '$STOPG'"
-    [ "$status" -eq 0 ]
+    [ "$status" -eq 2 ]
     [[ "$output" == *"nobody to prompt you"* ]]
 }
 
@@ -2049,7 +2048,7 @@ path_sans_ccage_watch() {
 
 @test "stop-guard: UNKEPT_INTENT — states a next action then stops" {
     stopg "{\"session_id\":\"d\",\"cwd\":\"$REPO\",\"last_assistant_message\":\"Done with the parser. Next I will run the full suite.\"}"
-    [[ "$output" == *'"decision"'* ]]
+    [ "$status" -eq 2 ]
     [[ "$output" == *"take that action"* ]]
 }
 
@@ -2057,7 +2056,7 @@ path_sans_ccage_watch() {
     mkdir -p "$SDIR/e/subagents"
     touch "$SDIR/e/subagents/agent-w1.jsonl"
     stopg "{\"session_id\":\"e\",\"cwd\":\"$REPO\",\"last_assistant_message\":\"Dispatched the worker.\"}"
-    [[ "$output" == *'"decision"'* ]]
+    [ "$status" -eq 2 ]
     [[ "$output" == *"SERIALISATION"* ]]
 }
 
@@ -2105,7 +2104,7 @@ path_sans_ccage_watch() {
     printf '# R\n\n### Plan\n- `%s/p.md` governs\n' "$REPO" > "$REPO/RESUME.md"
     printf '# P\n- [x] one\n- [ ] two\n- [ ] three\n' > "$REPO/p.md"
     stopg "{\"session_id\":\"g\",\"cwd\":\"$REPO\",\"last_assistant_message\":\"All tasks are complete.\"}"
-    [[ "$output" == *'"decision"'* ]]
+    [ "$status" -eq 2 ]
     # Since 2026-11-28 the plan's STATE is judged first: open boxes nothing carries.
     [[ "$output" == *"2 open item(s) that nothing carries"* ]]
 }
@@ -2143,7 +2142,7 @@ two_plan_fixtures() {   # trunk.md: $1 open items, slot.md: $2 open items
 @test "stop-guard: a slotted session counts ITS OWN RESUME.<slot>.md, not the trunk's" {
     two_plan_fixtures 0 2
     stopg_slot "{\"session_id\":\"s1\",\"cwd\":\"$REPO\",\"last_assistant_message\":\"All tasks are complete.\"}" rollout
-    [[ "$output" == *'"decision"'* ]]
+    [ "$status" -eq 2 ]
     [[ "$output" == *"2 open item(s) that nothing carries"* ]]
     [[ "$output" == *"slot.md"* ]]
     [[ "$output" != *"trunk.md"* ]]
@@ -2173,7 +2172,7 @@ two_plan_fixtures() {   # trunk.md: $1 open items, slot.md: $2 open items
     printf '# R\n\n### Plan\n- `%s/p.md` governs\n' "$REPO" > "$REPO/RESUME.md"
     printf '# P\n- [ ] one\n- [ ] two\n' > "$REPO/p.md"
     stopg_proj "{\"session_id\":\"cd1\",\"cwd\":\"$REPO/sub\",\"last_assistant_message\":\"All tasks are complete.\"}" "$REPO"
-    [[ "$output" == *'"decision"'* ]]
+    [ "$status" -eq 2 ]
     [[ "$output" == *"2 open item(s) that nothing carries"* ]]
 }
 
@@ -2212,7 +2211,7 @@ two_plan_fixtures() {   # trunk.md: $1 open items, slot.md: $2 open items
     chmod +x "$BATS_TEST_TMPDIR/fakebin/ccage-watch"
     stopg "{\"session_id\":\"k\",\"cwd\":\"$REPO\",\"last_assistant_message\":\"The job is running in the background. I will let you know when it finishes.\"}" \
         "$BATS_TEST_TMPDIR/fakebin"
-    [[ "$output" == *'"decision"'* ]]
+    [ "$status" -eq 2 ]
     [[ "$output" == *"ccage-watch arm"* ]]
 }
 
@@ -2231,7 +2230,7 @@ two_plan_fixtures() {   # trunk.md: $1 open items, slot.md: $2 open items
     local seen=""
     for _ in 1 2 3 4 5; do
         stopg "$msg"
-        if [[ "$output" == *'"decision"'* ]]; then seen="${seen}B"; else seen="${seen}a"; fi
+        if [ "$status" -eq 2 ]; then seen="${seen}B"; else seen="${seen}a"; fi
     done
     # Three refusals (autonomous, 2026-11-28), then permanently quiet. "BBBaB" (a cycle) must fail.
     [ "$seen" = "BBBaa" ]
@@ -2242,7 +2241,7 @@ two_plan_fixtures() {   # trunk.md: $1 open items, slot.md: $2 open items
     stopg "$msg"; stopg "$msg"; stopg "$msg"; stopg "$msg"   # exhaust: B B B a
     stopg "{\"session_id\":\"n\",\"cwd\":\"$REPO\",\"last_assistant_message\":\"All good here.\"}"
     stopg "$msg"
-    [[ "$output" == *'"decision"'* ]]
+    [ "$status" -eq 2 ]
 }
 
 # --- shape B's two escape valves: a declared serial wait, and a present human -
@@ -2276,7 +2275,7 @@ two_plan_fixtures() {   # trunk.md: $1 open items, slot.md: $2 open items
     python3 -c "import os,time,sys;p=sys.argv[1];os.utime(p,(time.time()-2760,)*2)" \
         "$CAGE/projects/$slug/sg2/serial-gate"
     stopg "{\"session_id\":\"sg2\",\"cwd\":\"$REPO\",\"last_assistant_message\":\"Dispatched the worker.\"}"
-    [[ "$output" == *'"decision"'* ]]
+    [ "$status" -eq 2 ]
     [[ "$output" == *"SERIALISATION"* ]]
 }
 
@@ -2285,7 +2284,7 @@ two_plan_fixtures() {   # trunk.md: $1 open items, slot.md: $2 open items
     mkdir -p "$CAGE/projects/$slug/sg3/subagents"
     touch "$CAGE/projects/$slug/sg3/subagents/agent-w1.jsonl"
     stopg "{\"session_id\":\"sg3\",\"cwd\":\"$REPO\",\"last_assistant_message\":\"Dispatched the worker.\"}"
-    [[ "$output" == *'"decision"'* ]]
+    [ "$status" -eq 2 ]
     [[ "$output" == *"Waiting on <worker>"* ]]
     [[ "$output" == *"touch "*"sg3/serial-gate"* ]]
 }
@@ -2305,7 +2304,7 @@ PY
     local seen=""
     for _ in 1 2 3; do
         stopg "{\"session_id\":\"sg4\",\"cwd\":\"$REPO\",\"last_assistant_message\":\"Dispatched the worker.\"}"
-        if [[ "$output" == *'"decision"'* ]]; then seen="${seen}B"; else seen="${seen}a"; fi
+        if [ "$status" -eq 2 ]; then seen="${seen}B"; else seen="${seen}a"; fi
     done
     # Owner 28 Nov 2026: shape B fires for a present user too; presence only means 2 pushes, not 3.
     [ "$seen" = "BBa" ]
@@ -2324,7 +2323,7 @@ open(sys.argv[1], "w").write(json.dumps({
     "type": "user", "timestamp": now, "content": "system reminder"}) + "\n")
 PY
     stopg "{\"session_id\":\"sg5\",\"cwd\":\"$REPO\",\"last_assistant_message\":\"Dispatched the worker.\"}"
-    [[ "$output" == *'"decision"'* ]]
+    [ "$status" -eq 2 ]
 }
 
 # --- ccage-auto's OWN keystrokes are not a present human (Task 9, 2026-08-16) -
@@ -2353,7 +2352,7 @@ PY
     local seen=""
     for _ in 1 2 3; do
         stopg "{\"session_id\":\"sg6\",\"cwd\":\"$REPO\",\"last_assistant_message\":\"Dispatched the worker.\"}"
-        if [[ "$output" == *'"decision"'* ]]; then seen="${seen}B"; else seen="${seen}a"; fi
+        if [ "$status" -eq 2 ]; then seen="${seen}B"; else seen="${seen}a"; fi
     done
     # The injection is not a human: the autonomous limit (3) holds.
     [ "$seen" = "BBB" ]
@@ -2380,7 +2379,7 @@ PY
     local seen=""
     for _ in 1 2 3; do
         stopg_slot "{\"session_id\":\"sg7\",\"cwd\":\"$REPO\",\"last_assistant_message\":\"Dispatched the worker.\"}" b
-        if [[ "$output" == *'"decision"'* ]]; then seen="${seen}B"; else seen="${seen}a"; fi
+        if [ "$status" -eq 2 ]; then seen="${seen}B"; else seen="${seen}a"; fi
     done
     # The unscoped marker must not mask the slot's own typing: attended, limit 2.
     [ "$seen" = "BBa" ]
@@ -2403,7 +2402,7 @@ PY
     local seen=""
     for _ in 1 2 3; do
         stopg_slot "{\"session_id\":\"sg8\",\"cwd\":\"$REPO\",\"last_assistant_message\":\"Dispatched the worker.\"}" b
-        if [[ "$output" == *'"decision"'* ]]; then seen="${seen}B"; else seen="${seen}a"; fi
+        if [ "$status" -eq 2 ]; then seen="${seen}B"; else seen="${seen}a"; fi
     done
     # The slot's own marker is found: not a human, limit 3.
     [ "$seen" = "BBB" ]
@@ -2479,7 +2478,7 @@ fakewatch() {
     bgjob bg1 job-a 'still going...'
     stopg "{\"session_id\":\"bg1\",\"cwd\":\"$REPO\",\"last_assistant_message\":\"All done here.\"}" \
         "$(fakewatch)"
-    [[ "$output" == *'"decision"'* ]]
+    [ "$status" -eq 2 ]
     [[ "$output" == *"background job"* ]]
 }
 
@@ -2525,7 +2524,7 @@ fakewatch() {
     bgjob bg2l job-l 'killed the process, still working on it'
     stopg "{\"session_id\":\"bg2l\",\"cwd\":\"$REPO\",\"last_assistant_message\":\"All done here.\"}" \
         "$(fakewatch)"
-    [[ "$output" == *'"decision"'* ]]
+    [ "$status" -eq 2 ]
     [[ "$output" == *"background job"* ]]
 }
 
@@ -2645,7 +2644,7 @@ mkrepo_with_ci() {   # mkrepo_with_ci <n-unpushed-commits>
 @test "stop-guard: a big unpushed backlog on a CI repo is flagged" {
     local r; r="$(mkrepo_with_ci 12)"
     stopg "{\"session_id\":\"ci1\",\"cwd\":\"$r\",\"last_assistant_message\":\"All done here.\"}"
-    [[ "$output" == *'"decision"'* ]]
+    [ "$status" -eq 2 ]
     [[ "$output" == *"never been pushed"* ]]
 }
 
@@ -2677,6 +2676,7 @@ d = json.load(open(m.write_guard_settings(sys.argv[2])))
 assert "Stop" in d["hooks"], d
 cmd = d["hooks"]["Stop"][0]["hooks"][0]["command"]
 assert cmd.endswith("stop_continuation_guard.sh"), cmd
+assert d["hooks"]["Stop"][0]["hooks"][0]["asyncRewake"] is True, d   # a refusal must not hold back the turn's message
 assert "AskUserQuestion" == d["hooks"]["PreToolUse"][0]["matcher"], d
 print("ok")
 PY
@@ -2741,7 +2741,7 @@ PLAN
     bgjob launch-id job9 'still going...'
     stopg "{\"session_id\":\"sess-sha\",\"stop_hook_active\":true,\"cwd\":\"$REPO\",\"last_assistant_message\":\"Summarised.\"}" \
         "$(fakewatch)" "launch-id"
-    [[ "$output" == *'"decision"'* ]]
+    [ "$status" -eq 2 ]
     grep -q "stop_hook_active=1" "$CAGE/stop_continuation_guard.log"
 }
 

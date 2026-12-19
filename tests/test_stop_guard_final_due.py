@@ -22,7 +22,7 @@ import pytest
 
 from lib import ccage_typed
 
-BLOCK_MARKER = '"decision": "block"'
+BLOCKED = 2  # the guard's refusal: exit 2, the reason on stderr
 # The repo's own copy (install.sh copies it over ~/.claude/hooks); a mutation check points
 # STOPGUARD_UNDER_TEST at a broken copy instead.
 GUARD = os.environ.get("STOPGUARD_UNDER_TEST") or os.path.join(
@@ -104,11 +104,11 @@ def run(plan, tasks, reply=REPLY_WAIT, marker=False, serial_gate=False, transcri
                    "background_tasks": tasks}
         r = subprocess.run(["bash", guard or GUARD], input=json.dumps(payload), capture_output=True, text=True,
                            env=env, timeout=60)
-        out = r.stdout or ""
+        out = r.stderr or ""
         if log_lines is not None:
             log = os.path.join(tmp, "stop_continuation_guard.log")
             log_lines += Path(log).read_text().splitlines() if os.path.exists(log) else []
-        return BLOCK_MARKER in out, out
+        return r.returncode == BLOCKED, out
 
 
 CASES = [

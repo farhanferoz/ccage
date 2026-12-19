@@ -14,7 +14,7 @@ import tempfile
 
 import pytest
 
-BLOCK_MARKER = '"decision": "block"'  # Stop hooks print a block decision on stdout and exit 0
+BLOCKED = 2  # the guard's refusal: exit 2, the reason on stderr
 # The repo's own copy (install.sh copies it over ~/.claude/hooks); a mutation check points
 # STOPGUARD_UNDER_TEST at a broken copy instead.
 GUARD = os.environ.get("STOPGUARD_UNDER_TEST") or os.path.join(
@@ -51,7 +51,7 @@ def run(plan: str, agents: list[str]) -> bool:
         tasks = [{"id": "t%d" % i, "name": n, "type": "subagent", "status": "running"} for i, n in enumerate(agents)]
         payload = {"session_id": "s-plan-ids", "cwd": project, "last_assistant_message": "Waiting on worker-x, which must return the B2 diff before C1 can start.", "background_tasks": tasks}
         r = subprocess.run(["bash", GUARD], input=json.dumps(payload), capture_output=True, text=True, env=env, timeout=60)
-        return BLOCK_MARKER in (r.stdout or "")
+        return r.returncode == BLOCKED
 
 
 CASES = [

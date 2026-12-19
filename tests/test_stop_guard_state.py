@@ -131,10 +131,7 @@ class Cage:
         payload.update(extra or {})
         r = subprocess.run(["bash", GUARD], input=json.dumps(payload), capture_output=True,
                            text=True, env=env)
-        reason = ""
-        if '"decision": "block"' in r.stdout:
-            reason = json.loads(r.stdout)["reason"]
-        return reason
+        return r.stderr if r.returncode == 2 else ""  # 2: the guard's refusal, the reason on stderr
 
     def last_log(self):
         return open(self.log).read().splitlines()[-1]

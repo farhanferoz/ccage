@@ -1722,6 +1722,10 @@ if MODE != "enforce":
 write_count(count + 1)
 write_block_position()
 log_decision("block", kind)
-print(json.dumps({"decision": "block", "reason": reason}))
-sys.exit(0)
+# Exit 2 with the reason on stderr, not a JSON block decision: the registration carries `asyncRewake`, so the
+# turn ENDS (its message reaches an owner who reads only the message that ends a turn) and this refusal wakes the
+# session straight after it. As a blocking hook it held the turn open instead, and on 2026-12-19 all five answers
+# the owner was owed became mid-turn text nobody saw. A registration without the field still blocks on exit 2.
+print(reason, file=sys.stderr)
+sys.exit(2)
 PY

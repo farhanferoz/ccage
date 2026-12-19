@@ -4,6 +4,10 @@ All notable changes to ccage. Format follows [Keep a Changelog](https://keepacha
 
 ## [Unreleased]
 
+### Fixed
+
+- **A refused stop no longer hides the turn's message.** The Stop guard held the turn open, so an owner who reads only the message that ends a turn (the phone) never saw the answer (2026-12-19: five answers in a row). The guard now lets the turn end and wakes the session with its reason straight after (`asyncRewake`, exit 2). A session started before this update keeps the blocking registration until it is restarted: `ccage-auto` loads its per-run settings file at launch, and that copy wins over the project's.
+
 ## [0.32.2] — 2026-12-18
 
 Patch: archiving a phone card closes its session again when the session was used only from the phone.
