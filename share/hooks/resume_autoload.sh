@@ -595,7 +595,7 @@ if [ "${#login_cmd[@]}" -gt 0 ] && [ "$login_days" -gt 0 ] && [ -d "$log_dir" ] 
     login_epoch=""
     if [ -n "$login_end" ]; then
         login_epoch="$(date -u -d "$login_end" +%s 2>/dev/null \
-            || date -u -j -f '%Y-%m-%dT%H:%M:%S' "${login_end%.*}" +%s 2>/dev/null)"
+            || date -u -j -f '%Y-%m-%dT%H:%M:%S' "${login_end:0:19}" +%s 2>/dev/null)"
     fi
     if [ -n "$login_epoch" ]; then
         login_left=$(( login_epoch - $(date +%s) ))
