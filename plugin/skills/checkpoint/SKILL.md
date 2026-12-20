@@ -391,6 +391,9 @@ The goal is a **merge**, not a rewrite, done in as few tool calls as possible.
    whether `--final` is present**, never by the other flags:
    - **`--final` in the invocation** (alone or with `--tidy`) → run
      `bash "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/checkpoint/checkpoint-init.sh" mark-done`.
+     When the owner asked for it in their own words, whatever the words, add
+     `--owner "<their message, whole and word for word>"`: the helper checks that they typed
+     it and lets it through while they are present. Never quote a message that does not ask.
      `--final` always wins: `--final --tidy` marks done **and** tidies.
      `mark-done` first runs the **end-of-work audit** when
      `~/.claude/scripts/end_of_work_audit.py` exists (it is not part of ccage; without it this

@@ -7,7 +7,7 @@
 # Usage:
 #   checkpoint-init.sh paths       # print  resume=<f>  and  history=<f>
 #   checkpoint-init.sh bootstrap   # create RESUME/HISTORY if absent + exclude
-#   checkpoint-init.sh mark-done   # write the .ccage-session-done marker (--final)
+#   checkpoint-init.sh mark-done [--owner "<their whole message>"]   # write the .ccage-session-done marker (--final)
 #   checkpoint-init.sh clear-done  # remove it (any non-final checkpoint)
 #
 # The .ccage-session-done marker is the "this session's work is really finished"
@@ -166,6 +166,14 @@ EOF
         # earlier, the marker was written, and ccage-auto closed the session mid-conversation.
         # The reading is lib/ccage_typed.py's, the same one the guard and ccage-auto use.
         # Every decision, allow included, goes to <config>/checkpoint_mark_done.log.
+        # An owner who asks for it is never refused: their message, quoted whole, is looked up there.
+        owner_words=""
+        if [ "${2:-}" = "--owner" ]; then
+            owner_words="${3:-}"
+        elif [ -n "${2:-}" ]; then
+            printf 'mark-done takes only --owner "<their whole message>", got: %s\n' "$2" >&2
+            exit 2
+        fi
         here="$(dirname "$(readlink -f "$0")")"
         typed_py=""
         for cand in "$here/../../hooks/ccage_typed.py" "$here/../../../lib/ccage_typed.py" \
@@ -180,14 +188,18 @@ EOF
         if [ -z "$typed_py" ] || ! command -v python3 >/dev/null 2>&1; then
             mark_note "MARK-DONE-ALLOW unchecked: lib/ccage_typed.py or python3 not found"
         else
+            # Only with a quote to check: an older reader beside this helper does not know the option.
             typed_why="$(python3 "$typed_py" recent \
-                --config "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" --project "${CLAUDE_PROJECT_DIR:-$PWD}" 2>&1)"
+                --config "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" --project "${CLAUDE_PROJECT_DIR:-$PWD}" ${owner_words:+"--owner-words=$owner_words"} 2>&1)"
             case $? in
                 0)  mark_note "MARK-DONE-REFUSE $typed_why"
-                    printf 'NOT marked done: the owner is present (%s). Run a plain /checkpoint instead, and /checkpoint --final only once they have been away longer than the attended window\n' "$typed_why" >&2
+                    printf 'NOT marked done: the owner is present (%s). If they asked for the final checkpoint, in any words, run mark-done --owner "<that message, whole and word for word>". If they did not, run a plain /checkpoint instead\n' "$typed_why" >&2
                     exit 3 ;;
                 1)  mark_note "MARK-DONE-ALLOW $typed_why" ;;
                 5)  mark_note "MARK-DONE-ALLOW owner-invoked --final: $typed_why" ;;
+                2)  mark_note "MARK-DONE-REFUSE reader usage: $typed_why"
+                    printf 'NOT marked done: the check that the owner asked could not run (%s)\n' "$typed_why" >&2
+                    exit 3 ;;
                 3)  mark_note "MARK-DONE-ALLOW unchecked: $typed_why" ;;
                 *)  mark_note "MARK-DONE-ALLOW unchecked: reader failed: $typed_why" ;;
             esac

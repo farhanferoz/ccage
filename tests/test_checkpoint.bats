@@ -189,6 +189,9 @@ repo_git() { git -C "$REPO" -c user.name=t -c user.email=t@example.invalid "$@";
     cfg="$BATS_TEST_TMPDIR/cfg"
     mkdir -p "$cfg/skills/checkpoint" "$cfg/scripts"
     cp "$HELPER" "$cfg/skills/checkpoint/checkpoint-init.sh"
+    # A reader from before --owner, as a partly updated install has: nothing to quote, so nothing to refuse.
+    mkdir -p "$cfg/hooks"
+    printf 'import sys\nsys.exit(2 if "--owner-words" in " ".join(sys.argv) else 1)\n' > "$cfg/hooks/ccage_typed.py"
     printf 'import sys\nprint("FIX leftover")\nsys.exit(1)\n' > "$cfg/scripts/end_of_work_audit.py"
     ( cd "$REPO" && git init -q )
     run in_repo bash "$cfg/skills/checkpoint/checkpoint-init.sh" mark-done
@@ -236,22 +239,25 @@ repo_git() { git -C "$REPO" -c user.name=t -c user.email=t@example.invalid "$@";
     [ "$status" -eq 3 ]
 }
 
-@test "mark-done allows the owner's plain-words request for a final checkpoint, refuses a negated or deferred one" {
-    # the owner's own words of 2026-12-10, refused before this: "Can you do checkpoint final?"
+@test "mark-done --owner allows the owner's own message, quoted whole, and nothing else" {
     ( cd "$REPO" && git init -q )
-    typed_rows "120|we are done for today" "30|Can you do checkpoint final?"
+    asked="But I asked you to mark it as final. This is ridiculous."    # refused on 2026-12-20
+    typed_rows "60|$asked" "30|Why are we waiting?"
     run in_repo bash "$HELPER" mark-done
+    [ "$status" -eq 3 ]
+    [[ "$output" == *"mark-done --owner"* ]]
+    # A value that looks like an option made the reader fail, and the marker was written.
+    run in_repo bash "$HELPER" mark-done --owner "--final"
+    [ "$status" -eq 3 ]
+    run in_repo bash "$HELPER" mark-done --owner "mark it as final"
+    [ "$status" -eq 3 ]
+    [ ! -f "$REPO/.ccage-session-done" ]
+    run in_repo bash "$HELPER" mark-done --owner "$asked"
     [ "$status" -eq 0 ]
     [ -f "$REPO/.ccage-session-done" ]
-    grep -q "MARK-DONE-ALLOW owner-invoked --final" "$CFG/checkpoint_mark_done.log"
-    for refused in "30|don't do checkpoint final yet" "30|checkpoint final, but wait for the jobs" \
-                   "30|why the final answer? also checkpoint" "30|is the final checkpoint done?"; do
-        rm -f "$REPO/.ccage-session-done"
-        typed_rows "$refused"
-        run in_repo bash "$HELPER" mark-done
-        [ "$status" -eq 3 ]
-        [ ! -f "$REPO/.ccage-session-done" ]
-    done
+    grep -q "MARK-DONE-ALLOW owner-invoked --final: owner asked .*1 message(s) typed since.*$asked" "$CFG/checkpoint_mark_done.log"
+    run in_repo bash "$HELPER" mark-done --final
+    [ "$status" -eq 2 ]
 }
 
 @test "mark-done with no transcript allows the marker and logs that it was unchecked" {

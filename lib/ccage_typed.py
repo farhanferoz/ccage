@@ -20,10 +20,14 @@ the error leans to "attended", the side that never pushes `--final` at a present
 
 Command line (used by checkpoint-init.sh mark-done):
   ccage_typed.py recent [--transcript FILE | --config DIR --project DIR [--session ID]] [--slot SLOT]
+                         [--owner-words TEXT]
 Exit 0 typed within the window, 1 not typed, 3 no transcript found, 4 transcript unreadable, 5 the
-newest typed row is the owner asking for --final: their own `/checkpoint` with `final` in its arguments,
-or a message whose own words ask for it ("Okay, in that case, can you do checkpoint final?", `_plain_request`) (the owner
-asked, so it is not a session deciding on its own while they are present). One line
+owner asked for --final: their newest message is their own `/checkpoint final`, or TEXT is, word for
+word, the whole of one message they typed in this session, however long ago: a request stands until they
+take it back. What a message MEANS is the session's to
+judge, as it judges every other instruction; what this module proves is that the owner wrote it. (Until
+2026-12-20 the meaning was judged here, by lists of words: they refused the owner on 10, 18 and 20
+December, the last time for "Why are we waiting for 15 minutes?", read as a request to wait.) One line
 on stdout says why. The window and tolerance come from CCAGE_STOPGUARD_ATTENDED_WINDOW_S and
 CCAGE_AUTOCK_INJECTION_TOLERANCE_S; a value that is not a non-negative number is ignored, with a
 line on stderr.
@@ -66,36 +70,6 @@ EXIT_TYPED, EXIT_NOT_TYPED, EXIT_NO_TRANSCRIPT, EXIT_UNREADABLE, EXIT_OWNER_FINA
 # arguments sit in these tags inside a `type: user` row's string content.
 _COMMAND_NAME = re.compile(r"<command-name>/(?:[\w-]+:)?checkpoint</command-name>")
 _COMMAND_ARGS = re.compile(r"<command-args>(.*?)</command-args>", re.DOTALL)
-# The owner asking for it in plain words: a sentence of their message names it ("checkpoint final", "final
-# checkpoint", "checkpoint --final"), outside quote marks or a quoted (">") line, with nothing in that sentence
-# saying not to or asking about it, and no deferral anywhere in the message. Any lead or tail around the ask is
-# fine ("Okay, in that case, can you do checkpoint final and close the session?"). History: 2026-12-10 the owner
-# asked "Can you do checkpoint final?" and was refused; the fix then accepted only a message that was exactly the
-# request in a fixed grammar, which refused the owner again on 2026-12-18 for the words around the ask. The guard
-# stops a session choosing --final on its own while the owner is present; a sentence of the owner's own that
-# names the final checkpoint without a negation, a question about it or a deferral is the owner choosing it.
-_THE_THING = re.compile(r"\b(?:final\s+checkpoint|checkpoint\s+(?:--)?final)\b", re.IGNORECASE)
-_NOT_ASKING = re.compile(  # in the sentence that names it: a negation, or a question or remark about it
-    r"\b(?:not|no|never|dont|don['’]t|do\s+not|without|stop|what|why|how|whether|is|was|does|did|"
-    r"looks?|seems?|done|ran|wrong|explain)\b|n['’]t\b", re.IGNORECASE)
-_DEFERRED = re.compile(  # anywhere in the message: a condition or a delay on it
-    r"\b(?:wait\w*|later|tomorrow|until|once|after|unless|hold\s+off|not\s+yet)\b", re.IGNORECASE)
-_SENTENCE_END = re.compile(r"(?<=[.!?])\s+|\n+")
-_QUOTES = "\"“”"
-
-
-def _plain_request(text: str) -> bool:
-    """True when `text` is the owner asking for the final checkpoint in their own words (see _THE_THING)."""
-    if not text or _DEFERRED.search(text):
-        return False
-    for line in text.splitlines():
-        if line.lstrip().startswith(">"):
-            continue
-        for sentence in _SENTENCE_END.split(line):
-            if (_THE_THING.search(sentence) and not any(q in sentence for q in _QUOTES)
-                    and not _NOT_ASKING.search(sentence)):
-                return True
-    return False
 
 
 class TypedReadError(OSError):
@@ -136,25 +110,37 @@ def typed_row_at(row: dict) -> float | None:
     return _epoch(row.get("timestamp"))
 
 
-def _typed_text(content: object) -> str:
-    """The text of a typed row's content: the string itself, or its text blocks joined."""
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        return "\n".join(b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text")
-    return ""
+# A phone or a Mac turns straight quotes and "--" into these; the session quotes them straight.
+_PLAIN = str.maketrans({"\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"', "\u2013": "--", "\u2014": "--"})
 
 
-def owner_asked_final(row: dict) -> bool:
-    """True if `row` is the owner asking for --final: their own `/checkpoint` invocation with `final` (or
-    `--final`) among its arguments, or a message whose own words ask for it (`_plain_request`). Either way it is the owner's request, not a
-    session deciding on its own while they are present."""
+def _words(text: str) -> list[str]:
+    return text.translate(_PLAIN).split()
+
+
+def typed_text(row: dict) -> str:
+    """What the owner wrote in a typed row: the string, or its text blocks joined; a `/checkpoint` command as they typed it."""
     queued = ccage_plan.queued_command(row)   # sent while the session was working: its text is the attachment's
     content = queued.get("prompt") if queued is not None else (row.get("message") or {}).get("content")
-    if isinstance(content, str) and _COMMAND_NAME.search(content):
+    if isinstance(content, list):
+        content = "\n".join(b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text")
+    if not isinstance(content, str):
+        return ""
+    if _COMMAND_NAME.search(content):
         args = _COMMAND_ARGS.search(content)
-        return bool(args) and any(tok in ("final", "--final") for tok in args.group(1).split())
-    return _plain_request(_typed_text(content))
+        return f"/checkpoint {args.group(1) if args else ''}".strip()
+    return content
+
+
+def ran_final_command(row: dict) -> bool:
+    """True if `row` is the owner's own `/checkpoint` command with `final` (or `--final`) among its arguments."""
+    command, *args = _words(typed_text(row)) or [""]
+    return command == "/checkpoint" and any(arg in ("final", "--final") for arg in args)
+
+
+def is_whole_message(words: str, row: dict) -> bool:
+    """True if `words` are the whole of what `row` says, spacing aside: a part could drop the "don't" before it."""
+    return bool(_words(words)) and _words(words) == _words(typed_text(row))
 
 
 def last_typed_at(transcript: Path, since: float, **kw: object) -> float | None:
@@ -163,18 +149,18 @@ def last_typed_at(transcript: Path, since: float, **kw: object) -> float | None:
     return None if found is None else found[0]
 
 
-def last_typed_row(transcript: Path, since: float, *, injected_at: float | None = None,
+def typed_rows(transcript: Path, since: float, *, injected_at: float | None = None,
                    tolerance_s: float = DEFAULT_INJECTION_TOLERANCE_S,
                    reorder_s: float | None = None,
-                   chunk_bytes: int = READ_CHUNK_BYTES) -> tuple[float, dict] | None:
-    """(epoch time, row) of the newest row the owner typed after `since`, else None.
+                   chunk_bytes: int = READ_CHUNK_BYTES) -> Iterator[tuple[float, dict]]:
+    """(epoch time, row) of each row the owner typed after `since`, newest first.
 
     Scans from the end of the transcript and stops at the first row stamped more than `reorder_s`
     (default: CCAGE_TYPED_REORDER_S, else DEFAULT_REORDER_S) before `since`: rows are not appended in
     time order, and stopping at the first row older than `since` let a compaction summary stamped 13
     minutes early hide the owner's turn 11 minutes back (incident 2026-12-03 13:35Z). A row within
     `tolerance_s` of `injected_at` is ccage-auto's own keystrokes: skipped, the scan goes on. A
-    missing transcript means nobody typed: None. Raises TypedReadError when the file exists but
+    missing transcript means nobody typed. Raises TypedReadError when the file exists but
     cannot be read."""
     if reorder_s is None:
         reorder_s, warning = non_negative_setting(REORDER_ENV, DEFAULT_REORDER_S)
@@ -191,19 +177,23 @@ def last_typed_row(transcript: Path, since: float, *, injected_at: float | None 
                 continue
             when = _epoch(row.get("timestamp"))
             if when is not None and when <= stop_before:
-                return None
+                return
             typed = typed_row_at(row)
             if typed is None or typed <= since:
                 continue
             if injected_at is not None and abs(injected_at - typed) <= tolerance_s:
                 continue
-            return typed, row
+            yield typed, row
     except FileNotFoundError:
-        return None
+        return
     except OSError as exc:
         raise TypedReadError(f"cannot read the transcript {transcript}: {exc}; check that the file is "
                              "readable by this user, then run the check again") from exc
-    return None
+
+
+def last_typed_row(transcript: Path, since: float, **kw: object) -> tuple[float, dict] | None:
+    """The newest of typed_rows, else None."""
+    return next(typed_rows(transcript, since, **kw), None)   # type: ignore[arg-type]
 
 
 def typed_since(transcript: Path, since: float, **kw: object) -> bool:
@@ -279,17 +269,24 @@ def _recent(args: argparse.Namespace) -> int:
         injected = None
     try:
         found = last_typed_row(transcript, time.time() - window, injected_at=injected, tolerance_s=tol)
+        # No injection tolerance here: the words are proof enough, and it hid a request typed beside a nudge.
+        session = list(typed_rows(transcript, 0.0)) if found and args.owner_words else []
     except TypedReadError as exc:
         print(exc)
         return EXIT_UNREADABLE
     if found is None:
         print(f"owner has not typed within {window:g}s in {transcript}")
         return EXIT_NOT_TYPED
+    for since, (at, row) in enumerate(session):
+        if is_whole_message(args.owner_words, row):
+            print(f"owner asked {time.time() - at:.0f}s ago, {since} message(s) typed since, in {transcript}: {' '.join(args.owner_words.split())}")
+            return EXIT_OWNER_FINAL
     at, row = found
-    if owner_asked_final(row):
+    if ran_final_command(row):
         print(f"owner invoked /checkpoint final {time.time() - at:.0f}s ago in {transcript}")
         return EXIT_OWNER_FINAL
-    print(f"owner typed {time.time() - at:.0f}s ago (window {window:g}s) in {transcript}")
+    unfound = "; the words given are not the whole of a message they typed in this session" if args.owner_words else ""
+    print(f"owner typed {time.time() - at:.0f}s ago (window {window:g}s) in {transcript}{unfound}")
     return EXIT_TYPED
 
 
@@ -302,6 +299,7 @@ def main(argv: list[str]) -> int:
     rec.add_argument("--project", default=os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
     rec.add_argument("--session", default=os.environ.get("CLAUDE_CODE_SESSION_ID"))
     rec.add_argument("--slot", default=os.environ.get("CCAGE_SLOT"))
+    rec.add_argument("--owner-words", help="a whole message of the owner's, word for word, that asks for the final checkpoint")
     args = ap.parse_args(argv)
     try:
         return _recent(args)
