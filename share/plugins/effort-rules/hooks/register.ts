@@ -1,0 +1,429 @@
+import { atom, read, update } from 'claude-code'
+import type { EngineInterface, Register } from 'claude-code'
+
+import type { Kind, Level, Session } from '../types'
+
+type Config = {
+  enabled: boolean
+  analytical: Level
+  mechanical: Level
+  /** May the session pick a level by its own judgement? */
+  discretion: boolean
+  /** The highest level that judgement may reach. */
+  discretionCeiling: Level
+}
+type Scope = 'session' | 'project' | 'global'
+type Outcome = { text: string; isRefused?: true }
+
+const LEVELS: readonly Level[] = ['low', 'medium', 'high', 'xhigh', 'max']
+const KINDS: readonly Kind[] = ['analytical', 'mechanical']
+const DEFAULTS: Config = {
+  enabled: true,
+  analytical: 'xhigh',
+  mechanical: 'medium',
+  discretion: false,
+  discretionCeiling: 'xhigh',
+}
+const SKILL = 'effort-rules:set'
+const TYPED_KEPT = 30
+
+const IS_SET = /^(<local-command-stdout>)?set effort level to/i
+
+const USAGE =
+  'status | auto | fix <level> | analytical=<level> mechanical=<level> | discretion on|off | on | off' +
+  ' (add --session, --project or --global to say how far it reaches)'
+
+const SECTION = `# Effort rules
+This session's effort level follows the kind of work, by rules the user set. You switch it yourself: do not ask the user to run /effort. When the kind of work changes, and before you start it, call the Skill tool with skill \`${SKILL}\` and one of these as args:
+- \`analytical\`: design, planning, debugging, finding a cause, unclear trade-offs, review, interpreting results.
+- \`mechanical\`: carrying out a settled spec, commits, moves, renames, formatting, running known commands, status reports.
+Make that call alone and wait for its result: anything sent beside it still runs at the old level. Call it at the first piece of work too. Do not call it again while the kind stays the same, nor for a one-line answer. Say the new level in one short line of your reply. A level name as args (\`high\`) is your own choice, and is refused unless the user has permitted that. If a call is refused, carry on at the level in force.
+When the user asks for something about effort in their own words, call the same skill with the request, then their whole sentence copied exactly in double quotes: \`fix <level> "<words>"\` (stay at one level), \`auto "<words>"\` (back to these rules), \`discretion on "<words>"\` or \`discretion off "<words>"\` (you may choose levels yourself, or not), \`analytical=<level> mechanical=<level> "<words>"\` (this project's rules), \`off "<words>"\` or \`on "<words>"\` (this project). Never quote words that do not ask for it.`
+
+const session = atom({ plugin: 'effort-rules', key: 'session' } as const, {} as Session, {
+  shape: 'session-1',
+})
+
+const isLevel = (x: unknown): x is Level => LEVELS.includes(x as Level)
+const isKind = (x: unknown): x is Kind => KINDS.includes(x as Kind)
+/** A message as its sentences, so that spacing, case, curly quotes and a final full stop do not matter. */
+const sentences = (text: string): string[] =>
+  text
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u201c\u201d]/g, '"')
+    .toLowerCase()
+    .split(/(?<=[.!?])\s+|\n+/)
+    .map(part => part.replace(/\s+/g, ' ').trim().replace(/[.!?;:]+$/, ''))
+    .filter(Boolean)
+/** Whole sentences only: a part could drop the "don't" before it. */
+const isQuoted = (words: string, message: string): boolean => {
+  const wanted = sentences(words)
+  const had = sentences(message)
+  return wanted.length > 0 && had.some((_, at) => wanted.every((part, i) => had[at + i] === part))
+}
+
+/** The level to send in place of the session's own, or undefined to leave it. */
+const target = (s: Session): Level | undefined => s.fixed ?? (s.isOwners ? undefined : s.level)
+
+/** Keeps the settings a file may hold and drops the rest; a typo falls back to the default. */
+const checked = (raw: any): Partial<Config> => {
+  const out: Partial<Config> = {}
+  for (const key of ['analytical', 'mechanical', 'discretionCeiling'] as const)
+    if (isLevel(raw?.[key])) out[key] = raw[key]
+  for (const key of ['enabled', 'discretion'] as const)
+    if (typeof raw?.[key] === 'boolean') out[key] = raw[key]
+  return out
+}
+
+const files = async ($: EngineInterface) => {
+  const home = (await $.env.get('HOME')) ?? ''
+  const root = await $.session.cwd()
+  return {
+    global: (await $.env.get('CCAGE_EFFORT_GLOBAL_FILE')) ?? `${home}/.claude/effort-rules.json`,
+    project: (await $.env.get('CCAGE_EFFORT_PROJECT_FILE')) ?? `${root}/.claude/effort-rules.json`,
+  }
+}
+const load = async ($: EngineInterface, path: string): Promise<any> => {
+  if (!(await $.fs.exists(path))) return {}
+  try {
+    return JSON.parse(await $.fs.read(path))
+  } catch {
+    $.ui.toast(`effort rules: ${path} is not valid JSON and is ignored`)
+    return {}
+  }
+}
+const config = async ($: EngineInterface): Promise<Config> => {
+  const at = await files($)
+  const s = await read($, session)
+  const merged = {
+    ...DEFAULTS,
+    ...checked(await load($, at.global)),
+    ...checked(await load($, at.project)),
+  }
+  return {
+    ...merged,
+    enabled: s.enabled ?? merged.enabled,
+    discretion: s.discretion ?? merged.discretion,
+  }
+}
+const save = async ($: EngineInterface, scope: 'project' | 'global', change: Partial<Config>) => {
+  const path = (await files($))[scope]
+  if (await $.fs.exists(path)) {
+    try {
+      JSON.parse(await $.fs.read(path))
+    } catch {
+      throw new Error(`${path} is not valid JSON; mend or delete it first`)
+    }
+  }
+  await $.fs.write(path, `${JSON.stringify({ ...(await load($, path)), ...change }, null, 2)}\n`)
+}
+const log = async ($: EngineInterface, who: string, asked: string, outcome: Outcome) => {
+  const dir = (await $.env.get('CLAUDE_CONFIG_DIR')) ?? `${await $.env.get('HOME')}/.claude`
+  const line = [
+    new Date().toISOString(),
+    await $.session.id(),
+    who,
+    outcome.isRefused ? 'REFUSED' : 'ALLOWED',
+    asked.replace(/\s+/g, ' '),
+    outcome.text.replace(/\s+/g, ' '),
+  ].join('\t')
+  await $.process
+    .run(['sh', '-c', 'mkdir -p "$1" && printf "%s\\n" "$2" >> "$1/effort_rules.log"', 'sh', `${dir}/logs`, line])
+    .catch(() => undefined)
+}
+const show = async ($: EngineInterface) => {
+  const s = await read($, session)
+  const level = target(s)
+  const why = s.fixed ? 'fixed by you' : (s.kind ?? 'own choice')
+  $.ui.status(level === undefined ? undefined : `effort ${level} (${why})`)
+}
+
+/** The owner set a level themselves: it is sent untouched from here on. */
+const lock = async ($: EngineInterface, asked: string) => {
+  await update($, session, (s: Session) => ({
+    ...s,
+    fixed: undefined,
+    isOwners: true,
+    isPending: false,
+    baseline: undefined,
+  }))
+  await log($, 'owner', asked, { text: "the level is the owner's" })
+  await show($)
+}
+
+/** In a terminal /effort answers a hook nothing, slider or not; its result is the row after it. */
+const settle = async ($: EngineInterface) => {
+  if (!(await read($, session)).isPending) return
+  const rows = await $.session.messages()
+  const at = rows.findLastIndex(row => row.text.includes('<command-name>/effort</command-name>'))
+  if (at >= 0 && IS_SET.test(rows[at + 1]?.text ?? '')) return lock($, '/effort')
+  await update($, session, (s: Session) => ({ ...s, isPending: false }))
+}
+
+const status = async ($: EngineInterface): Promise<string> => {
+  const c = await config($)
+  const s = await read($, session)
+  const at = await files($)
+  const now = s.fixed
+    ? `fixed at ${s.fixed} by you`
+    : s.isOwners
+      ? 'your own /effort level, which the session may not change (/effort-rules auto hands it back)'
+      : s.level
+        ? `${s.level} (${s.kind ?? 'the session chose it'})`
+        : "the session's starting level; no kind of work declared yet"
+  return [
+    `Effort rules are ${c.enabled ? 'on' : 'off'}. Now: ${now}.`,
+    `Analytical work: ${c.analytical}. Mechanical work: ${c.mechanical}.`,
+    `The session's own choice: ${c.discretion ? `permitted, up to ${c.discretionCeiling}` : 'not permitted'}.`,
+    `Settings: ${at.project} (this project), over ${at.global} (every project).`,
+  ].join('\n')
+}
+
+/** Says so when a change for every project is not what this project does. */
+const hidden = async ($: EngineInterface, reach: Scope, change: Partial<Config>): Promise<string> => {
+  const c = await config($)
+  const isHidden = reach === 'global' && Object.entries(change).some(([key, value]) => c[key as keyof Config] !== value)
+  return isHidden ? " This project's own setting differs and wins here." : ''
+}
+
+/** What the owner may ask, from /effort-rules or in quoted words. */
+const ownerRequest = async ($: EngineInterface, line: string): Promise<Outcome> => {
+  const words = line.split(/\s+/).filter(Boolean)
+  const scopes = words.filter(w => /^--(session|project|global)$/.test(w))
+  const [verb, value, ...rest] = words.filter(w => !scopes.includes(w))
+  const scope = scopes[0]?.slice(2) as Scope | undefined
+  const usage: Outcome = { text: `Not understood. Use: ${USAGE}`, isRefused: true }
+  if (scopes.length > 1) return usage
+
+  if (verb === undefined || (verb === 'status' && value === undefined)) return { text: await status($) }
+
+  if (verb === 'fix' && isLevel(value) && rest.length === 0 && (scope ?? 'session') === 'session') {
+    await update($, session, (s: Session) => ({ ...s, fixed: value, isOwners: false }))
+    return {
+      text: (await config($)).enabled
+        ? `Effort stays at ${value} until you change it.`
+        : `Effort stays at ${value} once the rules are on again (/effort-rules on); /effort sets it now.`,
+    }
+  }
+  if (verb === 'auto' && value === undefined && (scope ?? 'session') === 'session') {
+    await update($, session, (s: Session) => ({ ...s, fixed: undefined, isOwners: false }))
+    return { text: 'Effort follows the rules again.' }
+  }
+  if ((verb === 'on' || verb === 'off') && value === undefined) {
+    const enabled = verb === 'on'
+    const reach = scope ?? 'project'
+    if (reach !== 'session') await save($, reach, { enabled })
+    // The session's own answer goes, or it would outrank the file just written.
+    await update($, session, (s: Session) => ({
+      ...s,
+      kind: undefined,
+      level: undefined,
+      enabled: reach === 'session' ? enabled : undefined,
+    }))
+    return { text: `Effort rules are ${verb} (${reach}).${await hidden($, reach, { enabled })}` }
+  }
+  if (verb === 'discretion' && (value === 'on' || value === 'off') && rest.length === 0) {
+    const discretion = value === 'on'
+    const reach = scope ?? 'session'
+    if (reach !== 'session') await save($, reach, { discretion })
+    await update($, session, (s: Session) => ({
+      ...s,
+      discretion: reach === 'session' ? discretion : undefined,
+      // A level the session chose for itself goes with the permission.
+      ...(discretion || s.kind ? {} : { level: undefined }),
+    }))
+    return {
+      text: discretion
+        ? `The session may choose its own level, up to ${(await config($)).discretionCeiling} (${reach}).${await hidden($, reach, { discretion })}`
+        : `The session may no longer choose its own level (${reach}).${await hidden($, reach, { discretion })}`,
+    }
+  }
+  const pairs = [verb, value, ...rest].filter(w => w !== undefined).map(w => (w as string).split('='))
+  if (pairs.every(p => p.length === 2 && isKind(p[0]) && isLevel(p[1])) && scope !== 'session') {
+    const change = Object.fromEntries(pairs) as Partial<Config>
+    const reach = scope ?? 'project'
+    await save($, reach, change)
+    const c = await config($)
+    await update($, session, (s: Session) => (s.kind ? { ...s, level: c[s.kind] } : s))
+    return { text: `Analytical work: ${c.analytical}. Mechanical work: ${c.mechanical} (${reach}).${await hidden($, reach, change)}` }
+  }
+  return usage
+}
+
+/** What the session may ask by itself, and the owner's requests it passes on with a quote. */
+const sessionRequest = async ($: EngineInterface, args: string): Promise<Outcome> => {
+  const quoted = /^([^"]*?)\s*"([\s\S]*)"\s*$/.exec(args)
+  const s = await read($, session)
+  if (quoted) {
+    if (!(s.typed ?? []).some((message: string) => isQuoted(quoted[2] ?? '', message)))
+      return {
+        text: 'The user typed no such sentence in this session. Copy the whole sentence exactly, or ask them to type /effort-rules.',
+        isRefused: true,
+      }
+    return ownerRequest($, quoted[1] ?? '')
+  }
+  const c = await config($)
+  if (!c.enabled) return { text: 'The user switched the effort rules off. Carry on.', isRefused: true }
+  if (s.fixed || s.isOwners)
+    return { text: 'The user fixed the effort level. Carry on at it until they hand it back.', isRefused: true }
+
+  const asked = args.trim()
+  if (isKind(asked)) {
+    await update($, session, (was: Session) => ({ ...was, kind: asked, level: c[asked] }))
+    return { text: `Effort is now ${c[asked]} (${asked} work).` }
+  }
+  if (isLevel(asked)) {
+    if (!c.discretion)
+      return {
+        text: 'Choosing a level yourself is not permitted. Use analytical or mechanical.',
+        isRefused: true,
+      }
+    if (LEVELS.indexOf(asked) > LEVELS.indexOf(c.discretionCeiling))
+      return { text: `Your own choice goes up to ${c.discretionCeiling}.`, isRefused: true }
+    await update($, session, (was: Session) => ({ ...was, kind: undefined, level: asked }))
+    return { text: `Effort is now ${asked} (your own choice).` }
+  }
+  return {
+    text: 'Use analytical or mechanical. Anything else needs the words the user typed, in double quotes.',
+    isRefused: true,
+  }
+}
+
+export const register: Register = on => {
+  // A headless run (a review, a worker, a script) was started at the effort its caller chose.
+  let isActive = false
+
+  let outcomeText = ''
+
+  on('session.start', async ($, e, next) => {
+    isActive = e.isInteractive || (await $.env.get('CCAGE_EFFORT_HEADLESS')) === '1'
+    if (isActive) {
+      await $.command.register({
+        name: 'effort-rules',
+        description: 'Show or change how the session sets its own effort level',
+        argumentHint: '[status | auto | fix <level> | analytical=<level> | discretion on|off | on | off]',
+      })
+      await show($)
+    }
+    return next(e)
+  })
+
+  on('prompt.compose', async ($, e, next) => {
+    const made = await next(e)
+    if (!isActive || !(await config($)).enabled) return made
+    return {
+      ...made,
+      sections: [...made.sections, { id: 'effort-rules:rules', text: SECTION, scope: 'session' as const }],
+    }
+  })
+
+  // /clear starts new work in the same process: what the owner fixed stays, the declared kind goes.
+  on('session.end', async ($, e, next) => {
+    if (e.reason === 'clear' || e.reason === 'resume') {
+      await update($, session, (s: Session) => ({ ...s, kind: undefined, level: undefined }))
+      await show($)
+    }
+    return next(e)
+  })
+
+  // What was submitted since the last turn began, and the turn in hand. Several messages can start one turn.
+  const NOTHING = { isCommand: false, isUltrathink: false, isMidTurn: false }
+  let waiting = NOTHING
+  let turn = waiting
+  on('prompt.submit', async ($, e, next) => {
+    const isUltrathink = /\bultrathink\b/i.test(e.text)
+    const isMidTurn = e.turnId !== undefined
+    // What went into the running turn says nothing about the one this message starts.
+    if (!isMidTurn && waiting.isMidTurn) waiting = NOTHING
+    waiting = {
+      isMidTurn,
+      isCommand: waiting.isCommand || e.command !== undefined,
+      isUltrathink: waiting.isUltrathink || isUltrathink,
+    }
+    if (isUltrathink) turn = { ...turn, isUltrathink }
+    if (isActive) await settle($)
+    const kind = e.origin.kind
+    if (isActive && (kind === 'composer' || kind === 'bridge' || kind === 'sdk'))
+      await update($, session, (s: Session) => ({
+        ...s,
+        typed: [...(s.typed ?? []), e.text].slice(-TYPED_KEPT),
+      }))
+    return next(e)
+  })
+
+  on('command.run', { command: 'effort-rules' }, async ($, e) => {
+    await settle($)
+    const was = await config($)
+    const outcome = await ownerRequest($, e.args.trim()).catch(
+      (error: unknown): Outcome => ({ text: String(error), isRefused: true }),
+    )
+    // A level picked before this command is already answered by it, so the next turn's is taken as read.
+    await update($, session, (s: Session) => ({ ...s, baseline: undefined }))
+    await log($, 'owner', e.args, outcome)
+    await show($)
+    // A conversation keeps the system prompt it began with, so a switch on or off is told here.
+    const { enabled } = await config($)
+    if (enabled === was.enabled) return { text: outcome.text }
+    return { text: outcome.text, context: [enabled ? SECTION : `The effort rules are off: do not call ${SKILL}.`] }
+  })
+
+  on('command.run', { command: 'effort' }, async ($, e, next) => {
+    const ran = await next(e)
+    if (!isActive) return ran
+    if (IS_SET.test(ran.text ?? '')) await lock($, `/effort ${e.args}`)
+    else if (ran.text === undefined) await update($, session, (s: Session) => ({ ...s, isPending: true }))
+    return ran
+  })
+
+  on('tool.call', { tool: 'Skill' }, async ($, e, next) => {
+    if (e.skill !== SKILL) return next(e)
+    if (!isActive || e.agentId !== undefined)
+      return { deny: 'Effort rules cover the main interactive session only. Carry on.' }
+    const outcome = await sessionRequest($, e.args ?? '').catch(
+      (error: unknown): Outcome => ({ text: String(error), isRefused: true }),
+    )
+    await log($, 'session', e.args ?? '', outcome)
+    if (outcome.isRefused) return { deny: outcome.text }
+    outcomeText = outcome.text
+    await show($)
+    return next(e)
+  }).catch(($, e, next) =>
+    next.called || e.skill !== SKILL ? next(e) : { deny: 'The effort rules failed. Carry on at the level in force.' },
+  )
+
+  // The skill's text enters the running turn as a message: the API takes a new level only with one.
+  on('skill.prompt', { skill: SKILL }, ($, e, next) =>
+    next({ ...e, text: `${outcomeText} Carry on with the task.` }),
+  )
+
+  on('turn.step', async function* ($, e, next) {
+    if (!isActive || e.agentId !== undefined) return yield* next(e)
+    if (e.index === 0) {
+      turn = waiting
+      waiting = NOTHING
+    }
+    const own = e.effort === undefined ? undefined : String(e.effort)
+    // A command or ultrathink may bring a level of its own, which says nothing about the session's.
+    const isPlain = !turn.isCommand && !turn.isUltrathink
+    let s = await read($, session)
+    const isStale = isPlain && (s.baseline !== own || s.model !== e.model)
+    if (e.index === 0 && (isStale || s.isProvisional || s.baseline === undefined)) {
+      // Same model, another level, and nobody ran a command: the owner used a picker or their phone.
+      const isPicked = isPlain && s.baseline !== undefined && !s.isProvisional && s.model === e.model
+      s = await update($, session, (was: Session) => ({
+        ...was,
+        baseline: own,
+        isProvisional: !isPlain,
+        model: e.model,
+        ...(isPicked ? { fixed: undefined, isOwners: true } : {}),
+      }))
+      if (isPicked) await show($)
+    }
+    const level = target(s)
+    // A step already at another level belongs to a skill that sets its own.
+    if (level === undefined || turn.isUltrathink || own !== s.baseline) return yield* next(e)
+    // Another session of this project may have switched the rules off since.
+    if (!(await config($)).enabled) return yield* next(e)
+    return yield* next({ ...e, effort: level })
+  })
+}

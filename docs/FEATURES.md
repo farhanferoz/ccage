@@ -826,6 +826,47 @@ Create `~/.claude-master/commands/`, `~/.claude-master/agents/`, `~/.claude-mast
 
 ---
 
+## Effort rules (`CCAGE_EFFORT_RULES=1`)
+
+The session sets its own effort level by the kind of work, under rules you set: analytical work (design, debugging, review) at `xhigh`, mechanical work (a settled spec, commits, renames) at `medium`. It takes effect within the running turn and lasts until the kind of work changes. Effort only: the model is never touched, and the same two levels apply to whichever model runs. Sub-agents keep their own effort settings.
+
+Off by default. `export CCAGE_EFFORT_RULES=1` in your shell rc makes the wrapper load the plugin `install.sh` put in `<prefix>/share/ccage/plugins/effort-rules`. It acts in terminal sessions only: a `claude -p` run, and a session the phone listener itself runs, keep the effort they were started with.
+
+### Who decides
+
+| | What happens |
+|---|---|
+| Default | The session says which kind of work it is starting; the plugin applies your level for that kind. The session cannot name a level itself. |
+| `/effort <level>`, or another level picked for the same model in `/model` or on the phone | Your level holds. The session cannot change it until you type `/effort-rules auto`. |
+| `/effort-rules fix <level>` | The same, kept through `/clear`. |
+| `/effort-rules discretion on` | The session may also choose a level by its own judgement, up to `discretionCeiling`. |
+| `/effort-rules off` | The plugin does nothing in this project until `/effort-rules on`. |
+
+You can also ask in your own words ("stay at low effort", "in this project analytical work runs at max"). The session passes the request on with your sentence quoted, and the plugin refuses it unless you typed that whole sentence in this session. It does not judge what the words mean.
+
+### `/effort-rules`
+
+`status` · `auto` · `fix <level>` · `analytical=<level> mechanical=<level>` · `discretion on|off` · `on` · `off`
+
+Add `--session`, `--project` or `--global` to say how far it reaches. Left out: levels, `on` and `off` are saved for the project, `discretion` is for the session. `fix` and `auto` are always for the session.
+
+### Settings files
+
+`~/.claude/effort-rules.json` for every project; `effort-rules.json` in the project's own config dir (`~/.claude-<project>/`, shared by its slots) over it. Every key is optional, and an unknown value is ignored:
+
+```json
+{ "enabled": true, "analytical": "xhigh", "mechanical": "medium", "discretion": false, "discretionCeiling": "xhigh" }
+```
+
+### Limits
+
+- The kind of work is the session's judgement. Every request, allowed or refused, is one line in `logs/effort_rules.log` in the config dir.
+- Picking another model keeps the rules in force, even with a level picked beside it: type `/effort` after it to fix one.
+- An `ultrathink` turn is never changed. A skill with an effort of its own keeps it, unless that is also the session's own level: the two cannot be told apart.
+- A level the model lacks, or above a `maxEffortLevel` cap, runs at the highest one allowed.
+- Claude Code's own effort display shows the level you set, not the one the rules apply; the plugin shows its own in the status area and in `/effort-rules status`.
+- A conversation keeps the system prompt it began with, so `/effort-rules on` and `off` tell the session directly. Neither they nor a switch of level re-read the conversation (measured 2026-12-20 on Opus 5.5; level switches on Sonnet 5.5 and Fable 5.2 too).
+
 ## Phone cards (`ccage remote`) [Linux with systemd]
 
 One Remote Control card per project in the Claude app, whether or not anything is running. While no terminal session is open, a background listener (`claude remote-control`) holds the card. The first message sent to it starts the project in `ccage-auto`, in a terminal session the computer can open, and that session publishes itself as the project's only card.
@@ -1011,7 +1052,7 @@ Every duration, window, cap and count the tools use is a variable with today's v
 
 `share/hooks/stop_continuation_guard.sh`. A value that is not a non-negative number is ignored, the default is used and one `SETTING-IGNORED` line goes to `stop_continuation_guard.log`. (`CCLAUDE_STOPGUARD_MODE` and `CCLAUDE_STOPGUARD_MAX` are older and unchanged.) The hook also reads `CCAGE_AUTOCK_INJECTION_TOLERANCE_S` and `CCAGE_AUTOCK_JOB_TAIL_CHARS` above.
 
-"Did the owner type" is one reader, `lib/ccage_typed.py`, used by this hook (is the session attended), by `ccage-auto` (did the owner answer a hold) and by `checkpoint-init.sh mark-done` (which refuses the `--final` marker while the owner typed within `CCAGE_STOPGUARD_ATTENDED_WINDOW_S`, naming a plain `/checkpoint` as the remedy, and logs every decision to `checkpoint_mark_done.log` in the config directory). It reads the transcript backwards, in chunks, until a row older than the window by more than `CCAGE_TYPED_REORDER_S` (rows are not appended in time order: a compaction summary is stamped up to 72 minutes early, so stopping at the first older row hid an owner who had typed 11 minutes before): there is no byte cap (the old `CCAGE_AUTOCK_TYPED_SCAN_BYTES` is retired and ignored). A user turn and a message typed while the session was working both count; a row within `CCAGE_AUTOCK_INJECTION_TOLERANCE_S` of `ccage-auto`'s own newest injection is skipped and the scan goes on to earlier rows. If the reader is missing or the transcript unreadable, the session counts as attended and one line goes to the guard log.
+"Did the owner type" is one reader, `lib/ccage_typed.py`, used by this hook (is the session attended), by `ccage-auto` (did the owner answer a hold) and by `checkpoint-init.sh mark-done` (which refuses the `--final` marker while the owner typed within `CCAGE_STOPGUARD_ATTENDED_WINDOW_S`, unless they asked for it: their own `/checkpoint final`, or any message of theirs that the session quotes whole with `mark-done --owner`, and logs every decision to `checkpoint_mark_done.log` in the config directory). It reads the transcript backwards, in chunks, until a row older than the window by more than `CCAGE_TYPED_REORDER_S` (rows are not appended in time order: a compaction summary is stamped up to 72 minutes early, so stopping at the first older row hid an owner who had typed 11 minutes before): there is no byte cap (the old `CCAGE_AUTOCK_TYPED_SCAN_BYTES` is retired and ignored). A user turn and a message typed while the session was working both count; a row within `CCAGE_AUTOCK_INJECTION_TOLERANCE_S` of `ccage-auto`'s own newest injection is skipped and the scan goes on to earlier rows. If the reader is missing or the transcript unreadable, the session counts as attended and one line goes to the guard log.
 
 What is still running comes from the Stop payload's `background_tasks` when Claude Code sends it, and from the job files on disk otherwise. A `subagent` task feeds the idle-subagents check, and any other running task counts as a background job that needs a watcher, except a `teammate`: the payload reports an idle teammate as running, so teammates feed neither check. Each decision line in the log ends with `kinds=`, the running tasks counted by type (`unknown` when the list was inferred from disk).
 

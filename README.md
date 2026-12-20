@@ -368,6 +368,10 @@ It writes a git-excluded control file (`.ccage-autock.conf`) in the project dir,
 
 > Caveat: unattended auto-resume types "resume from `RESUME.md`" with no person in the loop, so a crafted `RESUME.md` in an untrusted checkout is acted on immediately. Do not run `ccage-auto` unattended in untrusted repos. `CCAGE_NO_AUTOLOAD=1` disables the reload.
 
+## Effort rules (`CCAGE_EFFORT_RULES=1`)
+
+The session raises and lowers its own effort by the kind of work: analytical at `xhigh`, mechanical at `medium`, both yours to change per project. Your own `/effort` always wins. See [docs/FEATURES.md](docs/FEATURES.md#effort-rules-ccage_effort_rules1).
+
 ## Phone cards (`ccage remote`)
 
 One Remote Control card per project in the Claude app. Send a message to a card and the project starts in `ccage-auto`, in a terminal session you can also open on the computer; archive the card and the session saves a checkpoint, closes, and leaves a fresh card. Linux with systemd, and off until you turn it on:

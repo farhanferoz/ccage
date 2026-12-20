@@ -67,6 +67,11 @@ for f in "$prefix/share/ccage/lib/ccage_plan.py" "$prefix/share/ccage/lib/ccage_
          "$prefix"/share/ccage/lib/ccage_remote*.py "$prefix"/share/ccage/systemd/ccage-remote*; do
     if [ -f "$f" ]; then run rm -f "$f"; printf 'removed %s\n' "$f"; fi
 done
+# The whole folder: Claude Code writes type files of its own into a plugin it has loaded.
+if [ -d "$prefix/share/ccage/plugins/effort-rules" ]; then
+    run rm -rf "$prefix/share/ccage/plugins/effort-rules"
+    printf 'removed %s/share/ccage/plugins/effort-rules\n' "$prefix"
+fi
 if [ -f "$prefix/share/ccage/ccage-handoff.sh" ]; then
     run rm -f "$prefix/share/ccage/ccage-handoff.sh"
     printf 'removed %s/share/ccage/ccage-handoff.sh\n' "$prefix"
@@ -86,7 +91,7 @@ if [ -f "$prefix/share/ccage/claude-isolation.sh" ]; then
     printf 'removed %s/share/ccage/claude-isolation.sh\n' "$prefix"
 fi
 # rmdir the empty lib/, prompts/ and share/ccage dirs if we left them behind, but don't force.
-for d in "$prefix/share/ccage/lib" "$prefix/share/ccage/prompts" "$prefix/share/ccage/systemd"; do
+for d in "$prefix/share/ccage/lib" "$prefix/share/ccage/prompts" "$prefix/share/ccage/systemd" "$prefix/share/ccage/plugins"; do
     if [ -d "$d" ]; then
         if [ "$dry_run" = 1 ]; then
             printf '+ rmdir %s (if empty)\n' "$d"

@@ -19,6 +19,8 @@
 #   CCAGE_PREFIX                 — dir name prefix (default: .claude-)
 #   CCAGE_PLUGINS_FROM           — folder of plugin dirs to load into every cage
 #                                  via --plugin-dir (opt-in; default: unset)
+#   CCAGE_EFFORT_RULES=1         — load ccage's effort-rules plugin: the session sets
+#                                  its own effort by the kind of work (default: unset)
 #
 # Extension hooks (redefine in a companion file — see Extension model below):
 #   _ccage_config_dir_override PWD
@@ -1277,6 +1279,27 @@ _ccage_collect_plugin_dirs() {
     done
 }
 
+# ---- effort rules, off unless CCAGE_EFFORT_RULES=1 ----
+# Loads the plugin `ccage` was installed with (a checkout's own copy when bin/ccage runs from one). Prints one
+# line and launches without it when the files are missing. The project's settings file sits in its config dir, so
+# no repository gains a file; a slot reads the project's own, not one per slot.
+_ccage_add_effort_rules() {
+    [ "${CCAGE_EFFORT_RULES:-}" = 1 ] || return 0
+    local bin root dir
+    bin="$(command -v ccage 2>/dev/null)" || bin=""
+    root="${bin%/bin/ccage}"
+    for dir in "$root/share/ccage/plugins/effort-rules" "$root/share/plugins/effort-rules"; do
+        if [ -n "$bin" ] && [ -f "$dir/.claude-plugin/plugin.json" ]; then
+            _ccage_extra_args+=(--plugin-dir "$dir")
+            local project="$1"
+            [ -n "${CCAGE_SLOT:-}" ] && project="${project%"--$CCAGE_SLOT"}"
+            export CCAGE_EFFORT_PROJECT_FILE="$project/effort-rules.json"
+            return 0
+        fi
+    done
+    printf 'ccage: CCAGE_EFFORT_RULES=1 but the effort-rules plugin is not installed; run install.sh\n' >&2
+}
+
 # ---- phone cards (`ccage remote`), off unless CCAGE_REMOTE=1 ----
 # Is `claude "$@"` an interactive session, which publishes a phone card of its own?
 # Sets _ccage_remote_named=1 when the user has named it.
@@ -1349,7 +1372,12 @@ claude() {
         # After the pre-exec hook on purpose: a statusLine the user's overrides just
         # seeded into a newborn cage gets wrapped on this same launch.
         _ccage_seed_statusline_tee "$CLAUDE_CONFIG_DIR"
-        _ccage_collect_plugin_dirs   # opt-in: --plugin-dir flags for CCAGE_PLUGINS_FROM
+        # The listener takes no plugin flags, and lib/ccage_remote.py knows it by its first words.
+        case "${1:-}" in
+            remote-control|rc) ;;
+            *) _ccage_collect_plugin_dirs ;;   # opt-in: --plugin-dir flags for CCAGE_PLUGINS_FROM
+        esac
+        if _ccage_remote_is_session "$@"; then _ccage_add_effort_rules "$CLAUDE_CONFIG_DIR"; fi
         [ -n "$remote_name" ] && [ -z "$_ccage_remote_named" ] && _ccage_extra_args+=(--name "$remote_name")
 
         # ${arr[@]+"${arr[@]}"} is the bash-3.2-safe idiom for expanding a possibly-

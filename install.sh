@@ -213,6 +213,11 @@ if [ "$install_cli" = 1 ]; then
         install_file "$remote_file" "$prefix/share/ccage/systemd/$(basename "$remote_file")"
     done
 
+    # The effort-rules plugin. Inert until CCAGE_EFFORT_RULES=1, which makes the wrapper load it.
+    for plugin_file in .claude-plugin/plugin.json hooks/hooks.json hooks/register.ts types/index.d.ts skills/set/SKILL.md; do
+        install_file "$REPO_ROOT/share/plugins/effort-rules/$plugin_file" "$prefix/share/ccage/plugins/effort-rules/$plugin_file"
+    done
+
     # ccage-auto's AskUserQuestion guard goes to the fixed hooks path (like the
     # session-docs hooks) — the installed ccage-auto resolves it there, since
     # $prefix/bin/../share/hooks does not exist in an installed layout. Inert

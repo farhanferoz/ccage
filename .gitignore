@@ -12,3 +12,7 @@ __pycache__/
 # These contain conversation transcripts and should never be committed.
 backups/
 projects/
+
+# Written by Claude Code into a plugin folder it loads
+share/plugins/*/tsconfig.json
+share/plugins/*/.claude-plugin/types/

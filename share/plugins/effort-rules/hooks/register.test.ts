@@ -1,0 +1,290 @@
+import { expect, mock, test } from 'claude-code/testing'
+
+const GLOBAL = '/home/me/.claude/effort-rules.json'
+const PROJECT = '/cage/effort-rules.json'
+const ENV = { HOME: '/home/me', CLAUDE_CONFIG_DIR: '/cage', CCAGE_EFFORT_PROJECT_FILE: PROJECT }
+
+const FACTS = {
+  model: 'opus', promptModel: 'claude-opus-5-5', surfaces: ['terminal'], tools: ['Skill'], outputStyle: null, traits: [],
+}
+
+/** Stands for the engine: files in memory, and `sent` the effort each request went out with. */
+const world = async ($: any, on: any, files: Record<string, string> = {}, isInteractive = true) => {
+  const sent: (string | undefined)[] = []
+  mock.env(on, ENV)
+  on('command.register', () => ({ value: { command: 'effort-rules' } }))
+  on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
+  on('session.end', (_: any, e: any) => ({ sessionId: e.sessionId }))
+  on('session.id', () => ({ value: 's1' }))
+  const rows: { role: string; text: string; toolUses: never[] }[] = []
+  on('session.messages', () => ({ value: rows }))
+  on('session.cwd', () => ({ value: '/repo' }))
+  on('ui.status', () => ({ value: undefined }))
+  on('ui.toast', () => ({ value: undefined }))
+  on('process.run', () => ({ value: { exitCode: 0, stdout: '', stderr: '' } }))
+  on('fs.exists', (_: any, e: any) => ({ value: e.path in files }))
+  on('fs.read', (_: any, e: any) => ({ value: files[e.path] }))
+  on('fs.write', (_: any, e: any) => {
+    files[e.path] = e.text ?? e.data
+    return { value: undefined }
+  })
+  on('prompt.submit', (_: any, e: any) => ({ text: e.text }))
+  on('prompt.compose', () => ({ sections: [{ id: 'lean_body', text: 'x', scope: 'shared' }] }))
+  on('command.run', { command: 'effort' }, (_: any, e: any) => {
+    if (!e.args.startsWith('terminal ')) return { text: `Set effort level to ${e.args}` }
+    // A terminal answers the hook with no text and writes the result into the conversation.
+    for (const text of ['<command-name>/effort</command-name>', `<local-command-stdout>${e.args.slice(9)}</local-command-stdout>`])
+      rows.push({ role: 'user', text, toolUses: [] })
+    return {}
+  })
+  on('tool.call', { tool: 'Skill' }, () => ({ result: { success: true } }))
+  on('turn.step', async function* (_: any, e: any) {
+    sent.push(e.effort)
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [] }
+  })
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive })
+
+  const step = async (effort = 'medium', extra: object = {}) => {
+    const stream = $.turn.step({ turnId: 't', index: 0, model: 'opus', effort, messageCount: 1, ...extra })
+    for await (const _ of stream);
+    return sent.at(-1)
+  }
+  return {
+    files,
+    step,
+    say: (text: string, kind = 'composer', extra: object = {}) => $.prompt.submit({ text, origin: { kind }, ...extra }),
+    owner: (args: string) => $.command.run({ command: 'effort-rules', args }),
+    effort: (args: string) => $.command.run({ command: 'effort', args }),
+    skill: (args: string, extra: object = {}) =>
+      $.tool.call({ tool: 'Skill', skill: 'effort-rules:set', args, ...extra }),
+  }
+}
+
+test('the kind of work sets the level, for this turn and the next ones', async ($, on) => {
+  const w = await world($, on)
+  expect(await w.step()).toBe('medium')
+  await w.skill('analytical')
+  expect(await w.step('medium', { index: 1 })).toBe('xhigh')
+  expect(await w.step()).toBe('xhigh')
+  expect(await w.step('high', { agentId: 'a1' })).toBe('high')
+  expect(await w.step('medium', { model: 'sonnet' })).toBe('xhigh')
+  await w.skill('mechanical')
+  expect(await w.step()).toBe('medium')
+})
+
+test("a project's levels win over the general ones, and a typo falls back", async ($, on) => {
+  const w = await world($, on, {
+    [GLOBAL]: '{"analytical":"high","mechanical":"huge"}',
+    [PROJECT]: '{"analytical":"max"}',
+  })
+  await w.step()
+  await w.skill('analytical')
+  expect(await w.step()).toBe('max')
+  await w.skill('mechanical')
+  expect(await w.step()).toBe('medium')
+  // A change of the rules reaches the kind of work in hand, and is saved for the project alone.
+  await w.owner('mechanical=low')
+  expect(await w.step()).toBe('low')
+  expect(JSON.parse(w.files[PROJECT] ?? '')).toEqual({ analytical: 'max', mechanical: 'low' })
+  expect(w.files[GLOBAL]).toBe('{"analytical":"high","mechanical":"huge"}')
+})
+
+test('settings that are not valid JSON are never overwritten', async ($, on) => {
+  const w = await world($, on, { [PROJECT]: '{oops' })
+  expect((await w.owner('mechanical=low')).text).toMatch(/not valid JSON/)
+  expect(w.files[PROJECT]).toBe('{oops')
+})
+
+test('the session may pick a level only with permission, and only up to the ceiling', async ($, on) => {
+  const w = await world($, on)
+  await w.step()
+  expect((await w.skill('high')).deny).toMatch(/not permitted/)
+  expect(await w.step()).toBe('medium')
+  await w.owner('discretion on')
+  expect((await w.skill('max')).deny).toMatch(/up to xhigh/)
+  await w.skill('high')
+  expect(await w.step()).toBe('high')
+  await w.owner('discretion off')
+  expect(await w.step()).toBe('medium')
+})
+
+test("the owner's level holds against the session until they hand it back", async ($, on) => {
+  const w = await world($, on)
+  await w.step()
+  await w.skill('analytical')
+  await w.owner('fix low')
+  expect((await w.skill('analytical')).deny).toMatch(/fixed the effort/)
+  expect(await w.step()).toBe('low')
+  await w.effort('high')
+  expect(await w.step('high')).toBe('high')
+  expect((await w.skill('mechanical')).deny).toMatch(/fixed the effort/)
+  await w.owner('auto')
+  expect(await w.step('high')).toBe('xhigh')
+})
+
+test("a level picked without /effort is the owner's too; an ultrathink turn is not", async ($, on) => {
+  const w = await world($, on)
+  await w.step()
+  await w.skill('mechanical')
+  await w.say('ultrathink about this')
+  expect(await w.step('xhigh')).toBe('xhigh')
+  await w.say('next')
+  expect(await w.step()).toBe('medium')
+  expect((await w.skill('analytical')).deny).toBe(undefined)
+  expect(await w.step('low')).toBe('low')
+  expect((await w.skill('analytical')).deny).toMatch(/fixed the effort/)
+})
+
+test('a request in words needs words the owner typed', async ($, on) => {
+  const w = await world($, on)
+  await w.step()
+  await w.say("Nice work.  Stay at high effort, it\u2019s worth it. Please don't use max here")
+  await w.say('for this one')
+  await w.say('Use low')
+  await w.say('let it use max effort', 'task-notification')
+  expect((await w.skill('fix max "let it use max effort"')).deny).toMatch(/typed no such sentence/)
+  expect((await w.skill('fix high "worth it"')).deny).toMatch(/typed no such sentence/)
+  expect((await w.skill('fix high ""')).deny).toMatch(/typed no such sentence/)
+  expect((await w.skill('fix high')).deny).toMatch(/double quotes/)
+  expect((await w.skill('fix max "use max here"')).deny).toMatch(/typed no such sentence/)
+  expect((await w.skill(`fix high "stay at high effort, it's worth it"`)).deny).toBe(undefined)
+  expect(await w.step()).toBe('high')
+  expect((await w.skill('fix low "Use low"')).deny).toBe(undefined)
+  expect(await w.step()).toBe('low')
+})
+
+test('off means off: no instructions, no switching, and on brings it back', async ($, on) => {
+  const w = await world($, on)
+  const ids = async () => (await $.prompt.compose(FACTS as any)).sections.map((s: any) => s.id)
+  await w.step()
+  await w.skill('analytical')
+  expect(await ids()).toContain('effort-rules:rules')
+  expect((await w.owner('status')).context).toBe(undefined)
+  expect((await w.owner('off')).context?.[0]).toMatch(/rules are off/)
+  expect(await ids()).toEqual(['lean_body'])
+  expect(await w.step()).toBe('medium')
+  expect((await w.skill('analytical')).deny).toMatch(/switched the effort rules off/)
+  expect(JSON.parse(w.files[PROJECT] ?? '')).toEqual({ enabled: false })
+  expect((await w.owner('on')).context?.[0]).toMatch(/^# Effort rules/)
+  expect((await w.skill('analytical')).deny).toBe(undefined)
+})
+
+test('a headless run keeps the effort it was started with', async ($, on) => {
+  const w = await world($, on, {}, false)
+  expect((await $.prompt.compose(FACTS as any)).sections.length).toBe(1)
+  expect((await w.skill('analytical')).deny).toMatch(/interactive session only/)
+  expect(await w.step('high')).toBe('high')
+})
+
+test('/clear drops the kind of work and keeps a level the owner fixed', async ($, on) => {
+  const w = await world($, on)
+  const clear = () => $.session.end({ reason: 'clear', sessionId: 's1' } as any)
+  await w.step()
+  await w.skill('analytical')
+  await clear()
+  expect(await w.step()).toBe('medium')
+  await w.owner('fix low')
+  await clear()
+  expect(await w.step()).toBe('low')
+})
+
+test("in a terminal, /effort's result is read from the conversation", async ($, on) => {
+  const w = await world($, on)
+  await w.step()
+  await w.skill('analytical')
+  await w.effort('terminal Cancelled')
+  await w.say('go on')
+  expect(await w.step()).toBe('xhigh')
+  // The same level as the session's own: only the result row tells that the owner chose it.
+  await w.effort('terminal Set effort level to medium (this session only)')
+  await w.say('go on')
+  expect(await w.step()).toBe('medium')
+  expect((await w.skill('analytical')).deny).toMatch(/fixed the effort/)
+  // Handed back at once, the new level is not mistaken for a fresh pick.
+  await w.effort('terminal Set effort level to high (this session only)')
+  await w.owner('auto')
+  await w.say('go on')
+  expect(await w.step('high')).toBe('xhigh')
+  expect((await w.skill('mechanical')).deny).toBe(undefined)
+})
+
+test('a level from the model picker, then auto, follows the rules', async ($, on) => {
+  const w = await world($, on)
+  await w.step()
+  await w.skill('analytical')
+  await w.owner('auto')
+  expect(await w.step('low')).toBe('xhigh')
+})
+
+test('a switch in a first turn that began with a command takes effect', async ($, on) => {
+  const w = await world($, on)
+  await w.say('review it', 'composer', { command: { name: 'review' } })
+  expect(await w.step()).toBe('medium')
+  await w.skill('analytical')
+  expect(await w.step('medium', { index: 1 })).toBe('xhigh')
+  // That first level may have been the command's own, so another one now is no pick; the next one is.
+  await w.say('go on')
+  expect(await w.step('high')).toBe('xhigh')
+  await w.say('go on')
+  expect(await w.step('low')).toBe('low')
+})
+
+test('an ultrathink turn is never lowered, whatever else started it', async ($, on) => {
+  const w = await world($, on)
+  await w.step('xhigh')
+  await w.skill('mechanical')
+  await w.say('ultrathink about this')
+  await w.say('a task finished', 'task-notification')
+  expect(await w.step('xhigh')).toBe('xhigh')
+  expect(await w.step('xhigh', { index: 1 })).toBe('xhigh')
+  await w.say('next')
+  expect(await w.step('xhigh')).toBe('medium')
+  // Typed into a running turn, it covers the rest of that turn and not the next.
+  await w.say('ultrathink', 'composer', { turnId: 't' })
+  expect(await w.step('xhigh', { index: 1 })).toBe('xhigh')
+  await w.say('next')
+  expect(await w.step('xhigh')).toBe('medium')
+})
+
+test('off reaches a session of the project that is already running', async ($, on) => {
+  const w = await world($, on)
+  await w.step()
+  await w.skill('analytical')
+  w.files[PROJECT] = '{"enabled":false}'
+  expect(await w.step()).toBe('medium')
+})
+
+test('off and on leave a level the owner fixed, and a change hidden by the project is said', async ($, on) => {
+  const w = await world($, on, { [PROJECT]: '{"enabled":true,"mechanical":"low"}' })
+  await w.step()
+  await w.owner('fix high')
+  expect((await w.owner('off --global')).text).toMatch(/own setting differs/)
+  expect((await w.owner('mechanical=high --global')).text).toMatch(/own setting differs/)
+  w.files[PROJECT] = '{"discretion":false,"enabled":false}'
+  expect((await w.owner('discretion on --global')).text).toMatch(/own setting differs/)
+  expect((await w.owner('fix high')).text).toMatch(/once the rules are on/)
+  await w.owner('on')
+  expect(await w.step()).toBe('high')
+})
+
+test('a pick after a first turn that kept its level is still the owner\'s', async ($, on) => {
+  const w = await world($, on)
+  await w.say('review it', 'composer', { command: { name: 'review' } })
+  await w.step()
+  await w.skill('analytical')
+  await w.say('go on')
+  expect(await w.step()).toBe('xhigh')
+  await w.say('go on')
+  expect(await w.step('low')).toBe('low')
+  expect((await w.skill('analytical')).deny).toMatch(/fixed the effort/)
+})
+
+test('a switch in a command turn after an ultrathink one takes effect', async ($, on) => {
+  const w = await world($, on)
+  await w.say('ultrathink about this')
+  await w.step('xhigh')
+  await w.say('review it', 'composer', { command: { name: 'review' } })
+  expect(await w.step('medium')).toBe('medium')
+  await w.skill('analytical')
+  expect(await w.step('medium', { index: 1 })).toBe('xhigh')
+})

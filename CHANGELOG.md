@@ -4,8 +4,18 @@ All notable changes to ccage. Format follows [Keep a Changelog](https://keepacha
 
 ## [Unreleased]
 
+## [0.33.0] — 2026-12-20
+
+Minor: a session can set its own effort level by the kind of work, off by default; and the owner's own messages are no longer refused or hidden.
+
+### Added
+
+- **The session sets its own effort by the kind of work** (`CCAGE_EFFORT_RULES=1`, off by default). Analytical work runs at `xhigh` and mechanical work at `medium`, changeable per project with `/effort-rules`. The owner's `/effort` holds until handed back, the session picks a level by its own judgement only when permitted, and sub-agents and the model are left alone. A skill carries the switch because the API takes a new level only with a message, so a mod alone changes nothing until the next prompt.
+
 ### Fixed
 
+- **The phone listener starts without plugin flags.** With `CCAGE_PLUGINS_FROM` set the wrapper put them before `remote-control`, which ignores them, and the hook that moves a phone message into a terminal no longer knew the listener.
+- **A final checkpoint the owner asks for is never refused for its wording.** `mark-done` judged the request by lists of words and refused the owner three times (10, 18 and 20 December, the last for "Why are we waiting for 15 minutes?", read as a request to wait). The lists are gone. The session quotes the owner's message (`mark-done --owner "<their whole message>"`) and the helper checks that they typed exactly that in this session; while they are present a session still needs a message of theirs to name, and what it means is the session's to judge, on the record in `checkpoint_mark_done.log`.
 - **A refused stop no longer hides the turn's message.** The Stop guard held the turn open, so an owner who reads only the message that ends a turn (the phone) never saw the answer (2026-12-19: five answers in a row). The guard now lets the turn end and wakes the session with its reason straight after (`asyncRewake`, exit 2). A session started before this update keeps the blocking registration until it is restarted: `ccage-auto` loads its per-run settings file at launch, and that copy wins over the project's.
 - **A final checkpoint asked for mid-turn is recognised.** A message sent while the session works is stored as an attachment, and the reader behind `/checkpoint --final` looked only at messages that start a turn, so the owner's own request was refused as "the owner is present" (2026-12-19).
 

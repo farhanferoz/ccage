@@ -1,6 +1,10 @@
 # shellcheck shell=bash
 # Shared fixtures for ccage bats tests.
 
+# The runner's own shell may point these at the real ~/.claude. A fake HOME does not redirect them, so an
+# install/uninstall test deleted the runner's installed skills (2026-12-20). Every file that loads this starts clean.
+unset CCAGE_SHARE_FROM CCAGE_HOOKS_DIR CCAGE_INSTALL_MANIFEST XDG_STATE_HOME
+
 # The on-disk project slug, computed the way Claude Code computes it: EVERY
 # non-alphanumeric character becomes "-", not just the path separators.
 #
