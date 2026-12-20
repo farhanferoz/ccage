@@ -1674,7 +1674,9 @@ m = importlib.util.module_from_spec(spec); loader.exec_module(m)
 p = m.write_guard_settings(sys.argv[2])
 assert p and os.path.isfile(p), p
 assert os.path.dirname(p) == sys.argv[2], p
-entry = json.load(open(p))["hooks"]["PreToolUse"][0]
+settings = json.load(open(p))
+assert settings["permissions"] == {"denyInsteadOfPrompting": True}, settings   # no prompt may hold an unattended run
+entry = settings["hooks"]["PreToolUse"][0]
 assert entry["matcher"] == "AskUserQuestion", entry
 cmd = entry["hooks"][0]["command"]
 assert cmd.startswith("bash "), cmd

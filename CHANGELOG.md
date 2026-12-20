@@ -7,6 +7,7 @@ All notable changes to ccage. Format follows [Keep a Changelog](https://keepacha
 ### Added
 
 - **A session says when its project's Claude sign-in is about to end.** Each project signs in on its own, so an unattended session could stop on an expired sign-in with no warning. From 7 days before (`CCAGE_LOGIN_WARN_DAYS`) the session start names the date and the command that renews it.
+- **An approval prompt no longer stops a `ccage-auto` session.** A few calls still ask for approval in bypass mode, such as a delete whose target comes from another command, and waited until someone pressed yes. They are now refused and the session carries on (Claude Code 2.1.319; `CCAGE_AUTOCK_NO_ASK_GUARD=1` turns it off). Plan mode is not available in such a session.
 
 ### Fixed
 

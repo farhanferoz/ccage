@@ -523,7 +523,10 @@ def write_guard_settings(sdir):
       * Stop — refuses to end a turn while work is plainly available (the root
         stating a next action and not taking it, or idling while subagents run).
         An interactive session must never pay a turn-end check, which is exactly
-        why this lives here and not in any cage settings.json."""
+        why this lives here and not in any cage settings.json.
+
+    With them goes `permissions.denyInsteadOfPrompting`, for the same reason: it also
+    takes the question and plan-mode tools away, so it must not reach other sessions."""
     guard = ask_guard_path()
     stop_guard = stop_guard_path()
     if not guard and not stop_guard:
@@ -544,7 +547,9 @@ def write_guard_settings(sdir):
             "hooks": [{"type": "command", "asyncRewake": True,
                        "command": "bash %s" % shlex.quote(stop_guard)}],
         }]
-    payload = {"hooks": hooks}
+    # A call that would wait for a person's approval is refused and the turn goes on. Bypass mode still
+    # prompts for some, such as `rm -rf "$(cat f)"` (measured 2026-12-20, 2.1.353). Read from 2.1.319.
+    payload = {"permissions": {"denyInsteadOfPrompting": True}, "hooks": hooks}
     with open(path, "w") as f:
         json.dump(payload, f, indent=2)
         f.write("\n")
