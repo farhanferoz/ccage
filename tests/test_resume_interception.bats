@@ -60,7 +60,7 @@ setup() {
 @test "pricing: per-model cache-write rates; unknown defaults to opus" {
     run _ccage_resume_price_cache_write claude-opus-4-8;   [ "$output" = "10" ]
     run _ccage_resume_price_cache_write claude-opus-4-7;   [ "$output" = "10" ]
-    run _ccage_resume_price_cache_write claude-sonnet-5;   [ "$output" = "6" ]
+    run _ccage_resume_price_cache_write claude-sonnet-5;   [ "$output" = "4" ]
     run _ccage_resume_price_cache_write claude-sonnet-4-6; [ "$output" = "6" ]
     run _ccage_resume_price_cache_write claude-haiku-4-5;  [ "$output" = "2" ]
     run _ccage_resume_price_cache_write claude-fable-5;    [ "$output" = "20" ]
@@ -73,7 +73,7 @@ setup() {
     run _ccage_resume_price_cache_write claude-opus-5-5;    [ "$output" = "8" ]
     run _ccage_resume_price_cache_write claude-sonnet-5-5;  [ "$output" = "4" ]
     run _ccage_resume_price_input claude-opus-5;            [ "$output" = "5" ]
-    run _ccage_resume_price_input claude-sonnet-5;          [ "$output" = "3" ]
+    run _ccage_resume_price_input claude-sonnet-5;          [ "$output" = "2" ]
     # Suffixed id matches its family instead of falling to the default.
     run _ccage_resume_price_cache_write 'claude-opus-4-8[1m]'; [ "$output" = "10" ]
     # Unknown model falls back to the CURRENT opus tier.
@@ -193,16 +193,27 @@ locate_in_proj() {
 
 @test "cache read price follows the per-model multiplier (mirrors ccage-handoff.sh)" {
     [ "$(_ccage_resume_price_cache_read claude-opus-5-5)" = 0.2 ]     # 4 x 0.05
-    [ "$(_ccage_resume_price_cache_read claude-sonnet-5-5)" = 0.2 ]   # 2 x 0.10
+    [ "$(_ccage_resume_price_cache_read claude-sonnet-5-5)" = 0.1 ]   # 2 x 0.05
     [ "$(_ccage_resume_price_cache_read claude-opus-4-8)" = 0.5 ]     # 5 x 0.10
     [ "$(_ccage_resume_price_cache_read claude-fable-5-1)" = 0.25 ]   # 10 x 0.025
+    [ "$(_ccage_resume_price_cache_read claude-fable-5-2)" = 0.2 ]    # 8 x 0.025
     [ "$(_ccage_resume_price_cache_read claude-haiku-4-5)" = 0.1 ]
     # The same answers as the handoff table, so the two cannot drift silently.
     source "$BATS_TEST_DIRNAME/../share/ccage-handoff.sh"
     local m
-    for m in claude-opus-5-5 claude-sonnet-5-5 claude-opus-4-8 claude-fable-5-1 claude-haiku-4-5; do
+    for m in claude-opus-5-5 claude-opus-5 claude-opus-4-8 claude-sonnet-5-5 claude-sonnet-5 \
+             claude-sonnet-4-6 claude-fable-5-2 claude-fable-5-1 claude-fable-5 \
+             claude-haiku-5-5 claude-haiku-4-5 some-future-model; do
+        [ "$(_ccage_resume_price_input "$m")" = "$(_ccage_handoff_price_input "$m")" ]
         [ "$(_ccage_resume_price_cache_read "$m")" = "$(_ccage_handoff_price_cache_read "$m")" ]
     done
+}
+
+@test "cost: Haiku 5.5 is priced by prompt size, 5x over 100,000 tokens" {
+    run _ccage_resume_compute_cost 1019000 claude-haiku-5-5 cold     # 1M x $1/M, +-25%
+    [ "$output" = "$(printf '0.75\t1.25\t1000000')" ]
+    [ "$(_ccage_resume_price_cache_write claude-haiku-5-5 100000)" = 0.2 ]
+    [ "$(_ccage_resume_price_cache_write claude-haiku-5-5 100001)" = 1 ]
 }
 
 @test "cost: the band, the prefix and the peak floor come from CCAGE_ESTIMATE_BAND_PCT, CCAGE_PREFIX_TOKENS and CCAGE_PEAK_MIN_CACHE_READ" {

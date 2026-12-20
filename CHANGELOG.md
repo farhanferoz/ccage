@@ -4,6 +4,14 @@ All notable changes to ccage. Format follows [Keep a Changelog](https://keepacha
 
 ## [Unreleased]
 
+### Added
+
+- **A session says when its project's Claude sign-in is about to end.** Each project signs in on its own, so an unattended session could stop on an expired sign-in with no warning. From 7 days before (`CCAGE_LOGIN_WARN_DAYS`) the session start names the date and the command that renews it.
+
+### Fixed
+
+- **Prices match the current table (2026-12-20).** Fable 5.2 was priced as Fable 5.1 or 5, Haiku 5.5 as Opus, Sonnet 5 at $3/$15 rather than $2/$10, and Sonnet 5.5 cache reads at twice their price, in the resume prompt and `ccage handoff`. The test that compares the two tables now covers every model in them.
+
 ## [0.33.0] — 2026-12-20
 
 Minor: a session can set its own effort level by the kind of work, off by default; and the owner's own messages are no longer refused or hidden.

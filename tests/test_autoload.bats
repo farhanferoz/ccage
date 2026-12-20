@@ -18,6 +18,7 @@ setup() {
     unset CCAGE_SLOT CCAGE_RESUME_BUDGET_LINES CCAGE_MEMORY_ORPHAN_MAX
     export CLAUDE_CONFIG_DIR="$CAGE"
     unset CLAUDE_PROJECT_DIR
+    export CCAGE_LOGIN_WARN_DAYS=0   # never ask the machine's real claude; its own test turns it on
 }
 
 # Run the hook with cwd = the temp repo (mirrors how Claude Code runs hooks).
@@ -962,4 +963,43 @@ EOF
     run run_hook
     [ "$status" -eq 0 ]
     [[ "$output" != *"Syncthing conflict"* ]]
+}
+
+# --- sign-in about to end ---------------------------------------------------
+
+@test "sign-in: warned about inside CCAGE_LOGIN_WARN_DAYS, silent outside it, off at 0" {
+    unset CCAGE_LOGIN_WARN_DAYS
+    mkdir -p "$CAGE" "$BATS_TEST_TMPDIR/bin"
+    printf '#!/usr/bin/env bash\necho "$*" >> "%s/asked"\nprintf "{\\n  \\"loggedIn\\": true,\\n  \\"loginExpiresAt\\": %%s\\n}\\n" "$(cat "%s/ends")"\n' \
+        "$BATS_TEST_TMPDIR" "$BATS_TEST_TMPDIR" > "$BATS_TEST_TMPDIR/bin/claude"
+    chmod +x "$BATS_TEST_TMPDIR/bin/claude"
+    export PATH="$BATS_TEST_TMPDIR/bin:$PATH"
+    ends_in_hours() {
+        python3 -c 'import datetime as d, sys; print((d.datetime.now(d.timezone.utc) + d.timedelta(hours=int(sys.argv[1]))).strftime("\"%Y-%m-%dT%H:%M:%S.123Z\""))' "$1" \
+            > "$BATS_TEST_TMPDIR/ends"
+    }
+    ends_in_hours 60
+    run run_hook
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"sign-in ends in 2 days"* ]]
+    [[ "$output" == *"CLAUDE_CONFIG_DIR=$CAGE command claude auth login"* ]]
+    grep -q '^auth status --json$' "$BATS_TEST_TMPDIR/asked"
+    ends_in_hours -5                      # already over
+    run run_hook
+    [[ "$output" == *"sign-in has ended"* ]]
+    ends_in_hours 228                     # 9.5 days: outside the default 7
+    run run_hook
+    [[ "$output" != *"sign-in"* ]]
+    grep -q 'sign-in ends .*9 days' "$CAGE/resume-autoload.log"   # the quiet path is on record
+    CCAGE_LOGIN_WARN_DAYS=12 run run_hook
+    [[ "$output" == *"sign-in ends in 9 days"* ]]
+    printf 'null' > "$BATS_TEST_TMPDIR/ends"    # signed out, or a Claude Code without the date
+    run run_hook
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"sign-in"* ]]
+    ends_in_hours 60
+    : > "$BATS_TEST_TMPDIR/asked"
+    CCAGE_LOGIN_WARN_DAYS=0 run run_hook
+    [[ "$output" != *"sign-in"* ]]
+    [ ! -s "$BATS_TEST_TMPDIR/asked" ]
 }

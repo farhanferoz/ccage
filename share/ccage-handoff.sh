@@ -38,18 +38,18 @@ _ccage_handoff_uint() {
 # the default.
 #
 # Refresh `# updated:` and add a CHANGELOG entry when Anthropic publishes new
-# rates. Verified against the bundled claude-api model table.
-# updated: 2026-10-05
+# rates. Verified against platform.claude.com/docs/en/about-claude/pricing.
+# updated: 2026-12-20
 # ONE pattern list, resolved to a family. Both price lookups and the
 # is-this-model-known check read it, so a new model cannot be added to pricing
 # while silently staying "unknown" to the caller — the same anti-drift move the
 # rest of this section makes, one level up.
-# Echoes: fable51 | fable | opus55 | opus | sonnet55 | sonnet | haiku | unknown
+# Echoes: fable52 | fable51 | fable | opus55 | opus | sonnet55 | sonnet5 | sonnet | haiku55 | haiku | unknown
 _ccage_handoff_model_family() {
     case "$1" in
-        # The 5.5 / 5.1 generation shares a prefix with an older model it is
-        # priced differently from, so each sits ABOVE that model's glob.
-        # Verified 2026-10-05 against the pricing page.
+        # The 5.5 / 5.2 / 5.1 generation shares a prefix with an older model it
+        # is priced differently from, so each sits ABOVE that model's glob.
+        claude-fable-5-2*|claude-mythos-5-2*)                echo fable52 ;;
         claude-fable-5-1*|claude-mythos-5-1*)                echo fable51 ;;
         claude-fable-5*|claude-mythos-5*)                    echo fable ;;
         claude-opus-5-5*)                                    echo opus55 ;;
@@ -59,32 +59,38 @@ _ccage_handoff_model_family() {
         # defect found in `tokenol` the same day; verified there that Opus 5 is
         # $5/$25, i.e. the current Opus tier, so the family is right.
         claude-opus-5*|claude-opus-4-8*|claude-opus-4-7*|claude-opus-4-6*)  echo opus ;;
-        # Sonnet 5 has an introductory $2/$10 rate through 2026-08-31. The list
-        # rate is deliberately used: the intro rate expires, and an expired
-        # discount silently UNDER-reports cost, which is the worse error here.
-        # sonnet-4-5 is unverified and carried unchanged from the old table.
         claude-sonnet-5-5*)                                  echo sonnet55 ;;
-        claude-sonnet-5*|claude-sonnet-4-6*|claude-sonnet-4-5*) echo sonnet ;;
+        # Sonnet 5's $2/$10 launch price became the standard one.
+        claude-sonnet-5*)                                    echo sonnet5 ;;
+        claude-sonnet-4-6*|claude-sonnet-4-5*)               echo sonnet ;;
+        # Priced at its rate for prompts up to 100,000 tokens. A request over that
+        # costs 5x, which the totals summed here cannot tell apart, so a session
+        # with long prompts is under-stated; the agent-cost skill splits them.
+        claude-haiku-5-5*)                                   echo haiku55 ;;
         claude-haiku-4-5*)                                   echo haiku ;;
         *)                                                   echo unknown ;;
     esac
 }
 _ccage_handoff_price_input() {
     case "$(_ccage_handoff_model_family "$1")" in
+        fable52)       echo 8 ;;
         fable|fable51) echo 10 ;;
         opus55)        echo 4 ;;
-        sonnet55)      echo 2 ;;
+        sonnet55|sonnet5) echo 2 ;;
         sonnet)        echo 3 ;;
+        haiku55)       echo 0.1 ;;
         haiku)         echo 1 ;;
         opus|unknown)  echo 5 ;;   # unknown falls back to the current Opus tier
     esac
 }
 _ccage_handoff_price_output() {
     case "$(_ccage_handoff_model_family "$1")" in
+        fable52)       echo 40 ;;
         fable|fable51) echo 50 ;;
         opus55)        echo 20 ;;
-        sonnet55)      echo 10 ;;
+        sonnet55|sonnet5) echo 10 ;;
         sonnet)        echo 15 ;;
+        haiku55)       echo 0.5 ;;
         haiku)         echo 5 ;;
         opus|unknown)  echo 25 ;;
     esac
@@ -97,12 +103,12 @@ _ccage_handoff_price_output() {
 _CCAGE_CW_5M_MULT=1.25
 _CCAGE_CW_1H_MULT=2.00
 _CCAGE_CR_MULT=0.10
-# Cache reads are NOT a flat 0.1x on every model (pricing page, 2026-10-05):
-# 0.05x on Opus 5.5 and 0.025x on Fable / Mythos 5.1.
+# Cache reads are NOT a flat 0.1x on every model (pricing page, 2026-12-20):
+# 0.05x on Opus 5.5 and Sonnet 5.5, 0.025x on Fable / Mythos 5.1 and 5.2.
 _ccage_handoff_cache_read_mult() {
     case "$(_ccage_handoff_model_family "$1")" in
-        fable51) echo 0.025 ;;
-        opus55)  echo 0.05 ;;
+        fable51|fable52) echo 0.025 ;;
+        opus55|sonnet55) echo 0.05 ;;
         *)       echo "$_CCAGE_CR_MULT" ;;
     esac
 }

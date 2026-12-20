@@ -653,8 +653,8 @@ for i in range(40):
     # asserted in test_resume_interception.bats, which sources it.
 }
 
-@test "pricing: the 5.5 / 5.1 generation is priced as itself, reads included" {
-    # Verified 2026-10-05 against platform.claude.com/docs/en/about-claude/pricing.
+@test "pricing: the 5.5 / 5.2 / 5.1 generation is priced as itself, reads included" {
+    # Verified 2026-12-20 against platform.claude.com/docs/en/about-claude/pricing.
     # Each shares a prefix with an older, dearer model, so a glob ordered wrong
     # silently prices it as that model.
     [ "$(_ccage_handoff_model_family 'claude-opus-5-5[1m]')" = opus55 ]
@@ -664,10 +664,17 @@ for i in range(40):
     [ "$(_ccage_handoff_price_input claude-sonnet-5-5)" = 2 ]
     [ "$(_ccage_handoff_price_output claude-sonnet-5-5)" = 10 ]
     [ "$(_ccage_handoff_price_cache_write_1h claude-sonnet-5-5)" = 4 ]
-    # Cache reads are NOT a flat 0.1x: 0.05x on Opus 5.5, 0.025x on Fable and
-    # Mythos 5.1 -- while Fable 5 stays at 0.1x.
+    [ "$(_ccage_handoff_price_input 'claude-fable-5-2[1m]')" = 8 ]
+    [ "$(_ccage_handoff_price_output claude-fable-5-2)" = 40 ]
+    [ "$(_ccage_handoff_price_input claude-fable-5-1)" = 10 ]
+    [ "$(_ccage_handoff_price_input claude-haiku-5-5)" = 0.1 ]
+    [ "$(_ccage_handoff_price_output claude-haiku-5-5)" = 0.5 ]
+    # Cache reads are NOT a flat 0.1x: 0.05x on Opus 5.5 and Sonnet 5.5, 0.025x on
+    # Fable and Mythos 5.1 and 5.2 -- while Fable 5 stays at 0.1x.
+    [ "$(_ccage_handoff_price_cache_read claude-fable-5-2)" = 0.2 ]
+    [ "$(_ccage_handoff_price_cache_read claude-mythos-5-2)" = 0.2 ]
     [ "$(_ccage_handoff_price_cache_read claude-opus-5-5)" = 0.2 ]
-    [ "$(_ccage_handoff_price_cache_read claude-sonnet-5-5)" = 0.2 ]
+    [ "$(_ccage_handoff_price_cache_read claude-sonnet-5-5)" = 0.1 ]
     [ "$(_ccage_handoff_price_cache_read claude-fable-5-1)" = 0.25 ]
     [ "$(_ccage_handoff_price_cache_read claude-mythos-5-1)" = 0.25 ]
     [ "$(_ccage_handoff_price_cache_read claude-fable-5)" = 1 ]
@@ -813,9 +820,9 @@ _mk_subagent() {
     [ "$status" -eq 0 ]
     # The section exists at all — this is what was missing entirely.
     [[ "$output" == *"## Delegated work"* ]]
-    # Three sonnet agents at 1M input each = 3 × $3.00 = $9.00, folded into
+    # Three sonnet agents at 1M input each = 3 × $2.00 = $6.00, folded into
     # the totals. An exact figure, so a silently-uncounted agent fails here.
-    [[ "$output" == *"of which delegated:** ~\$9 across 3 subagent(s)"* ]]
+    [[ "$output" == *"of which delegated:** ~\$6 across 3 subagent(s)"* ]]
     # Collapsed to one row PER WORKFLOW — two rows, not one lumped row and not
     # three agent rows. Lumping every workflow together passes a count check,
     # so assert the names.
@@ -1031,8 +1038,10 @@ _mk_cage() {
     # Corrected input/output table.
     [ "$(_ccage_handoff_price_input claude-opus-4-8)" = 5 ]
     [ "$(_ccage_handoff_price_output claude-opus-4-8)" = 25 ]
-    [ "$(_ccage_handoff_price_input claude-sonnet-5)" = 3 ]
-    [ "$(_ccage_handoff_price_output claude-sonnet-5)" = 15 ]
+    [ "$(_ccage_handoff_price_input claude-sonnet-5)" = 2 ]
+    [ "$(_ccage_handoff_price_output claude-sonnet-5)" = 10 ]
+    [ "$(_ccage_handoff_price_input claude-sonnet-4-6)" = 3 ]
+    [ "$(_ccage_handoff_price_output claude-sonnet-4-6)" = 15 ]
     [ "$(_ccage_handoff_price_input claude-haiku-4-5)" = 1 ]
     [ "$(_ccage_handoff_price_output claude-haiku-4-5)" = 5 ]
     [ "$(_ccage_handoff_price_input claude-fable-5)" = 10 ]
@@ -1063,7 +1072,7 @@ _mk_cage() {
 
     # Sonnet 5 must not be costed at opus rates (the headline regression).
     run _ccage_handoff_cost 1000000 0 0 0 0 claude-sonnet-5
-    [ "$output" = '$3.00' ]
+    [ "$output" = '$2.00' ]
 }
 
 # An older transcript carries only `cache_creation_input_tokens` with no per-TTL
