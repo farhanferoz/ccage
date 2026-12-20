@@ -4,6 +4,10 @@ All notable changes to ccage. Format follows [Keep a Changelog](https://keepacha
 
 ## [Unreleased]
 
+## [0.34.0] — 2026-12-20
+
+Minor: a session warns before its sign-in ends, an approval prompt no longer stops a `ccage-auto` session, and prices match the current table.
+
 ### Added
 
 - **A session says when its project's Claude sign-in is about to end.** Each project signs in on its own, so an unattended session could stop on an expired sign-in with no warning. From 7 days before (`CCAGE_LOGIN_WARN_DAYS`) the session start names the date and the command that renews it.
