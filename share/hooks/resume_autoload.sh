@@ -574,6 +574,7 @@ fi
 # or a Claude Code older than the field) says nothing.
 login_days=$(( 10#$(_setting CCAGE_LOGIN_WARN_DAYS 7) ))   # 10#: a leading zero is not octal
 login_limit="$(_setting CCAGE_LOGIN_STATUS_TIMEOUT_S 5)"
+[ "$login_limit" -gt 0 ] || login_limit=5   # timeout reads 0 as "no limit"
 login_cmd=()
 if command -v timeout >/dev/null 2>&1; then
     login_cmd=(timeout "$login_limit")
@@ -603,6 +604,8 @@ if [ "${#login_cmd[@]}" -gt 0 ] && [ "$login_days" -gt 0 ] && [ -d "$log_dir" ] 
             >> "$log_dir/resume-autoload.log" 2>/dev/null
         if [ "$login_left" -le 0 ]; then
             login_when="has ended"
+        elif [ "$login_left" -lt 86400 ]; then
+            login_when="ends within 24 hours"
         else
             login_when="ends in $login_left_days days"
         fi

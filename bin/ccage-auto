@@ -80,7 +80,8 @@
 #     if unconfirmed; default 600 — the context/occupancy escalation below is
 #     occupancy-only and ignores this),
 #   CCAGE_AUTOCK_COOLDOWN (s to ignore thresholds after a reset; default 30),
-#   CCAGE_AUTOCK_NO_ASK_GUARD (1 = don't register the AskUserQuestion guard),
+#   CCAGE_AUTOCK_NO_ASK_GUARD (1 = no per-run settings file: neither the
+#     AskUserQuestion guard, the Stop guard nor the refusal of approval prompts),
 #   CCAGE_AUTOCK_WEEKLY_FLOOR (remaining-% weekly-limit floor; see below).
 #   CCAGE_AUTOCK_EXIT_ON_DONE (1 = close claude session when done, default 1).
 #   CCAGE_AUTOCK_DONE_GRACE (s the transcript must be quiet before the done
@@ -524,7 +525,8 @@ def write_guard_settings(sdir, claude_args=()):
     return its path (None if no guard hook can be found). Passed to the launched
     session via `claude --settings <file>` — the registration lives and dies with
     the run; no cage settings.json is ever touched. Both hooks are additionally
-    armed by the CCAGE_AUTONOMOUS marker, so a stale file is inert.
+    armed by the CCAGE_AUTONOMOUS marker; the permission setting below is not, and
+    acts wherever the file is passed.
 
     Two guards, deliberately scoped to unattended runs only:
       * PreToolUse/AskUserQuestion — a blocking question would stall the run.

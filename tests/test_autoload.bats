@@ -985,6 +985,9 @@ EOF
     [[ "$output" == *"sign-in ends in 2 days"* ]]
     [[ "$output" == *"CLAUDE_CONFIG_DIR=$CAGE command claude auth login"* ]]
     grep -q '^auth status --json$' "$BATS_TEST_TMPDIR/asked"
+    ends_in_hours 5
+    run run_hook
+    [[ "$output" == *"sign-in ends within 24 hours"* ]]
     ends_in_hours -5                      # already over
     run run_hook
     [[ "$output" == *"sign-in has ended"* ]]
@@ -1003,10 +1006,11 @@ EOF
     CCAGE_LOGIN_WARN_DAYS=0 run run_hook
     [[ "$output" != *"sign-in"* ]]
     [ ! -s "$BATS_TEST_TMPDIR/asked" ]
-    # A status call that hangs is cut off (by perl on stock macOS, which has no timeout).
+    # A status call that hangs is cut off (by perl on stock macOS, which has no timeout). A limit of
+    # 0, which timeout reads as none, is taken as the default 5.
     printf '#!/usr/bin/env bash\nexec sleep 60\n' > "$BATS_TEST_TMPDIR/bin/claude"
     local started=$SECONDS
-    CCAGE_LOGIN_STATUS_TIMEOUT_S=1 run run_hook
+    CCAGE_LOGIN_STATUS_TIMEOUT_S=0 run run_hook
     [ "$status" -eq 0 ]
     [ $((SECONDS - started)) -lt 30 ]
 }

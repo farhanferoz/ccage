@@ -880,9 +880,10 @@ SIGNORE
 # Globs so a suffixed id (e.g. `claude-opus-4-8[1m]`) matches its family.
 # updated: 2026-12-20
 # Args: model [prompt_tokens]. Only Haiku 5.5 is priced by the size of the prompt.
+# [!0-9] after a minor version: claude-fable-5-20261101 is a dated Fable 5, not 5.2.
 _ccage_resume_price_input() {
     case "$1" in
-        claude-fable-5-2*|claude-mythos-5-2*) echo 8 ;;
+        claude-fable-5-2|claude-fable-5-2[!0-9]*|claude-mythos-5-2|claude-mythos-5-2[!0-9]*) echo 8 ;;
         claude-fable-5*|claude-mythos-5*)     echo 10 ;;
         claude-opus-5-5*)                     echo 4 ;;   # verified 2026-10-05 (changelog 2.1.289 + pricing page)
         claude-opus-5*|claude-opus-4-8*|claude-opus-4-7*|claude-opus-4-6*) echo 5 ;;  # opus-5 added 2026-08-10; was falling to the default
@@ -906,7 +907,7 @@ _ccage_resume_price_cache_write() {
 # share/ccage-handoff.sh; a test compares the two tables model by model.
 _ccage_resume_cache_read_mult() {
     case "$1" in
-        claude-fable-5-[12]*|claude-mythos-5-[12]*) echo 0.025 ;;
+        claude-fable-5-[12]|claude-fable-5-[12][!0-9]*|claude-mythos-5-[12]|claude-mythos-5-[12][!0-9]*) echo 0.025 ;;
         claude-opus-5-5*|claude-sonnet-5-5*)  echo 0.05 ;;
         *)                                    echo 0.10 ;;
     esac

@@ -135,7 +135,7 @@ Every setting is an environment variable with the default shown. Set them before
 | Kickoff prompt typed at startup | none | `CCAGE_AUTOCK_INIT_PROMPT` | none |
 | Kickoff fallback delay if the TUI marker never appears (s) | none | `CCAGE_AUTOCK_INIT_DELAY` | 20 |
 | Skip the bypass-permissions auto-accept | none | `CCAGE_AUTOCK_NO_BYPASS_ACCEPT=1` | off |
-| Skip the `AskUserQuestion` guard | none | `CCAGE_AUTOCK_NO_ASK_GUARD=1` | off |
+| Skip the per-run settings: the `AskUserQuestion` guard, the Stop guard and the refusal of approval prompts | none | `CCAGE_AUTOCK_NO_ASK_GUARD=1` | off |
 
 An out-of-range threshold falls back to its default, and `soft >= hard` raises `hard` above `soft`. `ccage-auto --help` forwards to `claude`, so the flag list above and the header of [bin/ccage-auto](bin/ccage-auto) are the reference.
 

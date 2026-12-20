@@ -198,6 +198,8 @@ locate_in_proj() {
     [ "$(_ccage_resume_price_cache_read claude-fable-5-1)" = 0.25 ]   # 10 x 0.025
     [ "$(_ccage_resume_price_cache_read claude-fable-5-2)" = 0.2 ]    # 8 x 0.025
     [ "$(_ccage_resume_price_cache_read claude-haiku-4-5)" = 0.1 ]
+    [ "$(_ccage_resume_price_cache_read claude-fable-5-20261101)" = 1 ]   # a dated Fable 5, not 5.2
+    [ "$(_ccage_resume_price_input 'claude-fable-5-2[1m]')" = 8 ]
     # The same answers as the handoff table, so the two cannot drift silently.
     source "$BATS_TEST_DIRNAME/../share/ccage-handoff.sh"
     local m
@@ -205,6 +207,7 @@ locate_in_proj() {
              claude-sonnet-5-5 claude-sonnet-5 claude-sonnet-4-6 claude-sonnet-4-5 \
              claude-fable-5-2 claude-fable-5-1 claude-fable-5 \
              claude-mythos-5-2 claude-mythos-5-1 claude-mythos-5 \
+             claude-fable-5-20261101 claude-mythos-5-1-20261101 'claude-fable-5-2[1m]' \
              claude-haiku-5-5 claude-haiku-4-5 some-future-model; do
         [ "$(_ccage_resume_price_input "$m")" = "$(_ccage_handoff_price_input "$m")" ]
         [ "$(_ccage_resume_price_cache_read "$m")" = "$(_ccage_handoff_price_cache_read "$m")" ]

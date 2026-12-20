@@ -49,8 +49,9 @@ _ccage_handoff_model_family() {
     case "$1" in
         # The 5.5 / 5.2 / 5.1 generation shares a prefix with an older model it
         # is priced differently from, so each sits ABOVE that model's glob.
-        claude-fable-5-2*|claude-mythos-5-2*)                echo fable52 ;;
-        claude-fable-5-1*|claude-mythos-5-1*)                echo fable51 ;;
+        # [!0-9]: claude-fable-5-20261101 is a dated Fable 5, not 5.2.
+        claude-fable-5-2|claude-fable-5-2[!0-9]*|claude-mythos-5-2|claude-mythos-5-2[!0-9]*) echo fable52 ;;
+        claude-fable-5-1|claude-fable-5-1[!0-9]*|claude-mythos-5-1|claude-mythos-5-1[!0-9]*) echo fable51 ;;
         claude-fable-5*|claude-mythos-5*)                    echo fable ;;
         claude-opus-5-5*)                                    echo opus55 ;;
         # claude-opus-5 added 2026-08-10. It was matching NOTHING and falling to

@@ -16,6 +16,7 @@ setup() {
     export CLAUDE_CONFIG_DIR="$BATS_TEST_TMPDIR/cfg" HOME="$BATS_TEST_TMPDIR/home"
     mkdir -p "$CLAUDE_CONFIG_DIR" "$HOME/.claude"
     unset "${!CCAGE_RESUME_BUDGET@}" "${!CCAGE_PLAN@}" CLAUDE_PROJECT_DIR
+    export CCAGE_LOGIN_WARN_DAYS=0   # the session-start hook must not ask the machine's real claude
     LOG="$CLAUDE_CONFIG_DIR/resume_budget_check.log"
 }
 
