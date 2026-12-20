@@ -605,19 +605,20 @@ pidfile_for() {  # pidfile_for PID -- write a liveness record for a real, live p
     [ ! -e "$REPO/.ccage-session-done" ]
 }
 
-@test "watcher-alive guard: hook stays fast (well under the old pgrep+lsof latency) with a marker present" {
+@test "watcher-alive guard: a marker present never makes the hook scan processes (pgrep, lsof)" {
+    # The scan cost ~1420ms per start. Asserted by the calls, not by the clock: a
+    # 300ms ceiling failed on a busy machine with the hook unchanged (2026-12-20).
+    local bin="$BATS_TEST_TMPDIR/scanbin" tool
+    mkdir -p "$bin"
+    for tool in pgrep lsof; do
+        printf '#!/bin/sh\necho %s >> "%s/scanned"\nexit 1\n' "$tool" "$BATS_TEST_TMPDIR" > "$bin/$tool"
+        chmod +x "$bin/$tool"
+    done
     : > "$REPO/.ccage-session-done"
-    local start end elapsed_ms
-    start=$(date +%s%N)
-    run run_hook_src startup
-    end=$(date +%s%N)
-    elapsed_ms=$(( (end - start) / 1000000 ))
+    PATH="$bin:$PATH" run run_hook_src startup
     [ "$status" -eq 0 ]
-    # Measured before this fix: ~1420ms with a marker present (pgrep + lsof
-    # per match). Measured after: ~15-20ms. Generous CI-safe ceiling, still
-    # an order of magnitude below the old behaviour -- catches a regression
-    # back to process-scanning, not machine noise.
-    [ "$elapsed_ms" -lt 300 ]
+    [ ! -e "$REPO/.ccage-session-done" ]
+    [ ! -e "$BATS_TEST_TMPDIR/scanned" ]
 }
 
 # Stubs `ps` to answer one canned BSD-shaped elapsed string for exactly
