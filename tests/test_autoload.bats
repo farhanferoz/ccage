@@ -1014,3 +1014,24 @@ EOF
     [ "$status" -eq 0 ]
     [ $((SECONDS - started)) -lt 30 ]
 }
+
+# --- what the previous session never saved -----------------------------------
+
+@test "unsaved messages: shown after a clear or a start, not on a resume, and logged" {
+    printf '## State\n' > "$REPO/RESUME.md"
+    local dir; dir="$(dirname "$(memdir)")"; mkdir -p "$dir"
+    printf '%s\n' '{"type":"user","timestamp":"2026-12-20T11:00:00Z","entrypoint":"cli","origin":{"kind":"human"},"message":{"content":"keep the old colours"}}' \
+        | tee "$dir/old.jsonl" | sed 's/keep the old colours/typed in this one/' > "$dir/new.jsonl"
+    for src in clear startup; do
+        run bash -c "cd '$REPO' && printf '{\"session_id\":\"new\",\"source\":\"$src\"}' | '$HOOK'"
+        [ "$status" -eq 0 ]
+        [[ "$output" == *"keep the old colours"* ]]
+        [[ "$output" != *"typed in this one"* ]]
+    done
+    grep -q 'unsaved messages: 1' "$CAGE/resume-autoload.log"
+    run run_hook_src resume
+    [[ "$output" != *"keep the old colours"* ]]
+    CCAGE_UNSAVED_MESSAGES=0 run run_hook_src clear
+    [[ "$output" != *"keep the old colours"* ]]
+    grep -q 'unsaved messages: none' "$CAGE/resume-autoload.log"
+}

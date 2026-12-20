@@ -26,6 +26,7 @@
 #   CCAGE_RESUME_BUDGET_BLOCKS  `## Session` blocks in RESUME before nagging (def 3)
 #   CCAGE_MEMORY_FLAT_INDEX_FILES  memory files past which a header-less index is flat (def 8)
 #   CCAGE_LOGIN_WARN_DAYS     days before the sign-in ends to warn from (def 7; 0 = off)
+#   CCAGE_UNSAVED_MESSAGES    unsaved messages of the previous session to show (def 3; 0 = off)
 #   CCAGE_PLAN_SPREAD_MIN     live plan files from which PLAN SPREAD is reported (def 3)
 #   CCAGE_AUTOLOAD_MAX_PLANS  plan files named in the delivered plan note (def 5)
 #   CCAGE_AUTOLOAD_STDIN_TIMEOUT_S, CCAGE_AUTOLOAD_REAP_TIMEOUT_S,
@@ -470,6 +471,24 @@ if [ -f "$resume" ] && command -v python3 >/dev/null 2>&1; then
         plan_stale="$(CLAUDE_PROJECT_DIR="$base" CCAGE_SLOT="${CCAGE_SLOT:-}" python3 "$_plan_py" plan-report --stale --no-run --project "$base" 2>/dev/null)"
         [ -n "$plan_stale" ] && printf '\nPLAN STALE (facts, checkable; each line names the edit that settles it):\n%s\n' "$plan_stale"
     fi
+fi
+
+# ---- 1f. what the user wrote after the previous session last saved RESUME ----
+# A session cleared before its last save leaves RESUME behind the conversation, and the next one works from the old
+# state (automl, 2026-12-20: the last save was refused by a hook, then /clear). The file's own time cannot tell: the
+# SessionEnd hook writes it. `ccage_typed.py unsaved` reads the previous transcript instead. Only where a conversation
+# is left behind: a resumed or compacted one still holds its messages. CCAGE_UNSAVED_MESSAGES: how many (def 3; 0 = off).
+if [ -f "$resume" ] && { [ "$src" = "startup" ] || [ "$src" = "clear" ]; } && command -v python3 >/dev/null 2>&1; then
+    session_id="$(printf '%s' "$hook_input" | sed -n 's/.*"session_id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)"
+    for _typed_py in "$(dirname "${BASH_SOURCE[0]}")/ccage_typed.py" "$(dirname "${BASH_SOURCE[0]}")/../../lib/ccage_typed.py"; do
+        [ -f "$_typed_py" ] && break
+    done
+    unsaved="$(python3 "$_typed_py" unsaved --config "$log_dir" --project "$base" --resume "$resume" \
+        --session "$session_id" --slot "${CCAGE_SLOT:-}" 2>/dev/null)"
+    [ -n "$unsaved" ] && printf '\n%s\n' "$unsaved"
+    [ -d "$log_dir" ] && printf '%s  unsaved messages: %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" \
+        "$(printf '%s\n' "$unsaved" | sed -n '1s/.* with \([0-9]*\) message.*/\1/p' | grep . || echo none)" \
+        >> "$log_dir/resume-autoload.log" 2>/dev/null
 fi
 
 # ---- 1b. post-compaction nudge ----
