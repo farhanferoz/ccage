@@ -77,7 +77,8 @@ EXIT_TYPED, EXIT_NOT_TYPED, EXIT_NO_TRANSCRIPT, EXIT_UNREADABLE, EXIT_OWNER_FINA
 # Claude Code's slash-command row format (a fact of the transcript format): the command name and its
 # arguments sit in these tags inside a `type: user` row's string content.
 _COMMAND_NAME = re.compile(r"<command-name>/(?:[\w-]+:)?checkpoint</command-name>")
-_SLASH_COMMAND = re.compile(r"/[\w:-]+(?:\s|$)")   # "/checkpoint final", not a message that opens with a path
+_BARE_COMMAND = re.compile(r"/[\w:-]+")     # "/checkpoint" as typed, not "/data is full, use /mnt/z"
+_PEER_OPENINGS = ("INFO:", "OWNER-ASKED:")  # how another session's `ccage-auto --say` opens
 _COMMAND_ARGS = re.compile(r"<command-args>(.*?)</command-args>", re.DOTALL)
 
 
@@ -227,10 +228,15 @@ def writes_file(tool: str, given: dict, target: Path) -> bool:
     script that only reads it and writes another file is taken for a write too, as the file it opens is not known."""
     name = target.name
     if tool in _FILE_TOOLS:
-        return os.path.realpath(str(given.get("file_path", ""))) == os.path.realpath(target)
+        return os.path.realpath(target.parent / str(given.get("file_path", ""))) == os.path.realpath(target)
     command = str(given.get("command", "")) if tool == "Bash" else ""
+    moved = re.match(r"""\s*cd\s+["']?([^\s"';&$]+)["']?\s*(?:;|&&|\n)""", command)
+    base = target.parent / os.path.expanduser(moved.group(1)) if moved else target.parent
+    named = re.findall(rf"""[^\s"'|;&<>()=,]*(?<![\w.-]){re.escape(name)}(?![\w.-])""", command)
+    if not any("$" in path or os.path.realpath(base / os.path.expanduser(path)) == os.path.realpath(target) for path in named):
+        return False             # another project's
     file = rf"[\"']?(?:[^\s\"'|;&<>]*/)?{re.escape(name)}(?![\w.-])"
-    return re.search(rf"(?<![\w.-]){re.escape(name)}(?![\w.-])", command) is not None and re.search(
+    return re.search(
         rf"write_text\(|\.write\(|\b(?:sed|perl)\s[^\n;|&]*-\w*i\b[^\n]*{file}|>{{1,2}}\s*{file}"
         rf"|\btee\s+(?:-a\s+)?{file}|\b(?:mv|cp)\s[^\n;|&]*\s{file}\s*(?:$|[\n;|&])", command) is not None
 
@@ -256,7 +262,8 @@ def last_write_at(transcript: Path, target: Path, chunk_bytes: int = READ_CHUNK_
         for block in content if isinstance(content, list) else []:
             if not isinstance(block, dict):
                 continue
-            if block.get("type") == "tool_result" and not block.get("is_error") and not _script_failed(block):
+            if block.get("type") == "tool_result" and not block.get("is_error") and not (
+                    b"Traceback" in raw and _script_failed(block)):
                 done.add(str(block.get("tool_use_id")))
             elif (block.get("type") == "tool_use" and block.get("id") in done
                   and writes_file(str(block.get("name")), block.get("input") or {}, target)):
@@ -267,9 +274,11 @@ def last_write_at(transcript: Path, target: Path, chunk_bytes: int = READ_CHUNK_
 def unsaved_messages(transcript: Path, saved_at: float) -> list[tuple[float, str]]:
     """(epoch time, text) of what the owner wrote after `saved_at`, oldest first; their commands and
     what ccage types for them (known by its opening words, not by its time, which a ruling may share) are left out."""
-    found = [(at, " ".join(typed_text(row).split())) for at, row in typed_rows(transcript, saved_at)]
+    found = [(at, " ".join(typed_text(row).split())) for at, row in typed_rows(transcript, saved_at)
+             if "<command-name>" not in str((row.get("message") or {}).get("content"))]
     return [(at, text) for at, text in reversed(found)
-            if text and not _SLASH_COMMAND.match(text) and not text.startswith(ccage_plan.NOT_OWNER_PREFIXES)]
+            if text and not _BARE_COMMAND.fullmatch(text)
+            and not text.startswith((*ccage_plan.NOT_OWNER_PREFIXES, "<command-", *_PEER_OPENINGS))]
 
 
 def non_negative_setting(name: str, default: float, env: dict[str, str] | None = None) -> tuple[float, str | None]:
@@ -319,33 +328,30 @@ def _open_elsewhere(config: Path) -> set[str]:
             records.append(json.loads(path.read_text(encoding="utf-8")))
         except (OSError, ValueError):
             continue             # being written, or just removed
-    ours = _ancestors() if records else set()
-    return {str(r.get("sessionId")) for r in records
-            if isinstance(r, dict) and isinstance(r.get("pid"), int) and r["pid"] not in ours and _is_running(r["pid"])}
+    processes = _processes() if records else {}
+    ours = _ancestors(processes)
+    # The name is checked as well: a crashed session leaves its record, and another program may get its pid.
+    return {str(r.get("sessionId")) for r in records if isinstance(r, dict) and r.get("pid") not in ours
+            and "claude" in processes.get(r.get("pid"), (0, ""))[1]}
 
 
-def _is_running(pid: int) -> bool:
+def _processes() -> dict[int, tuple[int, str]]:
+    """pid -> (parent, program name) of every process; empty when `ps` fails. `ps`, as macOS has no /proc."""
     try:
-        os.kill(pid, 0)
-    except PermissionError:
-        return True
-    except (OSError, OverflowError):
-        return False
-    return True
-
-
-def _ancestors() -> set[int]:
-    """This process's parents, up to the first. `ps`, as macOS has no /proc."""
-    try:
-        table = subprocess.run(["ps", "-A", "-o", "pid=", "-o", "ppid="], capture_output=True, text=True, timeout=5).stdout
+        table = subprocess.run(["ps", "-A", "-o", "pid=", "-o", "ppid=", "-o", "comm="],
+                               capture_output=True, text=True, timeout=5).stdout
     except (OSError, subprocess.SubprocessError):
-        table = ""
-    parent = {int(pid): int(ppid) for pid, ppid in (line.split() for line in table.splitlines()
-              if len(line.split()) == 2)}
+        return {}
+    rows = (line.split(None, 2) for line in table.splitlines())
+    return {int(row[0]): (int(row[1]), row[2]) for row in rows if len(row) == 3}
+
+
+def _ancestors(processes: dict[int, tuple[int, str]]) -> set[int]:
+    """This process's parents, up to the first."""
     found, pid = set(), os.getppid()
     while pid > 1 and pid not in found:
         found.add(pid)
-        pid = parent.get(pid, 0)
+        pid = processes.get(pid, (0, ""))[0]
     return found
 
 

@@ -1,6 +1,7 @@
 """What the owner wrote after the previous session last saved RESUME (`ccage_typed.py unsaved`, shown at session start)."""
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -70,6 +71,10 @@ def test_a_short_session_in_between_does_not_hide_the_ruling(unsaved):
     ("Write", {"file_path": f"{PROJECT}/RESUME.b.md"}, False),      # another slot's
     ("Edit", {"file_path": "/home/x/dev/other/RESUME.md"}, False),
     ("Bash", {"command": "sed -i 's/a/b/' notes.txt\ncat RESUME.md"}, False),
+    ("Bash", {"command": "cat notes > ../other/RESUME.md"}, False),
+    ("Bash", {"command": "cd /home/x/dev/other; cat notes > RESUME.md"}, False),
+    ("Bash", {"command": f"cd {PROJECT} && cat notes > RESUME.md"}, True),
+    ("Edit", {"file_path": "RESUME.md"}, True),
     ("Bash", {"command": "cat >> RESUME.md <<'E'\nx\nE"}, True),
     ("Bash", {"command": "sed -i 's/a/b/' RESUME.md"}, True),
     ("Bash", {"command": "cp /tmp/new.md ./RESUME.md"}, True),
@@ -84,7 +89,10 @@ def test_what_counts_as_a_save(unsaved, tool, given, saves):
 def test_only_the_owners_own_words_in_the_previous_session(unsaved):
     """Neither this session, a script's run, ccage's own prompts nor a command is something left unsaved."""
     ping = "[keep-warm] Automated cache refresh while you are away"
-    assert unsaved([said(1, "Resume the task from RESUME.md — continue"), said(2, "/checkpoint"), said(3, ping)]) == ""
+    assert unsaved([said(1, "Resume the task from RESUME.md — continue"), said(2, "/checkpoint"), said(3, ping),
+                    said(4, "[weekly-limit floor] Remaining weekly capacity is 5%"), said(5, "INFO: the job has ended"),
+                    said(6, "<command-message>x</command-message>\n<command-name>/checkpoint</command-name>")]) == ""
+    assert "use /mnt/z" in unsaved([said(1, "/data is full, use /mnt/z")])
     assert "wrong axis" in unsaved([said(1, "/mnt/z/fig.png has the wrong axis")])
     unsaved([said(1, "a ruling")])
     out = unsaved([said(1, "typed here")], name="new", age=1)
@@ -98,7 +106,13 @@ def test_a_session_still_open_in_another_terminal_is_not_the_previous_one(unsave
     live = [said(1, "typed in the other terminal")]
     (tmp_path / "sessions").mkdir()
     record = tmp_path / "sessions" / "1.json"
-    with subprocess.Popen(["sleep", "30"]) as other:
+    program = tmp_path / "claude"
+    program.symlink_to(shutil.which("sleep"))
+    with subprocess.Popen(["sleep", "30"]) as stranger:     # it got the pid of a session that crashed
+        record.write_text(json.dumps({"pid": stranger.pid, "sessionId": "other"}))
+        assert "other terminal" in unsaved(live, name="other", age=1)
+        stranger.kill()
+    with subprocess.Popen([program, "30"]) as other:
         record.write_text(json.dumps({"pid": other.pid, "sessionId": "other"}))
         out = unsaved(live, name="other", age=1)
         assert "a ruling" in out and "other terminal" not in out

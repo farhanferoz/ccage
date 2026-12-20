@@ -2124,6 +2124,7 @@ class Watcher:
         self.kw_skip_logged = set()   # skip reasons already logged this stretch
         self.kw_path = None           # transcript / mtime seen at the previous tick,
         self.kw_mtime = None          # to tell growth from a quiet poll
+        self.kw_turns = None
         self.kw_tier = None           # (path, size, CacheTier): the tier scan reads
                                       # the whole transcript, so it is memoised
         # Stdin, as seen by run_proxy's forwarding loop (note_user_input): the gate
@@ -2516,7 +2517,9 @@ class Watcher:
         # time is only for a tail without one: rows with no request behind them move it, and
         # 12 of 50 pings in December went out after the cache had gone. A ping typed into a session that never logs it (wedged, or the keystroke
         # was lost) must not be repeated on every poll until the cap.
-        row_at, answer_at = last_turn_times(path)
+        if self.kw_turns is None or self.kw_turns[0] != (path, mtime, size):     # unchanged: nothing to read again
+            self.kw_turns = ((path, mtime, size), last_turn_times(path))
+        row_at, answer_at = self.kw_turns[1]
         if time.time() - max(mtime if row_at is None else row_at, self.kw_ping_at) < cfg.kw_interval:
             return
         if self.paused:

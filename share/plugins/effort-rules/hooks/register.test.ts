@@ -340,7 +340,7 @@ test("the level in force becomes the session's own when the turn ends, and is no
 })
 
 for (const [model, asks] of [['claude-opus-4-8', true], ['claude-fable-5', true], ['claude-sonnet-5-20260101', true],
-  ['claude-fable-5-1', false], ['claude-opus-6', false], ['claude-opus-5-10', false], ['claude-mythos-5-2', false], ['claude-haiku-5-5-20261001[1m]', false]] as const)
+  ['claude-fable-5-1', false], ['claude-opus-6', false], ['claude-opus-5-10', false], ['claude-mythos-5-2', true], ['claude-haiku-5-5-20261001[1m]', false]] as const)
   test(`${model}: /effort ${asks ? 'asks first there, and is never sent' : 'is sent'}`, async ($, on) => {
     const w = await world($, on)
     await w.step('medium', { model })
@@ -403,4 +403,19 @@ test("a command's own model never decides that /effort may be sent", async ($, o
   await w.skill('analytical')
   await w.end()
   expect(w.ran).toEqual([])
+})
+
+test('a level that was never set is asked for again', async ($, on) => {
+  const w = await world($, on)
+  await w.step()
+  await w.skill('analytical')
+  // The turn ends and, before our command runs, the kind of work changes and changes back.
+  const ended = $.turn.complete({ turnId: 't', reason: 'answer', answer: '' } as any)
+  await w.skill('mechanical')
+  await ended
+  await w.end()
+  await w.skill('analytical')
+  await w.end()
+  expect(w.ran.at(-1)).toBe('xhigh')
+  expect(await w.step()).toBe('xhigh')
 })

@@ -27,9 +27,10 @@ const DEFAULTS: Config = {
 const PLUGIN = 'effort-rules'
 const SKILL = 'effort-rules:set'
 const TYPED_KEPT = 30
+const LEFT_ALONE = 'Left as it is: the level was changed meanwhile.'
 // Fact (code.claude.com/docs/en/prompt-caching): from these versions on, another level keeps the cache. On an older
 // model /effort opens a box that asks first, which would stop a session nobody is watching (seen on Opus 4.8).
-const ASKS_NOTHING_FROM: Record<string, number> = { fable: 501, mythos: 501 }
+const ASKS_NOTHING_FROM: Record<string, number> = { fable: 501 }
 const ASKS_NOTHING_FROM_ELSE = 505
 
 const IS_SET = /^(<local-command-stdout>)?set effort level to (\w+)/i
@@ -192,6 +193,10 @@ const display = async ($: EngineInterface) => {
     if (s.isProvisional || !isUnasked(s.model) || !(await config($)).enabled) return
     await update($, session, (was: Session) => ({ ...was, shown: level, before: was.before ?? was.baseline }))
     const { text } = await $.command.run({ command: 'effort', args: level })
+    if (text === LEFT_ALONE) {
+      await update($, session, (was: Session) => (was.shown === level ? { ...was, shown: s.shown, before: s.before } : was))
+      return log($, 'plugin', `/effort ${level}`, { text, isRefused: true })
+    }
     const own = IS_SET.exec(text ?? '')?.[2]?.toLowerCase() ?? (await lastSet($))
     // The level it names may be lower than the one asked for: a cap, or a model without it.
     if (own) await update($, session, (was: Session) => (was.isOwners ? was : { ...was, baseline: own }))
@@ -416,7 +421,7 @@ export const register: Register = on => {
     if (isOurs) {
       // It waited for the session to be idle, and the owner may have chosen a level meanwhile.
       const s = await read($, session)
-      if (s.isPending || target(s) !== e.args) return { text: 'Left as it is: the level was changed meanwhile.' }
+      if (s.isPending || target(s) !== e.args) return { text: LEFT_ALONE }
     }
     const ran = await next(e)
     if (!isActive || isOurs) return ran

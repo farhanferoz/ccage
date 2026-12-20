@@ -1308,9 +1308,9 @@ path = m.say_path(cwd)
 def queue(text, age=0):
     with open(path, "w") as f:
         f.write(text + "\n")
-    if age:
-        t = wat.start_time - age
-        os.utime(path, (t, t))
+    # Always set: the file system's clock can run a fraction of a millisecond behind time.time().
+    t = wat.start_time - age if age else time.time() + 1
+    os.utime(path, (t, t))
 
 queue("hello there")
 wat._deliver_say()                     # TUI not ready yet: stays queued
