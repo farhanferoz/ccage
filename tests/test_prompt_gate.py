@@ -29,7 +29,7 @@ Inject, Verdict, HoldReason = AUTO.Inject, AUTO.Verdict, AUTO.HoldReason
 # session is waiting on (2026-12-17: one sat two hours behind a deleted line). Pinned
 # here as the decision the plan (plans/2026-12-17-say-delivery-hold.md) justifies,
 # not read back from the code.
-MUST_GO = {Inject.SAY, Inject.HARD_NUDGE, Inject.STALL_NUDGE, Inject.WEEKLY_FLOOR, Inject.SUPERVISOR,
+MUST_GO = {Inject.SAY, Inject.SOFT_NUDGE, Inject.KEEPWARM, Inject.HARD_NUDGE, Inject.STALL_NUDGE, Inject.WEEKLY_FLOOR, Inject.SUPERVISOR,
            Inject.CLEAR, Inject.RESUME, Inject.INIT}
 
 
@@ -461,19 +461,29 @@ def test_a_turn_that_must_go_stashes_the_draft_instead_of_submitting_it(rig, nam
     assert any("stashing it first" in m for m in rig.logs)
 
 
-def test_a_soft_nudge_waits_for_the_box_but_the_backstop_does_not(rig):
-    """The advisory nudge may wait for a deleted line to resolve; the hard backstop
-    may not, or a session could fill its window behind a false draft."""
+def test_a_soft_nudge_stashes_once_the_user_is_quiet_and_the_setting_can_make_it_wait(rig):
+    """A mark left by a deleted line held one for 27 minutes (2026-12-18), and a user on
+    the phone cannot clear it. Left out of the setting it waits, and the backstop does not."""
+    rig.type_draft()
+    assert _soft(rig) is False and rig.typed() == b""      # typing right now
+    rig.cfg.stash_kinds = MUST_GO - {Inject.SOFT_NUDGE}
     rig.type_draft(quiet=True)
-    assert _soft(rig) is False
-    assert rig.typed() == b""
+    assert _soft(rig) is False and rig.typed() == b""
+    rig.cfg.stash_kinds = MUST_GO
+    assert _soft(rig) is True
+    assert rig.typed().startswith(AUTO.STASH_KEY)
+
+
+def test_the_backstop_does_not_wait_for_a_left_draft(rig):
+    rig.type_draft(quiet=True)
     assert _hard(rig) is True
     assert rig.typed().startswith(AUTO.STASH_KEY)
 
 
 def test_a_held_soft_nudge_becomes_the_backstop_once_occupancy_reaches_it(rig):
     """The occupancy machine reaches its hard branch only from a soft nudge. A soft
-    nudge held for ever (a false draft) would hold the backstop with it."""
+    nudge held for ever (a setting that makes it wait, a false draft) would hold the backstop with it."""
+    rig.cfg.stash_kinds = MUST_GO - {Inject.SOFT_NUDGE}
     rig.type_draft(quiet=True)
     hard = rig.cfg.hard
     assert rig.w._arm_nudge(str(rig.transcript), hard - 1) is False        # below the line: waits

@@ -376,7 +376,9 @@ HOLD_STALE_POLLS = 3
 STASH_KEY = b"\x13"
 # Kinds that may go ahead over a draft once the user has been quiet for DRAFT_QUIET_S,
 # by stashing it first. The rest wait for the box to clear. Names are Inject values.
-STASH_KINDS_DEFAULT = "say,hard_nudge,stall_nudge,weekly_floor,supervisor,clear,resume,init"
+# The soft nudge and the keep-warm ping are here since 2026-12-20: a mark left by a deleted line held a nudge for
+# 27 minutes, and the owner, writing from the phone, could not clear it.
+STASH_KINDS_DEFAULT = "say,soft_nudge,keepwarm,hard_nudge,stall_nudge,weekly_floor,supervisor,clear,resume,init"
 # fact: the hold record's file name (slot-suffixed like the say file) and its layout version.
 HOLD_FILE = ".ccage-hold"
 HOLD_FILE_VERSION = 1
@@ -1015,8 +1017,16 @@ def _tail(path, maxbytes=TAIL_MAX_BYTES):
     return data.split(b"\n")
 
 
+# fact: the model Claude Code names on an assistant row it wrote itself (a usage limit, an API error).
+SYNTHETIC_MODEL = "<synthetic>"
+
+
 def latest_usage(path):
-    """(tokens, model) for the most recent assistant turn, or (None, None).
+    """(tokens, model) for the most recent answer of a model, or (None, None).
+
+    A row Claude Code wrote itself reports 0 tokens and is passed over: read as the
+    context, it showed two sessions as empty for 8 hours (2026-12-19) while they
+    held 620k and 390k tokens.
 
     tokens = input + cache_read + cache_creation = the size of the prompt the
     model was just sent = current context occupancy."""
@@ -1032,7 +1042,7 @@ def latest_usage(path):
             continue
         msg = obj.get("message") or {}
         usage = msg.get("usage") or {}
-        if "input_tokens" not in usage:
+        if "input_tokens" not in usage or msg.get("model") == SYNTHETIC_MODEL:
             continue
         tokens = (
             (usage.get("input_tokens") or 0)
@@ -1041,6 +1051,37 @@ def latest_usage(path):
         )
         return tokens, msg.get("model")
     return None, None
+
+
+def _row_time(row):
+    """Epoch seconds of a transcript row's own timestamp, None when it has none."""
+    try:
+        return datetime.datetime.fromisoformat(row["timestamp"].replace("Z", "+00:00")).timestamp()
+    except (ValueError, AttributeError, KeyError):
+        return None
+
+
+def last_turn_times(path):
+    """(newest user or assistant row, newest answer of a model), epoch seconds, None where the tail has none.
+
+    The file's own time says neither: Claude Code adds bookkeeping rows with no request behind them."""
+    newest = None
+    for line in reversed(_tail(path)):
+        if b'"assistant"' not in line and b'"user"' not in line:
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(row, dict) or row.get("isSidechain") or row.get("type") not in ("user", "assistant"):
+            continue
+        at = _row_time(row)
+        if at is None:
+            continue
+        newest = at if newest is None else max(newest, at)      # rows are not stored in time order
+        if row["type"] == "assistant" and (row.get("message") or {}).get("model") != SYNTHETIC_MODEL:
+            return newest, at
+    return newest, None
 
 
 def replied_since(path, since):
@@ -1053,12 +1094,11 @@ def replied_since(path, since):
             continue
         try:
             row = json.loads(line)
-            if row.get("type") != "assistant":
-                continue
-            at = datetime.datetime.fromisoformat(row["timestamp"].replace("Z", "+00:00"))
-        except (ValueError, AttributeError, KeyError):
+        except ValueError:
             continue
-        return at.timestamp() >= since
+        at = _row_time(row) if isinstance(row, dict) and row.get("type") == "assistant" else None
+        if at is not None:
+            return at >= since
     return False
 
 
@@ -1067,6 +1107,10 @@ class CacheTier(str, enum.Enum):
     HOUR = "1h"
     FIVE_MIN = "5m"
     UNKNOWN = "unknown"
+
+
+# fact: how long the 1-hour tier keeps a prompt after the request that last used it.
+HOUR_CACHE_S = 3600.0
 
 
 def cache_tier(path):
@@ -2451,8 +2495,8 @@ class Watcher:
     def _keepwarm_tick(self):
         """One keep-warm evaluation: type one ping if, and only if, every gate holds.
 
-        Cheap gates first, and the quiet clock is the transcript's own mtime, not
-        last_growth, which stops advancing while paused. Not-yet-due is silent; a
+        Cheap gates first, and the quiet clock is the time of the conversation's last
+        row, not last_growth, which stops advancing while paused. Not-yet-due is silent; a
         ping that is DUE but blocked logs its reason once per idle stretch, so
         "did it fire, and if not why not" is answerable from the log."""
         cfg = self.cfg
@@ -2468,10 +2512,12 @@ class Watcher:
         except OSError:
             return
         self._kw_track_activity(path, mtime)
-        # Quiet since the LATER of the last transcript write and the last ping: a
-        # ping typed into a session that never logs it (wedged, or the keystroke
+        # Quiet since the LATER of the conversation's last row and the last ping. The file's
+        # time is only for a tail without one: rows with no request behind them move it, and
+        # 12 of 50 pings in December went out after the cache had gone. A ping typed into a session that never logs it (wedged, or the keystroke
         # was lost) must not be repeated on every poll until the cap.
-        if time.time() - max(mtime, self.kw_ping_at) < cfg.kw_interval:
+        row_at, answer_at = last_turn_times(path)
+        if time.time() - max(mtime if row_at is None else row_at, self.kw_ping_at) < cfg.kw_interval:
             return
         if self.paused:
             return self._kw_skip("auto-checkpoint is paused")
@@ -2504,6 +2550,9 @@ class Watcher:
         if tier is not CacheTier.HOUR:
             return self._kw_skip("cache tier is %s, so a ping every %.0f min cannot "
                                  "keep it warm" % (tier.value, cfg.kw_interval / 60.0))
+        if answer_at is not None and time.time() - answer_at > HOUR_CACHE_S:
+            return self._kw_skip("the cache has already expired (last answer over an hour ago), "
+                                 "so a ping would pay for a rewrite")
         if not self._inject(Inject.KEEPWARM, KEEPWARM_PING, record=False):
             return self._kw_skip("the user typed just now")
         self.kw_pings += 1

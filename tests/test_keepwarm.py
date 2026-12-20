@@ -32,7 +32,7 @@ from conftest import ROOT, load_ccage_auto
 AUTO = load_ccage_auto("ccage_auto_keepwarm")
 
 INTERVAL = 3000.0          # 50 minutes, the shipped default
-QUIET = INTERVAL + 600.0   # comfortably due
+QUIET = INTERVAL + 300.0   # due, and the one-hour cache still warm
 
 
 @pytest.fixture(autouse=True)
@@ -110,6 +110,18 @@ def typed_user_row(text, when_iso="2026-10-05T10:05:00.000Z"):
 
 # ------------------------------------------------------------------- harness
 
+def iso(at):
+    return time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(at))
+
+
+def limit_row():
+    """The row Claude Code writes itself at a usage limit: no model, no tokens."""
+    row = assistant_rows([text_block("You've hit your weekly limit")], tokens=6)[0]
+    row["isApiErrorMessage"] = True
+    row["message"].update(model="<synthetic>", usage={"input_tokens": 0, "output_tokens": 0})
+    return row
+
+
 class Harness:
     """A Watcher on a temp project dir whose pty writes are recorded, whose
     transcript is quiet for QUIET seconds, and for which every keep-warm gate is
@@ -148,8 +160,11 @@ class Harness:
                 fh.write(json.dumps(row) + "\n")
 
     def quiet(self, seconds=QUIET):
-        """Make the transcript `seconds` old: the session has been idle that long."""
+        """Make the transcript `seconds` old, its rows and its file: the session has been idle that long."""
         old = time.time() - seconds
+        rows = [json.loads(line) for line in self.path.read_text().splitlines()]
+        self.path.write_text("".join(json.dumps({**row, "timestamp": iso(old)} if "timestamp" in row else row) + "\n"
+                                     for row in rows))
         os.utime(self.path, (old, old))
 
     def tick(self):
@@ -226,6 +241,34 @@ def test_gate_min_tokens(h):
     h.quiet()
     assert h.tick() == 0
     assert h.logged("keep-warm skipped: context is 99000 tokens")
+
+
+def test_a_synthetic_limit_row_is_not_read_as_an_empty_context(h):
+    """Read as 0 tokens it cancelled nudges and skipped pings for hours (2026-12-19)."""
+    h.write([limit_row()])
+    h.quiet()
+    assert AUTO.latest_usage(str(h.path)) == (300_000, "claude-opus-5")
+    assert h.tick() == 1
+
+
+def test_the_quiet_clock_follows_the_conversation_not_the_file(h):
+    """Bookkeeping rows moved the file's time, so pings came after the cache had gone."""
+    with open(h.path, "a") as fh:
+        fh.write(json.dumps({"type": "file-history-snapshot", "snapshot": {}}) + "\n")
+    os.utime(h.path, (time.time() - 300,) * 2)
+    assert h.tick() == 1
+
+
+def test_a_turn_that_has_just_begun_is_not_typed_into(h):
+    h.write([typed_user_row("go on", iso(time.time() - 60))], mode="a")
+    os.utime(h.path, (time.time() - QUIET,) * 2)
+    assert h.tick() == 0
+
+
+def test_an_expired_cache_is_not_rewritten_by_a_ping(h):
+    h.quiet(AUTO.HOUR_CACHE_S + 600)
+    assert h.tick() == 0 and h.tick() == 0
+    assert len(h.logged("the cache has already expired")) == 1
 
 
 def test_gate_min_tokens_is_inclusive_at_the_threshold(h):

@@ -16,6 +16,9 @@ Minor: a session says what the one before it never saved, and when its sign-in e
 
 ### Fixed
 
+- **`ccage-auto` no longer reads a usage-limit notice as an empty context.** Two sessions holding 620k and 390k tokens read as 0 for 8 hours on 19 December; checkpoint nudges were cancelled and keep-warm pings skipped. The last real answer now stands.
+- **Keep-warm pings go out on time, and not after the cache has gone.** The quiet time was taken from the file, which Claude Code also touches without a request, so 12 of 50 pings in December came after the hour and paid for the rewrite (about $13.6 at list price). It is now the time of the conversation's last row, and a ping is skipped once the last answer is over an hour old.
+- **A deleted line no longer holds the checkpoint nudge or the keep-warm ping.** After two minutes without a keystroke the draft is stashed and given back, as for the other turns; a nudge had waited 27 minutes for a mark that cannot be cleared from the phone. `CCAGE_AUTOCK_STASH_KINDS` without `soft_nudge,keepwarm` restores the wait.
 - **The effort shown is the effort in force.** With `CCAGE_EFFORT_RULES=1` the level went on each request alone, so the terminal, the status line and the phone kept showing the old one. When a turn ends, or on `/effort-rules`, the plugin now makes it the session's own level through `/effort`. Claude Code also saves it as the project's default for new sessions on that model. On models older than the 5.5 generation (Fable 5.1), where `/effort` asks first, the display stays as it was.
 - **Prices match the current table (2026-12-20).** Fable 5.2 was priced as Fable 5.1 or 5, Haiku 5.5 as Opus, Sonnet 5 at $3/$15 rather than $2/$10, and Sonnet 5.5 cache reads at twice their price, in the resume prompt and `ccage handoff`. The test that compares the two tables now covers every model in them.
 

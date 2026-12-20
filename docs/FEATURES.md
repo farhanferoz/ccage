@@ -650,9 +650,8 @@ The gate knows the box only from the keystrokes that reach the session: any keys
 
 | Turn | While a draft is there |
 |---|---|
-| keep-warm ping | waits for Enter |
-| soft checkpoint nudge, weekly-floor warning, circuit-breaker nudge | waits |
-| `--say` message, hard backstop and re-nudge, silent-stall nudge, weekly-floor stand-down, supervisor poke and its checkpoint request, `/clear`, resume prompt, kick-off prompt | waits while you type, then stashes. Held at the hard line a soft nudge is asked again as the backstop. A session cannot fill its window behind a false draft: the longest it waits is `CCAGE_AUTOCK_DRAFT_QUIET_S` after your last keystroke, and the hard line is at 60% of the window by default |
+| weekly-floor warning, circuit-breaker nudge | waits |
+| `--say` message, keep-warm ping, soft checkpoint nudge, hard backstop and re-nudge, silent-stall nudge, weekly-floor stand-down, supervisor poke and its checkpoint request, `/clear`, resume prompt, kick-off prompt | waits while you type, then stashes. Held at the hard line a soft nudge is asked again as the backstop. A session cannot fill its window behind a false draft: the longest it waits is `CCAGE_AUTOCK_DRAFT_QUIET_S` after your last keystroke, and the hard line is at 60% of the window by default |
 
 `/exit` at a finished session is not an injected turn and is not gated.
 
@@ -664,10 +663,11 @@ The gate knows the box only from the keystrokes that reach the session: any keys
 
 An idle session's prompt cache expires after an hour, and the next turn then pays to rewrite the whole conversation. A keep-warm ping is one minimal typed turn that re-reads the cached conversation at the cache-read price ($0.20 per million tokens on Opus 5.5) and resets the one-hour clock, while a lapsed cache costs a full rewrite at $5 per million or more, so one avoided rebuild pays for about 25 pings. A watched `ccage-auto` session does this by default, with nothing for the model to arm; the manual `/keepwarm` loop below is for sessions that are not under `ccage-auto`.
 
-When the transcript has been quiet for the interval, the watcher types `[keep-warm] Automated cache refresh while you are away — no action needed. Reply with only: ok` and submits it. It does so only when every one of these holds, evaluated each poll:
+When the conversation has been quiet for the interval (by the time of its last row, not of the file, which Claude Code also touches without a request), the watcher types `[keep-warm] Automated cache refresh while you are away — no action needed. Reply with only: ok` and submits it. It does so only when every one of these holds, evaluated each poll:
 
 - keep-warm is on (launch setting, then the live control file), the TUI is ready, the watcher is in its normal state (never mid-nudge, mid-`/clear` or cooling down), the weekly floor does not own the session, and no `.ccage-session-done` marker exists for this run;
-- the latest context is at least `CCAGE_AUTOCK_KEEPWARM_MIN_TOKENS` (below that a rewrite costs cents) and below the soft checkpoint threshold;
+- the last answer is under an hour old (after that the cache has expired and a ping would pay for the rewrite it exists to avoid);
+- the latest context, read from the last answer of a model and never from a usage-limit notice, is at least `CCAGE_AUTOCK_KEEPWARM_MIN_TOKENS` (below that a rewrite costs cents) and below the soft checkpoint threshold;
 - the cache tier is the 1-hour one, using the same rule as `plugin/skills/keepwarm/keepwarm-calc.sh probe` (a 5-minute cache cannot be kept warm by a 50-minute ping, and an unknown tier is not guessed at);
 - fewer than `CCAGE_AUTOCK_KEEPWARM_MAX` pings have been sent in this idle stretch;
 - **no dialog is pending.** The last assistant message in the transcript must have no `tool_use` without a matching `tool_result`. A permission prompt, an `AskUserQuestion` menu and a plan approval all look exactly like that, and typing text plus Enter into one would choose an option on the user's behalf. The check reads the transcript, never the screen, and fails closed when the transcript cannot be read;
@@ -973,7 +973,7 @@ Every duration, window, cap and count the tools use is a variable with today's v
 | `CCAGE_AUTOCK_WEEKLY_WARN_MARGIN` | `5.0` | Remaining-% above the weekly floor at which the warn stage fires. |
 | `CCAGE_AUTOCK_WEEKLY_STALE_S` | `1800.0` | Seconds after which a weekly-limit sensor reading counts as unknown. |
 | `CCAGE_AUTOCK_DRAFT_QUIET_S` | `120` | Seconds without a keystroke before a turn that must not wait goes ahead over a draft, by stashing it. |
-| `CCAGE_AUTOCK_STASH_KINDS` | `say,hard_nudge,stall_nudge,weekly_floor,supervisor,clear,resume,init` | Kinds of injected turn that may go ahead over a draft (`keepwarm`, `soft_nudge`, `weekly_warn` can be added; `breaker` cannot). The rest wait for the box to clear. |
+| `CCAGE_AUTOCK_STASH_KINDS` | `say,soft_nudge,keepwarm,hard_nudge,stall_nudge,weekly_floor,supervisor,clear,resume,init` | Kinds of injected turn that may go ahead over a draft (`weekly_warn` can be added; `breaker` cannot). The rest wait for the box to clear. |
 | `CCAGE_AUTOCK_STASH_SETTLE_S` | `0.3` | Seconds after the stash key before the line is typed. |
 | `CCAGE_AUTOCK_HOLD_ALERT_S` | `900` | Age (s) at which a hold is stuck: the status line shows it. Carried in the hold record. |
 | `CCAGE_AUTOCK_HOLD_STALE_POLLS` | `3` | Polls without a refresh after which readers stop believing a hold record. |
