@@ -4,6 +4,15 @@ All notable changes to ccage. Format follows [Keep a Changelog](https://keepacha
 
 ## [Unreleased]
 
+## [0.34.1] — 2026-12-20
+
+Patch: a session that moves on to mechanical work is asked to lower its effort, and a switch that was refused is not made.
+
+### Fixed
+
+- **A session no longer runs on at the analytical level once the work is mechanical.** The rule was stated once, at the start, and 13 of 22 analytical stretches on 20 December went on into commits, connector writes or a checkpoint at `xhigh`. With `CCAGE_EFFORT_RULES=1`, the first such call now brings the question back beside its result, once for each message of the owner's; `mechanicalCalls` in the settings file sets which calls count.
+- **An effort switch that another hook refuses is not made.** The plugin had already changed the level and logged it as allowed, while the session read a refusal.
+
 ## [0.34.0] — 2026-12-20
 
 Minor: a session says what the one before it never saved, and when its sign-in ends; an approval prompt no longer stops a `ccage-auto` session in bypass mode; the effort shown is the effort in force; and prices match the current table.

@@ -43,7 +43,8 @@ const world = async ($: any, on: any, files: Record<string, string> = {}, isInte
       rows.push({ role: 'user', text, toolUses: [] })
     return {}
   })
-  on('tool.call', { tool: 'Skill' }, () => ({ result: { success: true } }))
+  let refusal: string | undefined
+  on('tool.call', () => (refusal === undefined ? { result: { success: true } } : { deny: refusal }))
   on('turn.complete', () => ({ text: '' }))
   on('turn.step', async function* (_: any, e: any) {
     sent.push(e.effort)
@@ -69,6 +70,10 @@ const world = async ($: any, on: any, files: Record<string, string> = {}, isInte
       await $.turn.complete({ turnId: 't', reason: 'answer', answer: '', ...extra } as any)
       await new Promise(done => setTimeout(done, 20))
     },
+    /** Another hook refuses every call from here on, or none again. */
+    refuse: (text?: string) => void (refusal = text),
+    /** What the session is told beside a call's result. */
+    told: async (tool: string, input: object = {}) => ((await $.tool.call({ tool, ...input } as any)) as any).context?.join(),
     say: (text: string, kind = 'composer', extra: object = {}) => $.prompt.submit({ text, origin: { kind }, ...extra }),
     owner: (args: string) => $.command.run({ command: 'effort-rules', args }),
     effort: (args: string) => $.command.run({ command: 'effort', args, origin: { kind: 'composer' } } as any),
@@ -418,4 +423,51 @@ test('a level that was never set is asked for again', async ($, on) => {
   await w.end()
   expect(w.ran.at(-1)).toBe('xhigh')
   expect(await w.step()).toBe('xhigh')
+})
+
+test('mechanical work at the analytical level is asked about, once for each message or declared kind', async ($, on) => {
+  const w = await world($, on)
+  await w.step()
+  await w.skill('analytical')
+  // The calls of session 1463fe8b, 2026-12-20, which ran at xhigh to its end.
+  expect(await w.told('Bash', { command: 'cd /repo; git log --oneline -3; git status --short' })).toBe(undefined)
+  expect(await w.told('mcp__claude_ai_Notion__notion-fetch', { id: 'x' })).toBe(undefined)
+  expect(await w.told('mcp__claude_ai_Notion__notion-update-data-source')).toMatch(/still xhigh.*`mechanical`/)
+  expect(await w.told('mcp__claude_ai_Notion__notion-update-view')).toBe(undefined)
+  await w.say('a task finished', 'task-notification')
+  expect(await w.told('Skill', { skill: 'checkpoint' })).toBe(undefined)
+  await w.say('And the agenda')
+  expect(await w.told('Skill', { skill: 'checkpoint' })).toMatch(/still xhigh/)
+  await w.skill('mechanical')
+  await w.say('go on')
+  expect(await w.told('Bash', { command: 'cd /repo && git commit -m x' })).toBe(undefined)
+  await w.skill('analytical')
+  expect(await w.told('Bash', { command: 'git commit -m x', agentId: 'a1' })).toBe(undefined)
+  w.refuse('no')
+  expect(await w.told('Bash', { command: 'git commit -m x' })).toBe(undefined)
+  w.refuse()
+  expect(await w.told('Bash', { command: 'cd /repo && git -C . push' })).toMatch(/still xhigh/)
+  await w.owner('fix xhigh')
+  await w.say('go on')
+  expect(await w.told('Skill', { skill: 'checkpoint' })).toBe(undefined)
+})
+
+test('which calls count as mechanical is a setting', async ($, on) => {
+  const w = await world($, on, { [PROJECT]: '{"mechanicalCalls":["(","^Bash make release"]}' })
+  await w.step()
+  await w.skill('analytical')
+  expect(await w.told('Skill', { skill: 'checkpoint' })).toBe(undefined)
+  expect(await w.told('Bash', { command: 'make release' })).toMatch(/still xhigh/)
+})
+
+test('a switch that another hook refuses is not made', async ($, on) => {
+  const w = await world($, on)
+  await w.step()
+  await w.skill('analytical')
+  w.refuse('answer the owner first')
+  expect((await w.skill('mechanical')).deny).toBe('answer the owner first')
+  expect(await w.step()).toBe('xhigh')
+  w.refuse()
+  await w.skill('mechanical')
+  expect(await w.step()).toBe('medium')
 })

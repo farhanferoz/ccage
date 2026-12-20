@@ -862,7 +862,7 @@ Add `--session`, `--project` or `--global` to say how far it reaches. Left out: 
 
 ### Limits
 
-- The kind of work is the session's judgement. Every request, allowed or refused, is one line in `logs/effort_rules.log` in the config dir.
+- The kind of work is the session's judgement, with one prompt from the plugin: after a call that shows mechanical work (`git commit` or `push`, the checkpoint and commit skills, a connector's write) at a level above the mechanical one, the session is asked once whether to switch, and again only after your next message or a newly declared kind. `mechanicalCalls` in a settings file replaces the list: regular expressions matched against `Bash <command>`, `Skill <name>` or the tool's name. Every request, allowed or refused, and every such question, is one line in `logs/effort_rules.log` in the config dir.
 - Picking another model keeps the rules in force, even with a level picked beside it: type `/effort` after it to fix one.
 - An `ultrathink` turn is never changed. A skill with an effort of its own keeps it, unless that is also the session's own level: the two cannot be told apart.
 - A level the model lacks, or above a `maxEffortLevel` cap, runs at the highest one allowed.

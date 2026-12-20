@@ -11,6 +11,8 @@ type Config = {
   discretion: boolean
   /** The highest level that judgement may reach. */
   discretionCeiling: Level
+  /** Patterns for the calls that show mechanical work has begun, matched against what `signature` gives. */
+  mechanicalCalls: readonly string[]
 }
 type Scope = 'session' | 'project' | 'global'
 type Outcome = { text: string; isRefused?: true }
@@ -23,6 +25,11 @@ const DEFAULTS: Config = {
   mechanical: 'medium',
   discretion: false,
   discretionCeiling: 'xhigh',
+  mechanicalCalls: [
+    String.raw`^Bash (?:[\s\S]*[;&|\n]\s*)?git (?:-C \S+ )?(?:commit|push)\b`,
+    '^Skill (?:checkpoint|commit|pr-writer)$',
+    '^mcp__.*[_-](?:create|update|delete|move|append|insert|write|send)',
+  ],
 }
 const PLUGIN = 'effort-rules'
 const SKILL = 'effort-rules:set'
@@ -78,6 +85,16 @@ const isUnasked = (model: string | undefined): boolean => {
 const target = (s: Session): Level | undefined =>
   s.fixed ?? (s.isOwners ? undefined : (s.level ?? (isLevel(s.before) ? s.before : undefined)))
 
+const isPattern = (x: unknown): x is string => {
+  try {
+    return typeof x === 'string' && Boolean(new RegExp(x))
+  } catch {
+    return false
+  }
+}
+/** A call as one line of text: the tool, then the command or the skill it runs. */
+const signature = (e: any): string => [e.tool, e.tool === 'Bash' ? e.command : e.tool === 'Skill' ? e.skill : ''].join(' ').trim()
+
 /** Keeps the settings a file may hold and drops the rest; a typo falls back to the default. */
 const checked = (raw: any): Partial<Config> => {
   const out: Partial<Config> = {}
@@ -85,6 +102,7 @@ const checked = (raw: any): Partial<Config> => {
     if (isLevel(raw?.[key])) out[key] = raw[key]
   for (const key of ['enabled', 'discretion'] as const)
     if (typeof raw?.[key] === 'boolean') out[key] = raw[key]
+  if (Array.isArray(raw?.mechanicalCalls)) out.mechanicalCalls = raw.mechanicalCalls.filter(isPattern)
   return out
 }
 
@@ -315,7 +333,7 @@ const sessionRequest = async ($: EngineInterface, args: string): Promise<Outcome
 
   const asked = args.trim()
   if (isKind(asked)) {
-    await update($, session, (was: Session) => ({ ...was, kind: asked, level: c[asked] }))
+    await update($, session, (was: Session) => ({ ...was, kind: asked, level: c[asked], isAsked: false }))
     return { text: `Effort is now ${c[asked]} (${asked} work).` }
   }
   if (isLevel(asked)) {
@@ -333,6 +351,24 @@ const sessionRequest = async ($: EngineInterface, args: string): Promise<Outcome
     text: 'Use analytical or mechanical. Anything else needs the words the user typed, in double quotes.',
     isRefused: true,
   }
+}
+
+/**
+ * The question the session did not ask itself: a call of a mechanical kind while a higher level is in force. The rule
+ * alone, read once at the start, let 13 of 22 analytical stretches run on into such work (2026-12-20). Asked once for
+ * each message of the owner's and each declared kind: one commit inside analytical work is no reason to switch.
+ */
+const question = async ($: EngineInterface, e: any): Promise<string | undefined> => {
+  const s = await read($, session)
+  if (s.isAsked || s.fixed || s.isOwners || s.kind === 'mechanical' || (s.level && !s.kind)) return
+  const c = await config($)
+  const level = s.level ?? s.baseline
+  if (!c.enabled || !isLevel(level) || LEVELS.indexOf(level) <= LEVELS.indexOf(c.mechanical)) return
+  const call = signature(e)
+  if (!c.mechanicalCalls.some(pattern => new RegExp(pattern).test(call))) return
+  await update($, session, (was: Session) => ({ ...was, isAsked: true }))
+  await log($, 'plugin', call.slice(0, 80), { text: `asked whether the work is mechanical now (${level})` })
+  return `Effort is still ${level}, and that call was mechanical work. If what is left to do now is mechanical too, call the Skill tool with skill \`${SKILL}\` and args \`mechanical\`, alone, before anything else. If it was one step inside analytical work, carry on.`
 }
 
 export const register: Register = on => {
@@ -368,7 +404,7 @@ export const register: Register = on => {
   // /clear starts new work in the same process: what the owner fixed stays, the declared kind goes.
   on('session.end', async ($, e, next) => {
     if (e.reason === 'clear' || e.reason === 'resume') {
-      await update($, session, (s: Session) => ({ ...s, kind: undefined, level: undefined }))
+      await update($, session, (s: Session) => ({ ...s, kind: undefined, level: undefined, isAsked: false }))
       await show($)
     }
     return next(e)
@@ -395,6 +431,7 @@ export const register: Register = on => {
       await update($, session, (s: Session) => ({
         ...s,
         typed: [...(s.typed ?? []), e.text].slice(-TYPED_KEPT),
+        isAsked: false,
       }))
     return next(e)
   })
@@ -434,17 +471,34 @@ export const register: Register = on => {
     if (e.skill !== SKILL) return next(e)
     if (!isActive || e.agentId !== undefined)
       return { deny: 'Effort rules cover the main interactive session only. Carry on.' }
-    const outcome = await sessionRequest($, e.args ?? '').catch(
+    const args = e.args ?? ''
+    const { kind, level } = await read($, session)
+    const outcome = await sessionRequest($, args).catch(
       (error: unknown): Outcome => ({ text: String(error), isRefused: true }),
     )
-    await log($, 'session', e.args ?? '', outcome)
-    if (outcome.isRefused) return { deny: outcome.text }
+    if (outcome.isRefused) {
+      await log($, 'session', args, outcome)
+      return { deny: outcome.text }
+    }
     outcomeText = outcome.text
+    const ran = await next(e)
+    // Another hook may refuse the call: the session is then told it has no new level, and must have none. What the
+    // owner asked for in their own words stands.
+    const isUndone = ran.deny !== undefined && !args.includes('"')
+    if (isUndone) await update($, session, (was: Session) => ({ ...was, kind, level }))
+    await log($, 'session', args, isUndone ? { text: `undone, another hook refused the call: ${ran.deny}`.slice(0, 200), isRefused: true } : outcome)
     await show($)
-    return next(e)
+    return ran
   }).catch(($, e, next) =>
     next.called || e.skill !== SKILL ? next(e) : { deny: 'The effort rules failed. Carry on at the level in force.' },
   )
+
+  on('tool.call', async ($, e, next) => {
+    const ran = await next(e)
+    if (!isActive || e.agentId !== undefined || ran.deny !== undefined) return ran
+    const asked = await question($, e).catch(() => undefined)
+    return asked === undefined ? ran : { ...ran, context: [...(ran.context ?? []), asked] }
+  })
 
   // The skill's text enters the running turn as a message: the API takes a new level only with one.
   on('skill.prompt', { skill: SKILL }, ($, e, next) =>
