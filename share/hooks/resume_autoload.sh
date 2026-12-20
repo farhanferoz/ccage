@@ -572,13 +572,16 @@ fi
 # Every cage signs in on its own, and one whose sign-in has ended stops an unattended
 # session. `claude auth status` answers locally in well under 0.1 s. No date (signed out,
 # or a Claude Code older than the field) says nothing.
-login_days="$(_setting CCAGE_LOGIN_WARN_DAYS 7)"
-if [ "$login_days" -gt 0 ] && [ -d "$log_dir" ] && command -v claude >/dev/null 2>&1; then
-    login_cmd=(claude auth status --json)
-    if command -v timeout >/dev/null 2>&1; then
-        login_cmd=(timeout "$(_setting CCAGE_LOGIN_STATUS_TIMEOUT_S 5)" "${login_cmd[@]}")
-    fi
-    login_end="$("${login_cmd[@]}" 2>/dev/null </dev/null \
+login_days=$(( 10#$(_setting CCAGE_LOGIN_WARN_DAYS 7) ))   # 10#: a leading zero is not octal
+login_limit="$(_setting CCAGE_LOGIN_STATUS_TIMEOUT_S 5)"
+login_cmd=()
+if command -v timeout >/dev/null 2>&1; then
+    login_cmd=(timeout "$login_limit")
+elif command -v perl >/dev/null 2>&1; then   # stock macOS has no timeout
+    login_cmd=(perl -e 'alarm shift; exec @ARGV' "$login_limit")
+fi
+if [ "${#login_cmd[@]}" -gt 0 ] && [ "$login_days" -gt 0 ] && [ -d "$log_dir" ] && command -v claude >/dev/null 2>&1; then
+    login_end="$("${login_cmd[@]}" claude auth status --json 2>/dev/null </dev/null \
         | sed -n 's/.*"loginExpiresAt"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)"
     login_epoch=""
     if [ -n "$login_end" ]; then
@@ -596,7 +599,7 @@ if [ "$login_days" -gt 0 ] && [ -d "$log_dir" ] && command -v claude >/dev/null 
             login_when="ends in $login_left_days days"
         fi
         if [ "$login_left" -lt $(( login_days * 86400 )) ]; then
-            printf 'NOTE: this project'"'"'s Claude sign-in %s (%s). Tell the user in your next reply; they renew it by typing: CLAUDE_CONFIG_DIR=%s command claude auth login\n' \
+            printf 'NOTE: this project'"'"'s Claude sign-in %s (%s). Tell the user in your next reply; they renew it by typing: CLAUDE_CONFIG_DIR=%q command claude auth login\n' \
                 "$login_when" "${login_end%%T*}" "$log_dir"
         fi
     fi

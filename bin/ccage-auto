@@ -511,7 +511,15 @@ def stop_guard_path():
     return _hook_path("stop_continuation_guard.sh")
 
 
-def write_guard_settings(sdir):
+def bypasses_permissions(claude_args):
+    """True when these launch arguments start Claude Code in bypass-permissions mode."""
+    args = list(claude_args)
+    return ("--dangerously-skip-permissions" in args
+            or "--permission-mode=bypassPermissions" in args
+            or ("--permission-mode", "bypassPermissions") in zip(args, args[1:]))
+
+
+def write_guard_settings(sdir, claude_args=()):
     """Write the per-run settings file registering the autonomous-run guards, and
     return its path (None if no guard hook can be found). Passed to the launched
     session via `claude --settings <file>` — the registration lives and dies with
@@ -525,8 +533,8 @@ def write_guard_settings(sdir):
         An interactive session must never pay a turn-end check, which is exactly
         why this lives here and not in any cage settings.json.
 
-    With them goes `permissions.denyInsteadOfPrompting`, for the same reason: it also
-    takes the question and plan-mode tools away, so it must not reach other sessions."""
+    A launch in bypass mode also gets `permissions.denyInsteadOfPrompting`. In any other
+    mode it would refuse every call its user expects to be asked about."""
     guard = ask_guard_path()
     stop_guard = stop_guard_path()
     if not guard and not stop_guard:
@@ -547,9 +555,11 @@ def write_guard_settings(sdir):
             "hooks": [{"type": "command", "asyncRewake": True,
                        "command": "bash %s" % shlex.quote(stop_guard)}],
         }]
-    # A call that would wait for a person's approval is refused and the turn goes on. Bypass mode still
-    # prompts for some, such as `rm -rf "$(cat f)"` (measured 2026-12-20, 2.1.353). Read from 2.1.319.
-    payload = {"permissions": {"denyInsteadOfPrompting": True}, "hooks": hooks}
+    payload = {"hooks": hooks}
+    if bypasses_permissions(claude_args):
+        # Bypass mode still prompts for a few calls, such as `rm -rf "$(cat f)"` (measured 2026-12-20,
+        # 2.1.353), and waits. Refused instead, the turn goes on. Read from 2.1.319.
+        payload["permissions"] = {"denyInsteadOfPrompting": True}
     with open(path, "w") as f:
         json.dump(payload, f, indent=2)
         f.write("\n")
@@ -4597,7 +4607,7 @@ def main():
     if cfg.weekly_floor > 0:
         os.environ["CCAGE_AUTOCK_WEEKLY_FLOOR"] = "%g" % cfg.weekly_floor
     if not _truthy(os.environ.get("CCAGE_AUTOCK_NO_ASK_GUARD"), False):
-        guard_settings = write_guard_settings(sdir)
+        guard_settings = write_guard_settings(sdir, cfg.claude_args)
         if guard_settings:
             cfg.claude_args = cfg.claude_args + ["--settings", guard_settings]
         else:

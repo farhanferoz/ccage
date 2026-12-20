@@ -992,7 +992,7 @@ EOF
     run run_hook
     [[ "$output" != *"sign-in"* ]]
     grep -q 'sign-in ends .*9 days' "$CAGE/resume-autoload.log"   # the quiet path is on record
-    CCAGE_LOGIN_WARN_DAYS=12 run run_hook
+    CCAGE_LOGIN_WARN_DAYS=010 run run_hook     # 10, not octal 8
     [[ "$output" == *"sign-in ends in 9 days"* ]]
     printf 'null' > "$BATS_TEST_TMPDIR/ends"    # signed out, or a Claude Code without the date
     run run_hook
@@ -1003,4 +1003,10 @@ EOF
     CCAGE_LOGIN_WARN_DAYS=0 run run_hook
     [[ "$output" != *"sign-in"* ]]
     [ ! -s "$BATS_TEST_TMPDIR/asked" ]
+    # A status call that hangs is cut off (by perl on stock macOS, which has no timeout).
+    printf '#!/usr/bin/env bash\nexec sleep 60\n' > "$BATS_TEST_TMPDIR/bin/claude"
+    local started=$SECONDS
+    CCAGE_LOGIN_STATUS_TIMEOUT_S=1 run run_hook
+    [ "$status" -eq 0 ]
+    [ $((SECONDS - started)) -lt 30 ]
 }
