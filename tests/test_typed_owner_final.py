@@ -19,6 +19,13 @@ ASKED = ("But I asked you to mark it as final. This is ridiculous.",
          "I say mark it as checkpoint final, it has to happen. Why are we waiting for 15 minutes? This is ridiculous.")
 
 
+@pytest.fixture(autouse=True)
+def _own_project(tmp_path, monkeypatch):
+    """Not this machine's: ccage-auto's real last keystroke, half an hour before a run, hid a row (2026-12-20)."""
+    for name, value in (("CLAUDE_CONFIG_DIR", tmp_path), ("CLAUDE_PROJECT_DIR", "/p"), ("CCAGE_SLOT", "")):
+        monkeypatch.setenv(name, str(value))
+
+
 def recent(tmp_path, rows, words=None):
     """The exit code of `recent` for rows of (seconds ago, content, sent while the session worked)."""
     path = tmp_path / "s.jsonl"
@@ -61,10 +68,8 @@ def test_a_phones_quotes_and_dashes_are_the_owners_words(tmp_path):
     assert recent(tmp_path, [(30, SLASH.format("\u2014final"), False)]) == t.EXIT_OWNER_FINAL
 
 
-def test_a_request_typed_beside_a_nudge_still_counts(tmp_path, monkeypatch):
+def test_a_request_typed_beside_a_nudge_still_counts(tmp_path):
     """Caught by: the lookup skipping rows near ccage-auto's last keystrokes, the owner's own among them."""
-    for name, value in (("CLAUDE_CONFIG_DIR", tmp_path), ("CLAUDE_PROJECT_DIR", "/p"), ("CCAGE_SLOT", "")):
-        monkeypatch.setenv(name, str(value))
     marker = t.injection_marker(str(tmp_path), "/p", None)
     marker.parent.mkdir(parents=True, exist_ok=True)
     marker.touch()

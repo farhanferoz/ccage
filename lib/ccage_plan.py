@@ -117,7 +117,7 @@ GUARD_BUDGET_S = 480
 # the MOVE log line names the command for that audit.
 NOT_OWNER_PREFIXES = ("<system-reminder>", "<teammate-message", "Another Claude session sent a message",
                       "<local-command", "<command-name>", "[SYSTEM NOTIFICATION", "Stop hook feedback",
-                      "[auto-checkpoint]", "[supervisor]", "Resume the task from RESUME.md", "[queued ",
+                      "[auto-checkpoint]", "[supervisor]", "[keep-warm]", "Resume the task from RESUME.md", "[queued ",
                       "The owner archived this session's phone card")
 REVIEW_TIMEOUT_S = 900
 DIFF_CAP_CHARS = 200_000

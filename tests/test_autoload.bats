@@ -1034,4 +1034,10 @@ EOF
     CCAGE_UNSAVED_MESSAGES=0 run run_hook_src clear
     [[ "$output" != *"keep the old colours"* ]]
     grep -q 'unsaved messages: none' "$CAGE/resume-autoload.log"
+    chmod 000 "$dir/old.jsonl" "$dir/new.jsonl"
+    if [ ! -r "$dir/old.jsonl" ]; then   # root reads it all the same
+        run run_hook_src clear
+        [ "$status" -eq 0 ]
+        grep -q 'unsaved messages: not checked (exit 4)' "$CAGE/resume-autoload.log"
+    fi
 }

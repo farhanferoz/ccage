@@ -484,10 +484,12 @@ if [ -f "$resume" ] && { [ "$src" = "startup" ] || [ "$src" = "clear" ]; } && co
         [ -f "$_typed_py" ] && break
     done
     unsaved="$(python3 "$_typed_py" unsaved --config "$log_dir" --project "$base" --resume "$resume" \
-        --session "$session_id" --slot "${CCAGE_SLOT:-}" 2>/dev/null)"
+        --session "$session_id" 2>/dev/null)"
+    unsaved_rc=$?
     [ -n "$unsaved" ] && printf '\n%s\n' "$unsaved"
-    [ -d "$log_dir" ] && printf '%s  unsaved messages: %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" \
-        "$(printf '%s\n' "$unsaved" | sed -n '1s/.* with \([0-9]*\) message.*/\1/p' | grep . || echo none)" \
+    unsaved_n="$(printf '%s\n' "$unsaved" | sed -n '1s/.* with \([0-9]*\) message.*/\1/p')"
+    [ "$unsaved_rc" -eq 0 ] || unsaved_n="not checked (exit $unsaved_rc)"
+    [ -d "$log_dir" ] && printf '%s  unsaved messages: %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "${unsaved_n:-none}" \
         >> "$log_dir/resume-autoload.log" 2>/dev/null
 fi
 

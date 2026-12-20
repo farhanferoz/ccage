@@ -1,6 +1,7 @@
 """What the owner wrote after the previous session last saved RESUME (`ccage_typed.py unsaved`, shown at session start)."""
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -20,9 +21,9 @@ def said(second, text, queued=False):
     return {"type": "user", "message": {"content": text}, **HUMAN, **at}
 
 
-def call(second, tool, given, refused=False):
+def call(second, tool, given, refused=False, output=""):
     use = {"type": "tool_use", "id": f"c{second}", "name": tool, "input": given}
-    result = {"type": "tool_result", "tool_use_id": f"c{second}", "content": "", **({"is_error": True} if refused else {})}
+    result = {"type": "tool_result", "tool_use_id": f"c{second}", "content": output, **({"is_error": True} if refused else {})}
     at = {"timestamp": f"2026-12-20T11:00:{second:02d}Z"}
     return [{"type": "assistant", "message": {"content": [use]}, **at}, {"type": "user", "message": {"content": [result]}, **at}]
 
@@ -52,12 +53,23 @@ def test_a_refused_save_is_no_save(unsaved):
     out = unsaved(rows)
     assert "2 message(s)" in out and "stop sending figures" in out and "fix the process" in out and "build the page" not in out
     assert "old.jsonl" in out
+    died = 'Traceback (most recent call last):\n  File "<stdin>", line 2, in <module>\nAssertionError\n24988 RESUME.md'
+    assert "2 message(s)" in unsaved(rows + call(6, "Bash", SAVE, output=died))     # `wc` after it hid the exit code
     assert unsaved(rows + call(6, "Bash", SAVE)) == ""
+
+
+def test_a_short_session_in_between_does_not_hide_the_ruling(unsaved):
+    unsaved([said(1, "an older one")], name="oldest", age=30)
+    unsaved([*call(2, "Bash", SAVE), said(3, "drop the third arm")], name="old", age=20)
+    out = unsaved([said(4, "status?")], name="mid", age=10)
+    assert "drop the third arm" in out and "status?" in out and "old.jsonl and " in out and "an older one" not in out
 
 
 @pytest.mark.parametrize("tool, given, saves", [
     ("Edit", {"file_path": f"{PROJECT}/RESUME.md"}, True),
     ("Write", {"file_path": f"{PROJECT}/RESUME.b.md"}, False),      # another slot's
+    ("Edit", {"file_path": "/home/x/dev/other/RESUME.md"}, False),
+    ("Bash", {"command": "sed -i 's/a/b/' notes.txt\ncat RESUME.md"}, False),
     ("Bash", {"command": "cat >> RESUME.md <<'E'\nx\nE"}, True),
     ("Bash", {"command": "sed -i 's/a/b/' RESUME.md"}, True),
     ("Bash", {"command": "cp /tmp/new.md ./RESUME.md"}, True),
@@ -71,10 +83,30 @@ def test_what_counts_as_a_save(unsaved, tool, given, saves):
 
 def test_only_the_owners_own_words_in_the_previous_session(unsaved):
     """Neither this session, a script's run, ccage's own prompts nor a command is something left unsaved."""
-    assert unsaved([said(1, "Resume the task from RESUME.md — continue"), said(2, "/checkpoint")]) == ""
+    ping = "[keep-warm] Automated cache refresh while you are away"
+    assert unsaved([said(1, "Resume the task from RESUME.md — continue"), said(2, "/checkpoint"), said(3, ping)]) == ""
+    assert "wrong axis" in unsaved([said(1, "/mnt/z/fig.png has the wrong axis")])
     unsaved([said(1, "a ruling")])
-    assert unsaved([said(1, "typed here")], name="new", age=1).count("a ruling") == 1
-    assert unsaved([{**said(1, "a script's prompt"), "entrypoint": "sdk-cli"}], name="script", age=0).count("a ruling") == 1
+    out = unsaved([said(1, "typed here")], name="new", age=1)
+    assert "a ruling" in out and "typed here" not in out
+    out = unsaved([{**said(1, "a script's prompt"), "entrypoint": "sdk-cli"}], name="script", age=0)
+    assert "a ruling" in out and "script's" not in out
+
+
+def test_a_session_still_open_in_another_terminal_is_not_the_previous_one(unsaved, tmp_path):
+    unsaved([said(1, "a ruling")])
+    live = [said(1, "typed in the other terminal")]
+    (tmp_path / "sessions").mkdir()
+    record = tmp_path / "sessions" / "1.json"
+    with subprocess.Popen(["sleep", "30"]) as other:
+        record.write_text(json.dumps({"pid": other.pid, "sessionId": "other"}))
+        out = unsaved(live, name="other", age=1)
+        assert "a ruling" in out and "other terminal" not in out
+        other.kill()
+    assert "other terminal" in unsaved(live, name="other", age=1)      # it has ended
+    # Our own process still names the conversation that /clear just left.
+    record.write_text(json.dumps({"pid": os.getppid(), "sessionId": "other"}))
+    assert "other terminal" in unsaved(live, name="other", age=1)
 
 
 def test_the_setting_caps_the_list_and_switches_it_off(unsaved, monkeypatch):

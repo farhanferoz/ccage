@@ -33,10 +33,10 @@ on stdout says why. The window and tolerance come from CCAGE_STOPGUARD_ATTENDED_
 CCAGE_AUTOCK_INJECTION_TOLERANCE_S; a value that is not a non-negative number is ignored, with a
 line on stderr.
 
-  ccage_typed.py unsaved --config DIR --project DIR --resume FILE [--session ID] [--slot SLOT]
-Prints the owner's messages that the project's previous session (the newest but --session) never saved: those
-after its last successful write of the RESUME file. Nothing when there are none. CCAGE_UNSAVED_MESSAGES caps how many
-are shown (default 3, 0 = off). Exit 0 always.
+  ccage_typed.py unsaved --config DIR --project DIR --resume FILE [--session ID]
+Prints the owner's messages that the project's previous sessions never saved: those after the last successful write
+of the RESUME file, in the newest session that made one or any after it. Nothing when there are none. CCAGE_UNSAVED_MESSAGES caps how many
+are shown (default 3, 0 = off). Exit 0, or 4 when the transcript cannot be read.
 
 Dependencies: standard library and ccage_plan (installed beside this file, or in lib/).
 """
@@ -44,9 +44,11 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import itertools
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 from collections.abc import Iterator
@@ -75,11 +77,13 @@ EXIT_TYPED, EXIT_NOT_TYPED, EXIT_NO_TRANSCRIPT, EXIT_UNREADABLE, EXIT_OWNER_FINA
 # Claude Code's slash-command row format (a fact of the transcript format): the command name and its
 # arguments sit in these tags inside a `type: user` row's string content.
 _COMMAND_NAME = re.compile(r"<command-name>/(?:[\w-]+:)?checkpoint</command-name>")
+_SLASH_COMMAND = re.compile(r"/[\w:-]+(?:\s|$)")   # "/checkpoint final", not a message that opens with a path
 _COMMAND_ARGS = re.compile(r"<command-args>(.*?)</command-args>", re.DOTALL)
 
 
 UNSAVED_ENV = "CCAGE_UNSAVED_MESSAGES"
 DEFAULT_UNSAVED_SHOWN = 3.0
+UNSAVED_SESSIONS = 5                     # how far back to look for one that saved; bounds the time of a session start
 UNSAVED_CHARS = 300                      # of one message: enough to recognise it, the transcript has the rest
 _FILE_TOOLS = ("Edit", "Write", "MultiEdit")
 
@@ -218,20 +222,27 @@ def typed_within(transcript: Path, window_s: float, *, now: float | None = None,
     return typed_since(transcript, (time.time() if now is None else now) - window_s, **kw)
 
 
-def writes_file(tool: str, given: dict, name: str) -> bool:
-    """True if a tool call writes the file called `name`. A shell command counts when it names the file and holds a
-    writing form; one that only reads it and writes something else is taken for a write, which costs a warning."""
+def writes_file(tool: str, given: dict, target: Path) -> bool:
+    """True if a tool call writes `target`. A shell command counts when it names the file and holds a writing form; a
+    script that only reads it and writes another file is taken for a write too, as the file it opens is not known."""
+    name = target.name
     if tool in _FILE_TOOLS:
-        return Path(str(given.get("file_path", ""))).name == name
+        return os.path.realpath(str(given.get("file_path", ""))) == os.path.realpath(target)
     command = str(given.get("command", "")) if tool == "Bash" else ""
     file = rf"[\"']?(?:[^\s\"'|;&<>]*/)?{re.escape(name)}(?![\w.-])"
     return re.search(rf"(?<![\w.-]){re.escape(name)}(?![\w.-])", command) is not None and re.search(
-        rf"write_text\(|\.write\(|\bsed\s+(?:-\w+\s+)*-\w*i|\bperl\s+-\w*i|>{{1,2}}\s*{file}"
+        rf"write_text\(|\.write\(|\b(?:sed|perl)\s[^\n;|&]*-\w*i\b[^\n]*{file}|>{{1,2}}\s*{file}"
         rf"|\btee\s+(?:-a\s+)?{file}|\b(?:mv|cp)\s[^\n;|&]*\s{file}\s*(?:$|[\n;|&])", command) is not None
 
 
-def last_write_at(transcript: Path, name: str, chunk_bytes: int = READ_CHUNK_BYTES) -> float:
-    """Epoch time of the session's last write of the file called `name` that succeeded, 0.0 when there is none. A call
+def _script_failed(result: dict) -> bool:
+    """True if an inline Python script of the command died: a later command in the same call hides its exit code."""
+    text = json.dumps(result.get("content"))
+    return "Traceback (most recent call last)" in text and re.search(r'File \\"<(?:stdin|string)>', text) is not None
+
+
+def last_write_at(transcript: Path, target: Path, chunk_bytes: int = READ_CHUNK_BYTES) -> float:
+    """Epoch time of the session's last write of `target` that succeeded, 0.0 when there is none. A call
     refused by a hook or failed is no save (automl, 2026-12-20: the last one was refused, and the owner's rulings with it)."""
     done: set[str] = set()
     for raw in _lines_reversed(transcript, chunk_bytes):
@@ -245,22 +256,20 @@ def last_write_at(transcript: Path, name: str, chunk_bytes: int = READ_CHUNK_BYT
         for block in content if isinstance(content, list) else []:
             if not isinstance(block, dict):
                 continue
-            if block.get("type") == "tool_result" and not block.get("is_error"):
+            if block.get("type") == "tool_result" and not block.get("is_error") and not _script_failed(block):
                 done.add(str(block.get("tool_use_id")))
             elif (block.get("type") == "tool_use" and block.get("id") in done
-                  and writes_file(str(block.get("name")), block.get("input") or {}, name)):
+                  and writes_file(str(block.get("name")), block.get("input") or {}, target)):
                 return _epoch(row.get("timestamp")) or 0.0
     return 0.0
 
 
-def unsaved_messages(transcript: Path, name: str, *, injected_at: float | None = None,
-                     tolerance_s: float = DEFAULT_INJECTION_TOLERANCE_S) -> list[tuple[float, str]]:
-    """(epoch time, text) of what the owner wrote after the last save of `name`, oldest first; their commands and
-    what ccage types for them are left out."""
-    found = [(at, " ".join(typed_text(row).split())) for at, row in
-             typed_rows(transcript, last_write_at(transcript, name), injected_at=injected_at, tolerance_s=tolerance_s)]
+def unsaved_messages(transcript: Path, saved_at: float) -> list[tuple[float, str]]:
+    """(epoch time, text) of what the owner wrote after `saved_at`, oldest first; their commands and
+    what ccage types for them (known by its opening words, not by its time, which a ruling may share) are left out."""
+    found = [(at, " ".join(typed_text(row).split())) for at, row in typed_rows(transcript, saved_at)]
     return [(at, text) for at, text in reversed(found)
-            if text and not text.startswith(("/", *ccage_plan.NOT_OWNER_PREFIXES))]
+            if text and not _SLASH_COMMAND.match(text) and not text.startswith(ccage_plan.NOT_OWNER_PREFIXES)]
 
 
 def non_negative_setting(name: str, default: float, env: dict[str, str] | None = None) -> tuple[float, str | None]:
@@ -293,18 +302,51 @@ def injection_marker(config: str, project: str, slot: str | None) -> Path:
     return Path(config) / "stop_guard_state" / (project_slug(project) + slot_suffix(slot) + ".injected")
 
 
-def injected_time(config: str, project: str, slot: str | None) -> float | None:
-    """When ccage-auto last typed into the session, None if it never did."""
+def previous_transcripts(config: str, project: str, session_id: str | None) -> Iterator[Path]:
+    """The transcripts of the project's sessions that are over, newest first: not `session_id`, not one still open in
+    another terminal, not a script's `claude -p` run."""
+    current = {session_id, *_open_elsewhere(Path(config))}
+    return (p for p in _transcripts(Path(config) / "projects" / project_slug(project))
+            if p.stem not in current and not _is_scripted(p))
+
+
+def _open_elsewhere(config: Path) -> set[str]:
+    """Ids of the sessions running in other processes than the one this was started from, from Claude Code's
+    `sessions/<pid>.json`. Our own record is left out: after /clear it may still name the conversation just left."""
+    records = []
+    for path in (config / "sessions").glob("*.json"):
+        try:
+            records.append(json.loads(path.read_text(encoding="utf-8")))
+        except (OSError, ValueError):
+            continue             # being written, or just removed
+    ours = _ancestors() if records else set()
+    return {str(r.get("sessionId")) for r in records
+            if isinstance(r, dict) and isinstance(r.get("pid"), int) and r["pid"] not in ours and _is_running(r["pid"])}
+
+
+def _is_running(pid: int) -> bool:
     try:
-        return injection_marker(config, project, slot).stat().st_mtime
-    except OSError:
-        return None
+        os.kill(pid, 0)
+    except PermissionError:
+        return True
+    except (OSError, OverflowError):
+        return False
+    return True
 
 
-def previous_transcript(config: str, project: str, session_id: str | None) -> Path | None:
-    """The project's newest transcript that is not the session's own nor a script's `claude -p` run, else None."""
-    found = _transcripts(Path(config) / "projects" / project_slug(project))
-    return next((p for p in found if p.stem != session_id and not _is_scripted(p)), None)
+def _ancestors() -> set[int]:
+    """This process's parents, up to the first. `ps`, as macOS has no /proc."""
+    try:
+        table = subprocess.run(["ps", "-A", "-o", "pid=", "-o", "ppid="], capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        table = ""
+    parent = {int(pid): int(ppid) for pid, ppid in (line.split() for line in table.splitlines()
+              if len(line.split()) == 2)}
+    found, pid = set(), os.getppid()
+    while pid > 1 and pid not in found:
+        found.add(pid)
+        pid = parent.get(pid, 0)
+    return found
 
 
 def _is_scripted(transcript: Path) -> bool:
@@ -353,7 +395,10 @@ def _recent(args: argparse.Namespace) -> int:
     if transcript is None or not transcript.is_file():
         print(f"no transcript found for project {args.project!r}")
         return EXIT_NO_TRANSCRIPT
-    injected = injected_time(args.config, args.project, args.slot)
+    try:
+        injected = injection_marker(args.config, args.project, args.slot).stat().st_mtime
+    except OSError:
+        injected = None
     try:
         found = last_typed_row(transcript, time.time() - window, injected_at=injected, tolerance_s=tol)
         # No injection tolerance here: the words are proof enough, and it hid a request typed beside a nudge.
@@ -381,22 +426,34 @@ def _unsaved(args: argparse.Namespace) -> int:
     shown, warning = non_negative_setting(UNSAVED_ENV, DEFAULT_UNSAVED_SHOWN)
     if warning:
         print(f"ccage_typed: {warning}", file=sys.stderr)
-    transcript = previous_transcript(args.config, args.project, args.session) if int(shown) else None
-    if transcript is None:
+    if not int(shown):
         return 0
-    found = unsaved_messages(transcript, Path(args.resume).name,
-                             injected_at=injected_time(args.config, args.project, args.slot))
+    resume = Path(args.resume)
+    found: list[tuple[float, str, Path]] = []
+    saved_at = 0.0
+    try:
+        for transcript in itertools.islice(previous_transcripts(args.config, args.project, args.session), UNSAVED_SESSIONS):
+            saved_at = last_write_at(transcript, resume)
+            found = [(at, text, transcript) for at, text in unsaved_messages(transcript, saved_at)] + found
+            if saved_at:             # what came before it was there to be saved
+                break
+    except OSError as exc:
+        print(f"ccage_typed: {exc}", file=sys.stderr)
+        return EXIT_UNREADABLE
     if not found:
         return 0
-    print(f"UNSAVED (fact): the previous session ended with {len(found)} message(s) of the user's written after it last "
-          f"saved {Path(args.resume).name}. Where they differ from it, they are newer:")
-    if len(found) > int(shown):
-        print(f"  ({len(found) - int(shown)} earlier one(s) not shown)")
-    for at, text in found[-int(shown):]:
+    since = f"after the last save of {resume.name}" if saved_at else f"in sessions that never saved {resume.name}"
+    print(f"UNSAVED (fact): earlier work here ended with {len(found)} message(s) of the user's written {since}. "
+          "Where they differ from it, they are newer:")
+    listed = found[-int(shown):]
+    if len(found) > len(listed):
+        print(f"  ({len(found) - len(listed)} earlier one(s) not shown)")
+    for at, text, _ in listed:
         cut = "..." if len(text) > UNSAVED_CHARS else ""
         print(f'  {dt.datetime.fromtimestamp(at, dt.timezone.utc):%Y-%m-%d %H:%M} UTC  "{text[:UNSAVED_CHARS]}{cut}"')
-    print(f"Read what was decided on them at the end of {transcript}, then save what still holds into "
-          f"{Path(args.resume).name} before other work.")
+    print(f"Read what was decided on them at the end of {' and '.join(dict.fromkeys(str(p) for *_, p in listed))}. Save "
+          f"into {resume.name} what still holds and is missing there, before other work; a question that was answered needs "
+          "nothing.")
     return 0
 
 
@@ -414,7 +471,6 @@ def main(argv: list[str]) -> int:
     for name in ("--config", "--project", "--resume"):
         uns.add_argument(name, required=True)
     uns.add_argument("--session", help="the session now starting, which is not the previous one")
-    uns.add_argument("--slot", default=os.environ.get("CCAGE_SLOT"))
     args = ap.parse_args(argv)
     if args.cmd == "unsaved":
         return _unsaved(args)
