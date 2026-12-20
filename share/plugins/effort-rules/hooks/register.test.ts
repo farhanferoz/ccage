@@ -60,6 +60,10 @@ const world = async ($: any, on: any, files: Record<string, string> = {}, isInte
     files,
     step,
     ran,
+    /** The owner moves the slider or picks on the phone, or a model brings its own level: no command runs. */
+    set: (level: string) => void (own = level),
+    ours: (args: string) =>
+      $.command.run({ command: 'effort', args, origin: { kind: 'plugin', name: 'effort-rules' } } as any),
     /** The turn ends, and what was queued for the idle session runs. */
     end: async (extra: object = {}) => {
       await $.turn.complete({ turnId: 't', reason: 'answer', answer: '', ...extra } as any)
@@ -330,12 +334,13 @@ test("the level in force becomes the session's own when the turn ends, and is no
   await w.end()
   expect(w.ran).toEqual(['xhigh', 'medium', 'medium'])
   // The engine hands our own command back to our hook, which must not read it as the owner's.
-  await $.command.run({ command: 'effort', args: 'medium', origin: { kind: 'plugin', name: 'effort-rules' } } as any)
+  await w.skill('mechanical')
+  await w.ours('medium')
   expect((await w.skill('analytical')).deny).toBe(undefined)
 })
 
 for (const [model, asks] of [['claude-opus-4-8', true], ['claude-fable-5', true], ['claude-sonnet-5-20260101', true],
-  ['claude-fable-5-1', false], ['claude-opus-6', false], ['claude-haiku-5-5-20261001[1m]', false]] as const)
+  ['claude-fable-5-1', false], ['claude-opus-6', false], ['claude-opus-5-10', false], ['claude-mythos-5-2', false], ['claude-haiku-5-5-20261001[1m]', false]] as const)
   test(`${model}: /effort ${asks ? 'asks first there, and is never sent' : 'is sent'}`, async ($, on) => {
     const w = await world($, on)
     await w.step('medium', { model })
@@ -344,3 +349,58 @@ for (const [model, asks] of [['claude-opus-4-8', true], ['claude-fable-5', true]
     await w.end()
     expect(w.ran).toEqual(asks ? [] : ['xhigh'])
   })
+
+test('a level the owner picks during a turn is not overwritten when it ends', async ($, on) => {
+  const w = await world($, on)
+  await w.step()
+  await w.skill('analytical')
+  w.set('low')
+  await w.step('low', { index: 1 })
+  await w.end()
+  expect(w.ran).toEqual([])
+  expect(await w.step()).toBe('low')
+  expect((await w.skill('mechanical')).deny).toMatch(/fixed the effort/)
+})
+
+for (const how of ['low', 'terminal Set effort level to low (this session only)'])
+  test(`the owner's /effort wins over ours still waiting to run (${how.slice(0, 8)})`, async ($, on) => {
+    const w = await world($, on)
+    await w.step()
+    await w.skill('analytical')
+    await w.effort(how)
+    await w.ours('xhigh')
+    expect(w.ran).toEqual([how])
+  })
+
+test("/clear goes back to the level the session had before the rules' first one", async ($, on) => {
+  const w = await world($, on)
+  await w.step()
+  await w.skill('analytical')
+  await w.end()
+  expect(await w.step()).toBe('xhigh')
+  await $.session.end({ reason: 'clear', sessionId: 's1' } as any)
+  expect(await w.step()).toBe('medium')
+  await w.end()
+  expect(w.ran).toEqual(['xhigh', 'medium'])
+})
+
+test("another model's own level is replaced on the display too", async ($, on) => {
+  const w = await world($, on)
+  const model = 'claude-sonnet-5-5'
+  await w.step()
+  await w.skill('analytical')
+  await w.end()
+  w.set('medium')
+  expect(await w.step('medium', { model })).toBe('xhigh')
+  await w.end()
+  expect(w.ran).toEqual(['xhigh', 'xhigh'])
+})
+
+test("a command's own model never decides that /effort may be sent", async ($, on) => {
+  const w = await world($, on)
+  await w.say('review it', 'composer', { command: { name: 'review' } })
+  await w.step('medium', { model: 'claude-haiku-5-5' })
+  await w.skill('analytical')
+  await w.end()
+  expect(w.ran).toEqual([])
+})

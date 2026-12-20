@@ -29,7 +29,8 @@ const SKILL = 'effort-rules:set'
 const TYPED_KEPT = 30
 // Fact (code.claude.com/docs/en/prompt-caching): from these versions on, another level keeps the cache. On an older
 // model /effort opens a box that asks first, which would stop a session nobody is watching (seen on Opus 4.8).
-const ASKS_NOTHING_FROM = { fable: 5.1, other: 5.5 }
+const ASKS_NOTHING_FROM: Record<string, number> = { fable: 501, mythos: 501 }
+const ASKS_NOTHING_FROM_ELSE = 505
 
 const IS_SET = /^(<local-command-stdout>)?set effort level to (\w+)/i
 
@@ -67,12 +68,14 @@ const isQuoted = (words: string, message: string): boolean => {
 }
 
 const isUnasked = (model: string | undefined): boolean => {
-  const [, name, major, minor] = /claude-([a-z]+)-(\d+)(?:-(\d)(?!\d))?/.exec(model ?? '') ?? []
-  return Number(`${major}.${minor ?? 0}`) >= (name === 'fable' ? ASKS_NOTHING_FROM.fable : ASKS_NOTHING_FROM.other)
+  const [, name, major, minor] = /claude-([a-z]+)-(\d+)(?:-(\d{1,2})(?!\d))?/.exec(model ?? '') ?? []
+  // 5.10 is above 5.5: major and minor are compared as one whole number, 510 and 505.
+  return name !== undefined && Number(major) * 100 + Number(minor ?? 0) >= (ASKS_NOTHING_FROM[name] ?? ASKS_NOTHING_FROM_ELSE)
 }
 
 /** The level to send in place of the session's own, or undefined to leave it. */
-const target = (s: Session): Level | undefined => s.fixed ?? (s.isOwners ? undefined : s.level)
+const target = (s: Session): Level | undefined =>
+  s.fixed ?? (s.isOwners ? undefined : (s.level ?? (isLevel(s.before) ? s.before : undefined)))
 
 /** Keeps the settings a file may hold and drops the rest; a typo falls back to the default. */
 const checked = (raw: any): Partial<Config> => {
@@ -143,7 +146,7 @@ const log = async ($: EngineInterface, who: string, asked: string, outcome: Outc
 const show = async ($: EngineInterface) => {
   const s = await read($, session)
   const level = target(s)
-  const why = s.fixed ? 'fixed by you' : (s.kind ?? 'own choice')
+  const why = s.fixed ? 'fixed by you' : (s.kind ?? (s.level ? 'own choice' : 'your level'))
   $.ui.status(level === undefined ? undefined : `effort ${level} (${why})`)
 }
 
@@ -156,6 +159,7 @@ const lock = async ($: EngineInterface, asked: string) => {
     isPending: false,
     baseline: undefined,
     shown: undefined,
+    before: undefined,
   }))
   await log($, 'owner', asked, { text: "the level is the owner's" })
   await show($)
@@ -178,13 +182,15 @@ const settle = async ($: EngineInterface) => {
  * phone): a level put on a request alone is shown nowhere. Claude Code runs the command once the session is idle.
  */
 const display = async ($: EngineInterface) => {
-  await settle($)
-  const s = await read($, session)
-  const level = target(s)
-  if (level === undefined || level === s.baseline || level === s.shown) return
-  if (!isUnasked(s.model) || !(await config($)).enabled) return
-  await update($, session, (was: Session) => ({ ...was, shown: level }))
+  let level: Level | undefined
   try {
+    await settle($)
+    const s = await read($, session)
+    level = target(s)
+    if (level === undefined || level === s.baseline || level === s.shown) return
+    // A command's turn may have had a model and a level of its own: neither is the session's.
+    if (s.isProvisional || !isUnasked(s.model) || !(await config($)).enabled) return
+    await update($, session, (was: Session) => ({ ...was, shown: level, before: was.before ?? was.baseline }))
     const { text } = await $.command.run({ command: 'effort', args: level })
     const own = IS_SET.exec(text ?? '')?.[2]?.toLowerCase() ?? (await lastSet($))
     // The level it names may be lower than the one asked for: a cap, or a model without it.
@@ -329,6 +335,8 @@ export const register: Register = on => {
   let isActive = false
 
   let outcomeText = ''
+  // The last step came in at another level than the session's: the next turn tells whether the owner picked it.
+  let isMoved = false
 
   on('session.start', async ($, e, next) => {
     isActive = e.isInteractive || (await $.env.get('CCAGE_EFFORT_HEADLESS')) === '1'
@@ -404,8 +412,14 @@ export const register: Register = on => {
   })
 
   on('command.run', { command: 'effort' }, async ($, e, next) => {
+    const isOurs = e.origin.kind === 'plugin' && e.origin.name === PLUGIN
+    if (isOurs) {
+      // It waited for the session to be idle, and the owner may have chosen a level meanwhile.
+      const s = await read($, session)
+      if (s.isPending || target(s) !== e.args) return { text: 'Left as it is: the level was changed meanwhile.' }
+    }
     const ran = await next(e)
-    if (!isActive || (e.origin.kind === 'plugin' && e.origin.name === PLUGIN)) return ran
+    if (!isActive || isOurs) return ran
     if (IS_SET.test(ran.text ?? '')) await lock($, `/effort ${e.args}`)
     else if (ran.text === undefined) await update($, session, (s: Session) => ({ ...s, isPending: true }))
     return ran
@@ -435,7 +449,7 @@ export const register: Register = on => {
   on('turn.complete', async ($, e, next) => {
     const ended = await next(e)
     // Not awaited: the command waits for this turn to be over.
-    if (isActive && e.agentId === undefined) void display($)
+    if (isActive && e.agentId === undefined && !isMoved) void display($)
     return ended
   })
 
@@ -458,10 +472,13 @@ export const register: Register = on => {
         baseline: own,
         isProvisional: !isPlain,
         model: e.model,
-        ...(isPicked ? { fixed: undefined, isOwners: true, shown: undefined } : {}),
+        // Each model keeps a level of its own.
+        ...(was.model !== e.model ? { shown: undefined, before: undefined } : {}),
+        ...(isPicked ? { fixed: undefined, isOwners: true, shown: undefined, before: undefined } : {}),
       }))
       if (isPicked) await show($)
     }
+    isMoved = own !== s.baseline
     const level = target(s)
     // A step already at another level belongs to a skill that sets its own.
     if (level === undefined || turn.isUltrathink || own !== s.baseline) return yield* next(e)
