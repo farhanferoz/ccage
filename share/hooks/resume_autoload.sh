@@ -577,8 +577,16 @@ login_limit="$(_setting CCAGE_LOGIN_STATUS_TIMEOUT_S 5)"
 login_cmd=()
 if command -v timeout >/dev/null 2>&1; then
     login_cmd=(timeout "$login_limit")
-elif command -v perl >/dev/null 2>&1; then   # stock macOS has no timeout
-    login_cmd=(perl -e 'alarm shift; exec @ARGV' "$login_limit")
+elif command -v perl >/dev/null 2>&1; then
+    # Stock macOS has no timeout. Timed by the clock, not by alarm(): a SIGALRM that the parent
+    # ignores or blocks stays so across exec, and the macOS CI run was never cut off (2026-12-20).
+    # shellcheck disable=SC2016  # the dollars are perl's
+    login_cmd=(perl -MPOSIX=:sys_wait_h -e '
+        my $end = time + 1 + shift;
+        my $pid = fork; defined $pid or exit 1;
+        if (!$pid) { setpgrp; exec @ARGV or exit 127 }
+        while (time < $end) { exit($? >> 8) if waitpid($pid, WNOHANG) > 0; select undef, undef, undef, 0.02 }
+        kill KILL => -$pid; waitpid $pid, 0; exit 124' "$login_limit")
 fi
 if [ "${#login_cmd[@]}" -gt 0 ] && [ "$login_days" -gt 0 ] && [ -d "$log_dir" ] && command -v claude >/dev/null 2>&1; then
     login_end="$("${login_cmd[@]}" claude auth status --json 2>/dev/null </dev/null \
