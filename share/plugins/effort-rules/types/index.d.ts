@@ -19,6 +19,8 @@ export type Session = {
   /** The session's own level and model, as last seen before any rewrite. */
   baseline?: string
   model?: string
+  /** The level last handed to /effort, so that one it cannot set is not asked for at every turn. */
+  shown?: Level
   /** `baseline` was read in a turn that may have had a level of its own. */
   isProvisional?: boolean
   /** What the owner typed lately, for checking a quote. */

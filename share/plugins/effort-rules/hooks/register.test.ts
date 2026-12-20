@@ -8,9 +8,11 @@ const FACTS = {
   model: 'opus', promptModel: 'claude-opus-5-5', surfaces: ['terminal'], tools: ['Skill'], outputStyle: null, traits: [],
 }
 
-/** Stands for the engine: files in memory, and `sent` the effort each request went out with. */
-const world = async ($: any, on: any, files: Record<string, string> = {}, isInteractive = true) => {
+/** Stands for the engine: files in memory, `sent` the effort each request went out with, `own` the session's own level. */
+const world = async ($: any, on: any, files: Record<string, string> = {}, isInteractive = true, cap = 'max') => {
   const sent: (string | undefined)[] = []
+  const ran: string[] = []
+  let own = 'medium'
   mock.env(on, ENV)
   on('command.register', () => ({ value: { command: 'effort-rules' } }))
   on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
@@ -31,30 +33,41 @@ const world = async ($: any, on: any, files: Record<string, string> = {}, isInte
   on('prompt.submit', (_: any, e: any) => ({ text: e.text }))
   on('prompt.compose', () => ({ sections: [{ id: 'lean_body', text: 'x', scope: 'shared' }] }))
   on('command.run', { command: 'effort' }, (_: any, e: any) => {
-    if (!e.args.startsWith('terminal ')) return { text: `Set effort level to ${e.args}` }
+    ran.push(e.args)
+    if (!e.args.startsWith('terminal ')) {
+      own = e.args === 'max' ? cap : e.args
+      return { text: `Set effort level to ${own} (saved as your default for new sessions)` }
+    }
     // A terminal answers the hook with no text and writes the result into the conversation.
     for (const text of ['<command-name>/effort</command-name>', `<local-command-stdout>${e.args.slice(9)}</local-command-stdout>`])
       rows.push({ role: 'user', text, toolUses: [] })
     return {}
   })
   on('tool.call', { tool: 'Skill' }, () => ({ result: { success: true } }))
+  on('turn.complete', () => ({ text: '' }))
   on('turn.step', async function* (_: any, e: any) {
     sent.push(e.effort)
     return { turnId: e.turnId, index: e.index, answer: '', toolUses: [] }
   })
   await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive })
 
-  const step = async (effort = 'medium', extra: object = {}) => {
-    const stream = $.turn.step({ turnId: 't', index: 0, model: 'opus', effort, messageCount: 1, ...extra })
+  const step = async (effort = own, extra: object = {}) => {
+    const stream = $.turn.step({ turnId: 't', index: 0, model: 'claude-opus-5-5', effort, messageCount: 1, ...extra })
     for await (const _ of stream);
     return sent.at(-1)
   }
   return {
     files,
     step,
+    ran,
+    /** The turn ends, and what was queued for the idle session runs. */
+    end: async (extra: object = {}) => {
+      await $.turn.complete({ turnId: 't', reason: 'answer', answer: '', ...extra } as any)
+      await new Promise(done => setTimeout(done, 20))
+    },
     say: (text: string, kind = 'composer', extra: object = {}) => $.prompt.submit({ text, origin: { kind }, ...extra }),
     owner: (args: string) => $.command.run({ command: 'effort-rules', args }),
-    effort: (args: string) => $.command.run({ command: 'effort', args }),
+    effort: (args: string) => $.command.run({ command: 'effort', args, origin: { kind: 'composer' } } as any),
     skill: (args: string, extra: object = {}) =>
       $.tool.call({ tool: 'Skill', skill: 'effort-rules:set', args, ...extra }),
   }
@@ -67,7 +80,7 @@ test('the kind of work sets the level, for this turn and the next ones', async (
   expect(await w.step('medium', { index: 1 })).toBe('xhigh')
   expect(await w.step()).toBe('xhigh')
   expect(await w.step('high', { agentId: 'a1' })).toBe('high')
-  expect(await w.step('medium', { model: 'sonnet' })).toBe('xhigh')
+  expect(await w.step('medium', { model: 'claude-sonnet-5-5' })).toBe('xhigh')
   await w.skill('mechanical')
   expect(await w.step()).toBe('medium')
 })
@@ -162,7 +175,8 @@ test('off means off: no instructions, no switching, and on brings it back', asyn
   expect((await w.owner('status')).context).toBe(undefined)
   expect((await w.owner('off')).context?.[0]).toMatch(/rules are off/)
   expect(await ids()).toEqual(['lean_body'])
-  expect(await w.step()).toBe('medium')
+  // The level shown is the session's own by now: off changes no level, it stops the switching.
+  expect(await w.step()).toBe('xhigh')
   expect((await w.skill('analytical')).deny).toMatch(/switched the effort rules off/)
   expect(JSON.parse(w.files[PROJECT] ?? '')).toEqual({ enabled: false })
   expect((await w.owner('on')).context?.[0]).toMatch(/^# Effort rules/)
@@ -204,7 +218,7 @@ test("in a terminal, /effort's result is read from the conversation", async ($, 
   await w.effort('terminal Set effort level to high (this session only)')
   await w.owner('auto')
   await w.say('go on')
-  expect(await w.step('high')).toBe('xhigh')
+  expect(await w.step()).toBe('xhigh')
   expect((await w.skill('mechanical')).deny).toBe(undefined)
 })
 
@@ -288,3 +302,45 @@ test('a switch in a command turn after an ultrathink one takes effect', async ($
   await w.skill('analytical')
   expect(await w.step('medium', { index: 1 })).toBe('xhigh')
 })
+
+test("the level in force becomes the session's own when the turn ends, and is not read as the owner's pick", async ($, on) => {
+  const w = await world($, on)
+  await w.step()
+  await w.end()
+  expect(w.ran).toEqual([])
+  await w.skill('analytical')
+  await w.end({ agentId: 'a1' })
+  expect(w.ran).toEqual([])
+  await w.end()
+  expect(w.ran).toEqual(['xhigh'])
+  expect(await w.step()).toBe('xhigh')
+  await w.end()
+  expect(w.ran).toEqual(['xhigh'])
+  expect((await w.skill('mechanical')).deny).toBe(undefined)
+  await w.end()
+  expect(w.ran).toEqual(['xhigh', 'medium'])
+  // A level picked straight after one of ours is still the owner's, and nothing overwrites it.
+  expect(await w.step('low')).toBe('low')
+  expect((await w.skill('analytical')).deny).toMatch(/fixed the effort/)
+  await w.end()
+  expect(w.ran).toEqual(['xhigh', 'medium'])
+  // Handed back, the rules show their level again, the same one as before included.
+  await w.owner('auto')
+  await w.step('low')
+  await w.end()
+  expect(w.ran).toEqual(['xhigh', 'medium', 'medium'])
+  // The engine hands our own command back to our hook, which must not read it as the owner's.
+  await $.command.run({ command: 'effort', args: 'medium', origin: { kind: 'plugin', name: 'effort-rules' } } as any)
+  expect((await w.skill('analytical')).deny).toBe(undefined)
+})
+
+for (const [model, asks] of [['claude-opus-4-8', true], ['claude-fable-5', true], ['claude-sonnet-5-20260101', true],
+  ['claude-fable-5-1', false], ['claude-opus-6', false], ['claude-haiku-5-5-20261001[1m]', false]] as const)
+  test(`${model}: /effort ${asks ? 'asks first there, and is never sent' : 'is sent'}`, async ($, on) => {
+    const w = await world($, on)
+    await w.step('medium', { model })
+    await w.skill('analytical')
+    expect(await w.step('medium', { model })).toBe('xhigh')
+    await w.end()
+    expect(w.ran).toEqual(asks ? [] : ['xhigh'])
+  })

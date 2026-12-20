@@ -471,7 +471,7 @@ Closes the loop between the structural `ccage handoff` brief and a repo's durabl
 
 ### Auto-read hook (SessionStart)
 
-`share/hooks/resume_autoload.sh`, registered on `SessionStart` for `startup|resume|clear|compact`. A SessionStart hook's stdout is injected into the model's context, so after `/clear` the prior state is reloaded automatically — that is the whole point of the `clear` source. This hook carries the *side effects* (stale-marker clearing, watcher reaping, plan-doc pointers), the plan facts (PLAN STATE: each registered plan's open items; PLAN SPREAD, from three git-tracked plan files with open items outside `archive/` or `records/`: how many there are, and which of them RESUME's `### Plan` does not name, pointing to the `programme-plan` skill) and the one-line health NOTEs: *RESUME over budget → run `/checkpoint`*, *DECISIONS over budget → retire spent entries*, *memory dir messy → run `/checkpoint --tidy`*, and *this project's Claude sign-in ends within `CCAGE_LOGIN_WARN_DAYS` days → the command that renews it*. It always exits 0.
+`share/hooks/resume_autoload.sh`, registered on `SessionStart` for `startup|resume|clear|compact`. A SessionStart hook's stdout is injected into the model's context, so after `/clear` the prior state is reloaded automatically — that is the whole point of the `clear` source. This hook carries the *side effects* (stale-marker clearing, watcher reaping, plan-doc pointers), the plan facts (PLAN STATE: each registered plan's open items; PLAN SPREAD, from three git-tracked plan files with open items outside `archive/` or `records/`: how many there are, and which of them RESUME's `### Plan` does not name, pointing to the `programme-plan` skill) and the one-line health NOTEs: *RESUME over budget → run `/checkpoint`*, *DECISIONS over budget → retire spent entries*, *memory dir messy → run `/checkpoint --tidy`*, and *this project's Claude sign-in ends within `CCAGE_LOGIN_WARN_DAYS` days → the command that renews it*. After a clear or a fresh start it also shows what you wrote after the previous session last saved RESUME (UNSAVED; a save that failed or was refused counts as none), with the path of that transcript. It always exits 0.
 
 The **document bodies** are delivered by a second hook — see below.
 
@@ -866,7 +866,8 @@ Add `--session`, `--project` or `--global` to say how far it reaches. Left out: 
 - Picking another model keeps the rules in force, even with a level picked beside it: type `/effort` after it to fix one.
 - An `ultrathink` turn is never changed. A skill with an effort of its own keeps it, unless that is also the session's own level: the two cannot be told apart.
 - A level the model lacks, or above a `maxEffortLevel` cap, runs at the highest one allowed.
-- Claude Code's own effort display shows the level you set, not the one the rules apply; the plugin shows its own in the status area and in `/effort-rules status`.
+- Claude Code's own effort display follows when the turn ends: the plugin then runs `/effort <level>`, which shows as a line in the conversation and is saved as the project's default for new sessions on that model. During the turn, the plugin's line in the status area is the current one. `/effort-rules off` leaves the level as it is.
+- On a model where `/effort` asks for confirmation (before the 5.5 generation, or Fable 5.1), the plugin never runs it, and only its own line and `/effort-rules status` show the level.
 - A conversation keeps the system prompt it began with, so `/effort-rules on` and `off` tell the session directly. Neither they nor a switch of level re-read the conversation (measured 2026-12-20 on Opus 5.5; level switches on Sonnet 5.5 and Fable 5.2 too).
 
 ## Phone cards (`ccage remote`) [Linux with systemd]
@@ -1083,6 +1084,7 @@ What is still running comes from the Stop payload's `background_tasks` when Clau
 | `CCAGE_RESUME_BUDGET_BLOCKS` | `3` | `## Session` blocks RESUME may hold before the budget hook, the auto-read NOTE and `ccage doctor` flag it. One variable for all three. |
 | `CCAGE_MEMORY_FLAT_INDEX_FILES` | `8` | Memory files past which an index with no `## ` headers is called flat. Read by the auto-read hook and `ccage doctor`. |
 | `CCAGE_PLAN_SPREAD_MIN` | `3` | Live plan files from which the session start prints the PLAN SPREAD line. |
+| `CCAGE_UNSAVED_MESSAGES` | `3` | Messages shown at session start that you wrote after the previous session last saved RESUME; `0` turns it off. |
 | `CCAGE_LOGIN_WARN_DAYS` | `7` | Days before this project's Claude sign-in ends from which the session start says so; `0` turns it off. Needs a Claude Code that reports `loginExpiresAt` (2.1.318). |
 | `CCAGE_LOGIN_STATUS_TIMEOUT_S` | `5` | Seconds that check may take. |
 | `CCAGE_AUTOLOAD_MAX_PLANS` | `5` | Plan files named in the read-first plan note the auto-read hook delivers. The count line (`PLAN COUNT`) and the status line's segment cover every listed document regardless. |

@@ -24,10 +24,14 @@ const DEFAULTS: Config = {
   discretion: false,
   discretionCeiling: 'xhigh',
 }
+const PLUGIN = 'effort-rules'
 const SKILL = 'effort-rules:set'
 const TYPED_KEPT = 30
+// Fact (code.claude.com/docs/en/prompt-caching): from these versions on, another level keeps the cache. On an older
+// model /effort opens a box that asks first, which would stop a session nobody is watching (seen on Opus 4.8).
+const ASKS_NOTHING_FROM = { fable: 5.1, other: 5.5 }
 
-const IS_SET = /^(<local-command-stdout>)?set effort level to/i
+const IS_SET = /^(<local-command-stdout>)?set effort level to (\w+)/i
 
 const USAGE =
   'status | auto | fix <level> | analytical=<level> mechanical=<level> | discretion on|off | on | off' +
@@ -60,6 +64,11 @@ const isQuoted = (words: string, message: string): boolean => {
   const wanted = sentences(words)
   const had = sentences(message)
   return wanted.length > 0 && had.some((_, at) => wanted.every((part, i) => had[at + i] === part))
+}
+
+const isUnasked = (model: string | undefined): boolean => {
+  const [, name, major, minor] = /claude-([a-z]+)-(\d+)(?:-(\d)(?!\d))?/.exec(model ?? '') ?? []
+  return Number(`${major}.${minor ?? 0}`) >= (name === 'fable' ? ASKS_NOTHING_FROM.fable : ASKS_NOTHING_FROM.other)
 }
 
 /** The level to send in place of the session's own, or undefined to leave it. */
@@ -146,18 +155,44 @@ const lock = async ($: EngineInterface, asked: string) => {
     isOwners: true,
     isPending: false,
     baseline: undefined,
+    shown: undefined,
   }))
   await log($, 'owner', asked, { text: "the level is the owner's" })
   await show($)
 }
 
 /** In a terminal /effort answers a hook nothing, slider or not; its result is the row after it. */
-const settle = async ($: EngineInterface) => {
-  if (!(await read($, session)).isPending) return
+const lastSet = async ($: EngineInterface): Promise<string | undefined> => {
   const rows = await $.session.messages()
   const at = rows.findLastIndex(row => row.text.includes('<command-name>/effort</command-name>'))
-  if (at >= 0 && IS_SET.test(rows[at + 1]?.text ?? '')) return lock($, '/effort')
+  return at < 0 ? undefined : IS_SET.exec(rows[at + 1]?.text ?? '')?.[2]?.toLowerCase()
+}
+const settle = async ($: EngineInterface) => {
+  if (!(await read($, session)).isPending) return
+  if (await lastSet($)) return lock($, '/effort')
   await update($, session, (s: Session) => ({ ...s, isPending: false }))
+}
+
+/**
+ * Makes the level in force the session's own, so that every display shows it (the terminal, the status line, the
+ * phone): a level put on a request alone is shown nowhere. Claude Code runs the command once the session is idle.
+ */
+const display = async ($: EngineInterface) => {
+  await settle($)
+  const s = await read($, session)
+  const level = target(s)
+  if (level === undefined || level === s.baseline || level === s.shown) return
+  if (!isUnasked(s.model) || !(await config($)).enabled) return
+  await update($, session, (was: Session) => ({ ...was, shown: level }))
+  try {
+    const { text } = await $.command.run({ command: 'effort', args: level })
+    const own = IS_SET.exec(text ?? '')?.[2]?.toLowerCase() ?? (await lastSet($))
+    // The level it names may be lower than the one asked for: a cap, or a model without it.
+    if (own) await update($, session, (was: Session) => (was.isOwners ? was : { ...was, baseline: own }))
+    await log($, 'plugin', `/effort ${level}`, { text: own ? `the session's own level is ${own}` : 'not set' })
+  } catch (error) {
+    await log($, 'plugin', `/effort ${level}`, { text: String(error), isRefused: true })
+  }
 }
 
 const status = async ($: EngineInterface): Promise<string> => {
@@ -361,6 +396,7 @@ export const register: Register = on => {
     await update($, session, (s: Session) => ({ ...s, baseline: undefined }))
     await log($, 'owner', e.args, outcome)
     await show($)
+    void display($)
     // A conversation keeps the system prompt it began with, so a switch on or off is told here.
     const { enabled } = await config($)
     if (enabled === was.enabled) return { text: outcome.text }
@@ -369,7 +405,7 @@ export const register: Register = on => {
 
   on('command.run', { command: 'effort' }, async ($, e, next) => {
     const ran = await next(e)
-    if (!isActive) return ran
+    if (!isActive || (e.origin.kind === 'plugin' && e.origin.name === PLUGIN)) return ran
     if (IS_SET.test(ran.text ?? '')) await lock($, `/effort ${e.args}`)
     else if (ran.text === undefined) await update($, session, (s: Session) => ({ ...s, isPending: true }))
     return ran
@@ -396,6 +432,13 @@ export const register: Register = on => {
     next({ ...e, text: `${outcomeText} Carry on with the task.` }),
   )
 
+  on('turn.complete', async ($, e, next) => {
+    const ended = await next(e)
+    // Not awaited: the command waits for this turn to be over.
+    if (isActive && e.agentId === undefined) void display($)
+    return ended
+  })
+
   on('turn.step', async function* ($, e, next) {
     if (!isActive || e.agentId !== undefined) return yield* next(e)
     if (e.index === 0) {
@@ -415,7 +458,7 @@ export const register: Register = on => {
         baseline: own,
         isProvisional: !isPlain,
         model: e.model,
-        ...(isPicked ? { fixed: undefined, isOwners: true } : {}),
+        ...(isPicked ? { fixed: undefined, isOwners: true, shown: undefined } : {}),
       }))
       if (isPicked) await show($)
     }

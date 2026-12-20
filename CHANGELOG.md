@@ -6,15 +6,17 @@ All notable changes to ccage. Format follows [Keep a Changelog](https://keepacha
 
 ## [0.34.0] — 2026-12-20
 
-Minor: a session warns before its sign-in ends, an approval prompt no longer stops a `ccage-auto` session in bypass mode, and prices match the current table.
+Minor: a session says what the one before it never saved, and when its sign-in ends; an approval prompt no longer stops a `ccage-auto` session in bypass mode; the effort shown is the effort in force; and prices match the current table.
 
 ### Added
 
+- **A session says what the one before it never saved.** After a clear or a fresh start, messages the owner wrote after the previous session last saved `RESUME.md` are shown with the path of that transcript (`CCAGE_UNSAVED_MESSAGES`, default 3, 0 = off). A save that a hook refused counts as none: on 20 December the last one was refused, the session was cleared, and the next one worked from the old state.
 - **A session says when its project's Claude sign-in is about to end.** Each project signs in on its own, so an unattended session could stop on an expired sign-in with no warning. From 7 days before (`CCAGE_LOGIN_WARN_DAYS`) the session start names the date and the command that renews it.
 - **An approval prompt no longer stops a `ccage-auto` session launched in bypass mode.** A few calls still ask for approval in bypass mode, such as a delete whose target comes from another command, and waited until someone pressed yes. They are now refused and the session carries on (Claude Code 2.1.319; `CCAGE_AUTOCK_NO_ASK_GUARD=1` turns it off). Plan mode is not available in such a session.
 
 ### Fixed
 
+- **The effort shown is the effort in force.** With `CCAGE_EFFORT_RULES=1` the level went on each request alone, so the terminal, the status line and the phone kept showing the old one. When a turn ends, or on `/effort-rules`, the plugin now makes it the session's own level through `/effort`. Claude Code also saves it as the project's default for new sessions on that model. On models older than the 5.5 generation (Fable 5.1), where `/effort` asks first, the display stays as it was.
 - **Prices match the current table (2026-12-20).** Fable 5.2 was priced as Fable 5.1 or 5, Haiku 5.5 as Opus, Sonnet 5 at $3/$15 rather than $2/$10, and Sonnet 5.5 cache reads at twice their price, in the resume prompt and `ccage handoff`. The test that compares the two tables now covers every model in them.
 
 ## [0.33.0] — 2026-12-20
