@@ -72,6 +72,12 @@ def test_a_request_typed_beside_a_nudge_still_counts(tmp_path, monkeypatch):
     assert recent(tmp_path, [(300, ASKED[0], False), (30, "hello", False)], ASKED[0]) == t.EXIT_OWNER_FINAL
 
 
+@pytest.mark.parametrize("window, ago, code", [("0", 30, t.EXIT_TYPED), ("3600", 1800, t.EXIT_TYPED), ("0", 1800, t.EXIT_NOT_TYPED)])
+def test_the_window_can_be_lengthened_never_shortened(tmp_path, monkeypatch, window, ago, code):
+    monkeypatch.setenv(t.ATTENDED_WINDOW_ENV, window)
+    assert recent(tmp_path, [(ago, "hello", False)]) == code
+
+
 def test_a_message_not_the_owners_is_no_proof(tmp_path):
     path = tmp_path / "s.jsonl"
     assert recent(tmp_path, [(30, "hello", False)], "hello") == t.EXIT_OWNER_FINAL

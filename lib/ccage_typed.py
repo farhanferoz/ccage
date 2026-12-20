@@ -252,6 +252,8 @@ def find_transcript(config: str, project: str, session_id: str | None) -> Path |
 
 def _recent(args: argparse.Namespace) -> int:
     window, warn_w = non_negative_setting(ATTENDED_WINDOW_ENV, DEFAULT_ATTENDED_WINDOW_S)
+    # A session set it to 0 on its own command line after a refusal, and the marker was written (2026-12-20).
+    window = max(window, DEFAULT_ATTENDED_WINDOW_S)
     tol, warn_t = non_negative_setting(INJECTION_TOLERANCE_ENV, DEFAULT_INJECTION_TOLERANCE_S)
     for warning in (warn_w, warn_t):
         if warning:
