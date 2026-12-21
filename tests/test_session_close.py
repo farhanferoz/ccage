@@ -147,6 +147,8 @@ def test_clean_input_decodes_as_escape_then_line_kill(tmp_path):
     assert ("escape", False) in names, names
     assert ("u", True) in names, names
     assert names.index(("escape", False)) < names.index(("u", True))
+    # one Ctrl+U clears one shown line: a lost nudge of five left four, and /clear went out behind them
+    assert names.count(("u", True)) >= 40, names.count(("u", True))
     # and nothing decoded as a lone Alt-modified mystery key
     assert not [k for k in rw.keys() if k["name"] is None and k["meta"]], rw.keys()
 

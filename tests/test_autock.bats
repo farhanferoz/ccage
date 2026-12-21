@@ -332,7 +332,7 @@ def log_has(needle):
     except OSError:
         return False
 
-def append_turn(tokens, text="working"):
+def append_turn(tokens, text="working", stop_reason=None, timestamp=None):
     half = tokens // 2
     obj = {"type": "assistant", "message": {
         "model": "claude-opus-4-8",
@@ -340,6 +340,8 @@ def append_turn(tokens, text="working"):
                   "cache_read_input_tokens": tokens - half,
                   "cache_creation_input_tokens": 0},
         "content": [{"type": "text", "text": text}]}}
+    if stop_reason:
+        obj["message"]["stop_reason"], obj["timestamp"] = stop_reason, timestamp
     # FAKE_CACHE_TIER=1h|5m: record the prompt-cache tier the way a real
     # transcript does, which is what the keep-warm ping reads to decide whether a
     # ping can help at all. Unset keeps every other test's rows exactly as before.
@@ -431,7 +433,9 @@ while time.time() < deadline:
     if b"/exit" in buf and not os.environ.get("FAKE_IGNORE_EXIT"):
         time.sleep(0.3)
         break
-    if b"/clear" in buf and not cleared and mode not in (
+    # FAKE_LOSE_ENTER: the Enter behind /clear does nothing; the space and Enter that follow submit it.
+    # (This stub's terminal hands an Enter on as a newline.)
+    if (b"/clear\n \n" if os.environ.get("FAKE_LOSE_ENTER") else b"/clear") in buf and not cleared and mode not in (
             "clear_queued", "clear_never", "done_mid_clear", "pause_mid_clear"):
         cleared = True
         write_cleared_transcript()
@@ -607,6 +611,16 @@ while time.time() < deadline:
         # An unknown mode already falls through to exactly this behaviour; the
         # branch is explicit so a later catch-all cannot silently break it.
         pass
+    elif mode == "own_checkpoint":
+        # The session checkpoints at the end of a batch, unasked and at low occupancy.
+        if not confirmed:
+            with open(os.path.join(os.getcwd(), "RESUME.md"), "a") as f:
+                f.write("checkpoint\n")
+            append_turn(tokens0, text="RESUME updated.\n\n" + sentinel, stop_reason="end_turn",
+                        timestamp=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 1)))
+            confirmed = True
+        if b"Resume the task" in buf:
+            break
     elif mode == "idle_then_confirm":
         # Idle (like "idle") until the SUPERVISOR's escalation nudge lands --
         # it carries the same "auto-checkpoint" marker as any other nudge,
@@ -685,6 +699,27 @@ drive() {
         grep -ao 'EXIT_ON_LOG_NEVER_MATCHED:.*' "$CAP" >&2
         return 1
     fi
+}
+
+@test "a checkpoint the session made by itself is cleared and resumed, no nudge needed" {
+    export FAKE_TOKENS=50000 FAKE_DEADLINE=20 CCAGE_AUTOCK_OWN_CHECKPOINT_QUIET_S=1
+    drive own_checkpoint "--soft 40 --poll 1"
+    unset FAKE_TOKENS FAKE_DEADLINE CCAGE_AUTOCK_OWN_CHECKPOINT_QUIET_S
+    [ "$status" -eq 0 ]
+    cap_has "b'/clear'"
+    cap_has "b'Resume the task from RESUME.md'"
+    run -1 cap_has "b'auto-checkpoint'"
+    grep -q "the session checkpointed by itself at" "$CAGE/ccage-autock.log"
+}
+
+@test "a /clear whose Enter was lost gets it again, and the session is resumed" {
+    export FAKE_TOKENS=50000 FAKE_DEADLINE=20 FAKE_LOSE_ENTER=1 \
+        CCAGE_AUTOCK_OWN_CHECKPOINT_QUIET_S=1 CCAGE_AUTOCK_ENTER_AGAIN_S=2
+    drive own_checkpoint "--soft 40 --poll 1"
+    unset FAKE_TOKENS FAKE_DEADLINE FAKE_LOSE_ENTER CCAGE_AUTOCK_OWN_CHECKPOINT_QUIET_S CCAGE_AUTOCK_ENTER_AGAIN_S
+    [ "$status" -eq 0 ]
+    grep -q "Enter again (1/3): /clear" "$CAGE/ccage-autock.log"
+    cap_has "b'Resume the task from RESUME.md'"
 }
 
 @test "hard threshold Escape-interrupts a session that won't checkpoint" {

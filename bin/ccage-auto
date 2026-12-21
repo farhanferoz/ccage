@@ -442,6 +442,18 @@ CONFIRM_FALLBACK_S = _num(os.environ.get("CCAGE_AUTOCK_CONFIRM_FALLBACK_S"), 20)
 # line, between the exit-wait polls, after the bypass-screen Down key, and the
 # TUI-ready poll slice / paint settle before the kickoff prompt.
 INTERRUPT_SETTLE = _num(os.environ.get("CCAGE_AUTOCK_INTERRUPT_SETTLE"), 0.5)
+# Ctrl+U clears one line of the box AS SHOWN, so a long unsent text needs one a line; on an
+# empty box it does nothing (measured in Claude Code 2.1.354, 2026-12-21).
+INPUT_CLEAR_LINES = 60
+# A typed line that has not reached the transcript after this long gets its Enter again, so often.
+ENTER_AGAIN_S = _num(os.environ.get("CCAGE_AUTOCK_ENTER_AGAIN_S"), 15.0)
+ENTER_AGAIN_TRIES = 3
+# A checkpoint the session made by itself: RESUME.md at most this old when the token was printed
+# (the Stop guard's window), the reply quiet this long (a hook may still refuse it), and at most
+# so many clears an hour, which bounds what a session that only checkpoints and resumes can cost.
+OWN_CHECKPOINT_WINDOW_S = _num(os.environ.get("CCAGE_STOPGUARD_CHECKPOINT_WINDOW_S"), 600.0)
+OWN_CHECKPOINT_QUIET_S = _num(os.environ.get("CCAGE_AUTOCK_OWN_CHECKPOINT_QUIET_S"), 20.0)
+OWN_CLEARS_PER_HOUR = _num(os.environ.get("CCAGE_AUTOCK_OWN_CLEARS_PER_HOUR"), 3)
 INPUT_CLEAR_SETTLE = _num(os.environ.get("CCAGE_AUTOCK_INPUT_CLEAR_SETTLE"), 0.3)
 EXIT_POLL_S = _num(os.environ.get("CCAGE_AUTOCK_EXIT_POLL_S"), 0.2)
 BYPASS_KEY_DELAY = _num(os.environ.get("CCAGE_AUTOCK_BYPASS_KEY_DELAY"), 0.3)
@@ -2097,6 +2109,9 @@ class Watcher:
                                    # for the CURRENT hold; the spec lives until
                                    # the next session start reaps it, so without
                                    # this the line repeats every poll.
+        self.sent = None           # the line typed last, until it is seen to arrive (_enter_again)
+        self.own_clears = []       # when a checkpoint of the session's own was cleared
+        self.own_read = None       # last_growth when the last reply was read for one
         self.question = None       # (asked at, sentence) the owner has not answered, as
         self.question_read = None  # read when the transcript last grew (this last_growth)
         self.question_woken = 0.0  # when the question last woken for was asked ...
@@ -2255,10 +2270,91 @@ class Watcher:
                 text = text()
                 if not text:
                     return False
+            path = active_jsonl(self.sdir, self.start_time)
+            self.sent = {"text": text, "path": path, "from": os.path.getsize(path) if path else 0,
+                         "at": time.time(), "tries": 0}
             self._type(text, **type_kw)
             if type_kw.get("submit", True):
                 self.gate.injected_submit()
             return True
+
+    def _enter_again(self):
+        """Submit the line typed last if its Enter was lost.
+
+        MEASURED 2026-12-21 (tracecraft-app): the hard nudge was typed just as an
+        interrupted turn gave way to a waiting message, its Enter did nothing, and it sat
+        in the box for four minutes until /clear was typed behind it and went out as part
+        of that text. A space goes first: on an empty box a bare Enter may send Claude
+        Code's own suggested prompt, a space and Enter send nothing, also mid-turn.
+        Never at a menu, a permission prompt or a start-up screen (no transcript yet), nor
+        when the box may hold the user's own text: typed since, or stashed and put back."""
+        sent = self.sent
+        if sent is None or time.time() - sent["at"] < ENTER_AGAIN_S:
+            return
+        path = active_jsonl(self.sdir, self.start_time)
+        if sent["text"].startswith("/") and sent["text"] != "/clear":
+            self.sent = None        # /model and its like open a picker and write no row
+            return
+        theirs = self.gate.user_at > sent["at"] or self.gate.draft or self.gate.stash
+        if theirs or self._arrived(sent, path) or sent["tries"] >= ENTER_AGAIN_TRIES:
+            self.sent = None
+        elif path is not None and not has_pending_tool_use(path, unknown=False):
+            sent["tries"], sent["at"] = sent["tries"] + 1, time.time()
+            self._log("typed line not seen in the transcript — Enter again (%d/%d): %s"
+                      % (sent["tries"], ENTER_AGAIN_TRIES, sent["text"][:60]))
+            self._type(" ")
+
+    def _arrived(self, sent, path):
+        """True once the transcript holds the typed line, or a new one has begun (/clear)."""
+        if path != sent["path"]:
+            return True
+        if path is None:
+            return False
+        try:
+            with open(path, "rb") as fh:
+                fh.seek(sent["from"])
+                return json.dumps(sent["text"][:60], ensure_ascii=False)[1:-1].encode() in fh.read()
+        except OSError:
+            return True
+
+    def _clear_own_checkpoint(self, path, pct):
+        """Clear a checkpoint the session made by itself; True when this poll dealt with one."""
+        if not self._own_checkpoint(path):
+            return False
+        if self._begin_clear(path):
+            self._log("the session checkpointed by itself at %.1f%% — clearing" % pct)
+            self.own_clears.append(time.time())
+            self.state = self.CLEARING
+        else:
+            self.own_read = None        # held by the gate: asked again next poll
+        return True
+
+    def _own_checkpoint(self, path):
+        """True when the session checkpointed without being asked and waits to be cleared.
+
+        The token used to count only after a nudge of ours, so a session that checkpointed
+        at the end of a batch, as its rules say, sat there until the user cleared it
+        (autocast-private, 2026-12-21; 10 in 20 days, and the user never typed on after one).
+        The facts: the last turn ended on the token alone, nothing followed, RESUME.md was
+        written just before, and all is quiet."""
+        if _ccage_typed is None or time.time() - self.last_growth < OWN_CHECKPOINT_QUIET_S:
+            return False
+        if self.own_read == self.last_growth:
+            return False
+        self.own_read = self.last_growth
+        try:
+            at = _ccage_typed.ended_on(Path(path), self.cfg.sentinel)
+        except OSError:
+            return False
+        if at is None or at <= self.start_time or abs(at - resume_mtime(self.cwd)) > OWN_CHECKPOINT_WINDOW_S \
+                or not _ccage_typed.runs_under(Path(self._config_dir()), Path(path).stem, self.pid):
+            return False
+        self.own_clears = [t for t in self.own_clears if time.time() - t < 3600]
+        if len(self.own_clears) >= OWN_CLEARS_PER_HOUR:
+            self._log("the session checkpointed by itself, but was cleared for that %d times "
+                      "this hour — left as it is" % len(self.own_clears))
+            return False
+        return True
 
     def _clean_input(self) -> None:
         """Dismiss an open menu and wipe the prompt line, without sending SIGINT.
@@ -2283,7 +2379,7 @@ class Watcher:
         with self.lock:
             self._write(b"\x05")              # Ctrl+E -> end of line
             time.sleep(KEY_DELAY)
-            self._write(b"\x15")              # Ctrl+U -> delete to line start
+            self._write(b"\x15" * INPUT_CLEAR_LINES)   # Ctrl+U -> delete to line start
         time.sleep(INPUT_CLEAR_SETTLE)
 
     def _interrupt(self):
@@ -3788,6 +3884,7 @@ class Watcher:
             # Live thresholds / pause (mid-session /checkpoint-threshold). Read
             # every poll but re-parsed only when the file's mtime changes.
             self._refresh_control()
+            self._enter_again()
             said = self._deliver_say()
 
             # A /clear has been typed and we are waiting for it to actually run.
@@ -3900,6 +3997,9 @@ class Watcher:
                 continue
 
             if self.state == self.NORMAL:
+                # (Not behind a --say typed on this poll: Escape and /clear would take it away.)
+                if not said and self._clear_own_checkpoint(path, pct):
+                    continue
                 if pct >= cfg.soft:
                     self._log("soft threshold hit at %.1f%% (%d tok) — nudging" % (pct, tokens))
                     self.renudges = 0

@@ -14,6 +14,8 @@ Minor: a question you have not answered for half an hour no longer stops the wor
 
 ### Fixed
 
+- **A session that checkpoints by itself is cleared and resumed.** `ccage-auto` acted on the `CHECKPOINTED` line only after a reminder of its own, so a session that checkpointed at the end of a batch waited until you cleared it. Now the line is enough when it ends the last reply, nothing has followed it and `RESUME.md` was written within the 10 minutes before. At most three times an hour (`CCAGE_AUTOCK_OWN_CLEARS_PER_HOUR`, `0` turns it off), which bounds the cost of a session that only checkpoints and resumes. As after a reminder, background commands of the session do not hold the clear back.
+- **`/clear` no longer goes out as part of an older message.** A reminder whose Enter was lost stayed in the prompt box, and the clean-up before `/clear` wiped only its last line. The whole box is emptied now, and a typed line that has not reached the conversation after 15 seconds gets its Enter again, never over text of yours or in a menu. 5 of 1,080 clears had failed; at least one of them this way.
 - **The supervisor never types into a menu or permission prompt.** Its poke ends with Enter, which would have answered a prompt left open for you. It now waits while a tool call has no result, as the keep-warm ping already did.
 - **A hold you answered is no longer filed as unanswered** when its time ran out before the session next looked.
 - **The `ccage-watch` self-test no longer fails on a slow machine.** It looked for a watch file between the two steps that file the outcome and remove it.

@@ -16,6 +16,7 @@ import json
 import os
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -585,3 +586,107 @@ def test_the_record_carries_the_alert_and_the_say_verdict_the_gate_would_give_no
     gate.tick()
     rec = AUTO.read_hold_file(str(tmp_path), now=clock.now)
     assert rec["verdicts"] == {"say": "stash"}
+
+
+# ------------------------------- a typed line whose Enter was lost (2026-12-21)
+
+def _age(rig, seconds=60.0):
+    rig.w.sent["at"] -= seconds
+
+
+def _nudge(rig):
+    assert rig.w._inject(Inject.HARD_NUDGE, "[auto-checkpoint] Context is at 70% \u2014 checkpoint now")
+    rig.typed()
+    _age(rig)
+
+
+def test_a_line_that_never_arrived_gets_its_enter_again_and_only_so_often(rig):
+    with rig.transcript.open("a") as fh:                    # the same reminder an hour ago is not this one
+        fh.write(json.dumps({"message": {"content": "[auto-checkpoint] Context is at 70% \u2014 checkpoint now"}},
+                            ensure_ascii=False) + "\n")
+    _nudge(rig)
+    for _ in range(AUTO.ENTER_AGAIN_TRIES):
+        rig.w._enter_again()
+        assert rig.typed() == b" \r"                       # a bare Enter could send a suggested prompt
+        rig.w._enter_again()
+        assert rig.typed() == b""                           # not before it has had time to arrive
+        _age(rig)
+    rig.w._enter_again()
+    assert rig.typed() == b""
+
+
+@pytest.mark.parametrize("why, change", [
+    ("it arrived", lambda r: r.transcript.open("a").write(json.dumps(
+        {"type": "user", "message": {"content": r.w.sent["text"]}}, ensure_ascii=False) + "\n")),
+    ("a clear began another transcript", lambda r: (
+        r.transcript.with_name("next.jsonl").write_text("{}\n"),
+        os.utime(r.transcript.with_name("next.jsonl"), (time.time() + 9, time.time() + 9)))),
+    ("the user is typing", lambda r: r.type_draft()),
+    ("the user has pressed Enter since", lambda r: r.clear_box()),
+    ("the user's stashed text is back in the box", lambda r: setattr(r.w.gate, "draft", True)),
+    ("the user's text is stashed and comes back with an Enter", lambda r: setattr(r.w.gate, "stash", True)),
+    ("it was /model, which opens a picker and writes no row", lambda r: r.w.sent.update(text="/model")),
+    ("a permission prompt or menu is open", lambda r: r.transcript.write_text(json.dumps(
+        {"type": "assistant", "message": {"id": "m", "content": [{"type": "tool_use", "id": "t"}]}}) + "\n" * 99)),
+])
+def test_no_second_enter_when(rig, why, change):
+    _nudge(rig)
+    change(rig)
+    rig.w._enter_again()
+    assert rig.typed() == b"", why
+
+
+# ------------------------------- a checkpoint the session made by itself (2026-12-21)
+
+def _reply(rig, text, ago=60.0, **row):
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - ago))
+    with rig.transcript.open("a") as fh:
+        fh.write(json.dumps({"type": "assistant", "timestamp": stamp, "message": {
+            "stop_reason": "end_turn", "content": [{"type": "text", "text": text}]}, **row}) + "\n")
+
+
+def _record(rig, pid):
+    """Claude Code's own record of who runs this conversation."""
+    folder = Path(rig.w._config_dir()) / "sessions"
+    folder.mkdir()
+    (folder / "1.json").write_text(json.dumps({"pid": pid, "sessionId": rig.transcript.stem}))
+    rig.w.pid = 2 ** 29                                      # our own child, not above that process
+
+
+DONE = "RESUME updated \u2014 safe to /clear.\n\nCHECKPOINTED"
+
+
+@pytest.mark.parametrize("want, why, change", [
+    (True, "checkpointed and waiting", lambda r: None),
+    (False, "the owner wrote after it", lambda r: r.transcript.open("a").write(
+        '{"type": "user", "message": {"content": "one more thing"}}\n')),
+    (False, "a message is waiting to be taken up", lambda r: r.transcript.open("a").write(
+        '{"type": "attachment", "attachment": {"type": "queued_command", "prompt": "x"}}\n')),
+    (False, "the token is only talked about", lambda r: _reply(r, "It prints CHECKPOINTED and stops.")),
+    (False, "RESUME.md was not written for it", lambda r: os.utime(r.cwd / "RESUME.md", (1, 1))),
+    (False, "RESUME.md was written long after it", lambda r: os.utime(
+        r.cwd / "RESUME.md", (time.time() + 5000, time.time() + 5000))),
+    (False, "it is another session's, open in the same folder", lambda r: _record(r, os.getpid())),
+    (True, "a crashed session's record names it", lambda r: _record(r, 2 ** 30)),
+    (False, "the reply may still be refused by a hook", lambda r: setattr(r.w, "last_growth", time.time())),
+    (False, "it was there before this run", lambda r: setattr(r.w, "start_time", time.time())),
+    (False, "cleared for that three times this hour", lambda r: setattr(r.w, "own_clears", [time.time()] * 3)),
+])
+def test_own_checkpoint_is_cleared_only_when(rig, want, why, change):
+    (rig.cwd / "RESUME.md").write_text("# R\n")
+    rig.w.last_growth = time.time() - 60
+    _reply(rig, DONE)
+    change(rig)
+    assert rig.w._own_checkpoint(str(rig.transcript)) is want, why
+    assert rig.w._own_checkpoint(str(rig.transcript)) is False      # read once for a reply, not on every poll
+
+
+def test_an_own_checkpoint_held_by_a_draft_is_cleared_once_it_may_be(rig):
+    (rig.cwd / "RESUME.md").write_text("# R\n")
+    rig.w.last_growth = time.time() - 60
+    _reply(rig, DONE)
+    rig.type_draft()                                         # the user is typing now
+    assert rig.w._clear_own_checkpoint(str(rig.transcript), 20.0) and rig.typed() == b""
+    rig.clear_box()
+    assert rig.w._clear_own_checkpoint(str(rig.transcript), 20.0) and rig.typed() == b"/clear\r"
+    assert rig.w.state == rig.w.CLEARING and len(rig.w.own_clears) == 1

@@ -980,6 +980,9 @@ Every duration, window, cap and count the tools use is a variable with today's v
 | `CCAGE_AUTOCK_KEEPWARM_OWN_TURN_S` | `120.0` | Seconds after a keep-warm ping within which transcript growth is the ping's own turn. |
 | `CCAGE_AUTOCK_INJECTION_TOLERANCE_S` | `30` | Seconds within which a typed turn is attributed to ccage-auto's own injection rather than the user. Read by `ccage-auto` and by `stop_continuation_guard.sh`, so the two cannot drift. |
 | `CCAGE_AUTOCK_SUP_WAIT_MAX_S` | `86400.0` | Ceiling (s) on any declared wait the supervisor honours, whatever ttl the spec asked for. |
+| `CCAGE_AUTOCK_OWN_CLEARS_PER_HOUR` | `3` | How often in an hour a checkpoint the session made by itself (no reminder from `ccage-auto`) is cleared and resumed; `0` = never. It counts when the last reply ends on the sentinel alone, nothing has followed it, `RESUME.md` was written within `CCAGE_STOPGUARD_CHECKPOINT_WINDOW_S` of it, and the conversation runs in this `ccage-auto`, not in another session of the same folder. |
+| `CCAGE_AUTOCK_OWN_CHECKPOINT_QUIET_S` | `20.0` | Quiet (s) after that reply before the clear: a Stop hook may still refuse it. |
+| `CCAGE_AUTOCK_ENTER_AGAIN_S` | `15.0` | Seconds after which a line `ccage-auto` typed, and the conversation has not received, gets its Enter again (a space first; three times at most). Not for a slash command other than `/clear`, not while a tool call has no result, nor when the prompt box may hold your own text. |
 | `CCAGE_AUTOCK_SUP_PIDLESS_GRACE_S` | `5.0` | Seconds a freshly armed watcher spec may carry no pid before it stops counting as a declaration. |
 | `CCAGE_AUTOCK_RESOLVE_TIMEOUT_S` | `15` | Timeout (s) of each shell probe that resolves the cage config dir. |
 | `CCAGE_AUTOCK_PS_TIMEOUT_S` | `3` | Timeout (s) of the `ps` elapsed-time probe. |

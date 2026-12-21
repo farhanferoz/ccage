@@ -391,6 +391,24 @@ def open_question(folder: Path, asked_in: Container[Path] | None = None, since: 
     return min((q for q in asked if q[0] > typed), default=None)
 
 
+def ended_on(transcript: Path, token: str) -> float | None:
+    """Epoch time of the transcript's last reply if its last line is `token` alone and nothing has followed it: no
+    message, no refusal by a hook, no command. None otherwise. Raises OSError."""
+    for raw in _lines_reversed(transcript, READ_CHUNK_BYTES):
+        try:
+            row = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(row, dict):
+            continue
+        if row.get("type") == "user" or ccage_plan.queued_command(row) is not None:
+            return None
+        if row.get("type") == "assistant":
+            lines = _closing_text(row).split("\n")
+            return _epoch(row.get("timestamp")) if lines[-1].strip() == token else None
+    return None
+
+
 def question_away_s() -> float:
     """Seconds a question may stand before the owner counts as away (CCAGE_QUESTION_AWAY_S); infinite when it is 0."""
     return non_negative_setting(QUESTION_AWAY_ENV, DEFAULT_QUESTION_AWAY_S)[0] or float("inf")
@@ -445,6 +463,24 @@ def _open_elsewhere(config: Path) -> set[str]:
     # The name is checked as well: a crashed session leaves its record, and another program may get its pid.
     return {str(r.get("sessionId")) for r in records if isinstance(r, dict) and r.get("pid") not in ours
             and "claude" in processes.get(r.get("pid"), (0, ""))[1]}
+
+
+def runs_under(config: Path, session_id: str, pid: int | None) -> bool:
+    """False when Claude Code's own record says that conversation runs in a process that is not below `pid`: another
+    session in the same folder. True when it is below, or no record or process list says."""
+    for path in (config / "sessions").glob("*.json"):
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(record, dict) and record.get("sessionId") == session_id:
+            processes, at = _processes(), record.get("pid")
+            if at not in processes or pid is None:
+                continue                     # a crashed session's record
+            while at in processes and at != pid:
+                at = processes[at][0]
+            return at == pid
+    return True
 
 
 def _processes() -> dict[int, tuple[int, str]]:
