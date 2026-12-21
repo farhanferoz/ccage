@@ -337,7 +337,7 @@ def test_say_publishes_why_it_waits_and_delivers_when_the_cause_ends(rig):
     assert os.path.exists(path) and rig.typed() == b""
     rig.clear_box()
     assert w._deliver_say() is True
-    assert rig.typed() == b"hello\r"
+    assert rig.typed().endswith(b"] hello\r")
     assert held() == []
     w.gate.tick()
     assert not os.path.exists(AUTO.hold_path(str(rig.cwd)))
@@ -378,7 +378,8 @@ def test_say_over_a_stale_draft_goes_by_default_and_waits_when_the_kind_is_remov
     assert rig.w._deliver_say() is False                 # configured to wait for Enter
     rig.cfg.stash_kinds = AUTO.Config([]).stash_kinds    # the default
     assert rig.w._deliver_say() is True
-    assert rig.typed() == b"\x13hello\r"
+    typed = rig.typed()
+    assert typed.startswith(b"\x13[queued ") and typed.endswith(b"] hello\r")
 
 
 # ------------------------------------- every injected turn goes through the gate

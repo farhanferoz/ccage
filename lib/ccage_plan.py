@@ -108,18 +108,23 @@ GUARD_BUDGET_S = 480
 # Entries the harness records as user turns although the owner did not type them: other
 # sessions and teammates, task notifications, command output, hook feedback, and the text
 # ccage-auto types itself (bin/ccage-auto: auto-checkpoint and supervisor nudges, the
-# post-/clear resume prompt, a --say message queued before the session started). A quote
+# post-/clear resume prompt, a --say message, led by "[queued "). A quote
 # found only in one of these is not the owner's approval. A message the owner types while the
 # session is working is recorded as a queued-command attachment, not a user turn, and counts
-# (user_texts). KNOWN LIMITS: a --say message typed into a running session, idle or mid-turn,
-# carries no marker and counts; the committed plan a moved check is read from (moved_check) is
+# (user_texts). KNOWN LIMITS: a slash command sent with --say, and a kick-off prompt of the user's own
+# (CCAGE_AUTOCK_INIT_PROMPT), carry no marker and count; so does a --say message typed into a running
+# session before 0.34.7; the committed plan a moved check is read from (moved_check) is
 # the session's own writing too, so a check committed through Bash and then moved passes, and
 # the MOVE log line names the command for that audit.
-NOT_OWNER_PREFIXES = ("<system-reminder>", "<teammate-message", "Another Claude session sent a message",
-                      "<local-command", "<command-name>", "[SYSTEM NOTIFICATION", "Stop hook feedback",
-                      "[auto-checkpoint]", "[supervisor]", "[keep-warm]",
-                      "[weekly-limit floor]", "Resume the task from RESUME.md", "[queued ",
-                      "The owner archived this session's phone card")
+# Some carry origin "human": what ccage-auto types, and another session's message that STARTS a session, its first
+# prompt (12 in 517 transcripts, 2026-12-21). ccage_typed counts nobody as present for one of these.
+MACHINE_PREFIXES = ("<system-reminder>", "<teammate-message", "<cross-session-message",
+                    "Another Claude session sent a message", "[SYSTEM NOTIFICATION", "Stop hook feedback",
+                    "[auto-checkpoint]", "[supervisor]", "[keep-warm]",
+                    "[weekly-limit floor]", "[ccage circuit-breaker]", "Resume the task from RESUME.md", "[queued ",
+                    "The owner archived this session's phone card")
+# A slash command's rows hold no words to quote either, but the owner is there, typing it.
+NOT_OWNER_PREFIXES = (*MACHINE_PREFIXES, "<local-command", "<command-name>")
 REVIEW_TIMEOUT_S = 900
 DIFF_CAP_CHARS = 200_000
 SECTION_CAP_CHARS = 6000

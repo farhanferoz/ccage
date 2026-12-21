@@ -1330,11 +1330,17 @@ assert typed() == b"" and os.path.exists(path)
 wat.gate.draft = False
 wat.paused = True                      # pause governs checkpoints, not messages
 wat._deliver_say()
-assert typed() == b"hello there\r", "not typed"
+got = typed()                          # an opening that says who did not type it
+assert re.fullmatch(rb"\[queued \d\d:\d\d, sent with ccage-auto --say, not typed here\] hello there\r", got), got
 assert [n for n in os.listdir(cwd) if n.startswith(".ccage-say")] == [], os.listdir(cwd)
 
 wat._deliver_say()                     # consumed: typed exactly once
 assert typed() == b""
+
+for as_is in ("/compact", "The owner archived this session's phone card, close"):   # must run; says whose it is
+    queue(as_is)
+    wat._deliver_say()
+    assert typed() == as_is.encode() + b"\r"
 
 queue("from a previous run", age=2 * 86400 + 60)   # queued while no session ran here
 wat._deliver_say()                     # no first prompt yet: a start-up dialog may be showing

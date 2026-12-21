@@ -4,6 +4,14 @@ All notable changes to ccage. Format follows [Keep a Changelog](https://keepacha
 
 ## [Unreleased]
 
+## [0.34.7] — 2026-12-21
+
+Patch: another session's message is never taken for your words.
+
+### Fixed
+
+- **A message from another session no longer counts as you.** One that starts a session, and any sent with `ccage-auto --say`, is recorded as if you had typed it. It could make an unattended session count as attended, stand as your approval of a plan change if it quoted you, count as your request for a final checkpoint, or be shown as something you wrote and never saved. The first kind is now recognised by its opening. The second is typed with an opening of its own, `[queued <time>, sent with ccage-auto --say, not typed here]`. Text `ccage-auto` types itself is left out by its opening too, not only by its time. Your slash commands still count, and so does a slash command sent with `--say`.
+
 ## [0.34.6] — 2026-12-21
 
 Patch: a session no longer has to ask you a question to be allowed to stop, and a worker keeps its name after a `/clear`.

@@ -12,7 +12,8 @@ BACKWARDS by time, in chunks, until a row older than the cutoff: no byte cap, me
 chunk and the longest single row.
 
 What counts as typed: a `type: user` row with origin kind "human", and a queued-command attachment
-with origin kind "human" (a message typed while the session was working); the row shapes are read by
+with origin kind "human" (a message typed while the session was working), unless its text opens as a
+machine's or another session's (`ccage_plan.MACHINE_PREFIXES`); the row shapes are read by
 `ccage_plan.queued_command` / `ccage_plan.human_origin`, the same rule the plan-contract guard uses.
 ccage-auto's own keystrokes carry the same marker, so a row within INJECTION tolerance of the
 slot-scoped `.injected` marker's mtime is an injection: it is skipped, and the scan goes on to
@@ -81,7 +82,7 @@ EXIT_TYPED, EXIT_NOT_TYPED, EXIT_NO_TRANSCRIPT, EXIT_UNREADABLE, EXIT_OWNER_FINA
 # arguments sit in these tags inside a `type: user` row's string content.
 _COMMAND_NAME = re.compile(r"<command-name>/(?:[\w-]+:)?checkpoint</command-name>")
 _BARE_COMMAND = re.compile(r"/[\w:-]+")     # "/checkpoint" as typed, not "/data is full, use /mnt/z"
-_PEER_OPENINGS = ("INFO:", "OWNER-ASKED:")  # how another session's `ccage-auto --say` opens
+_PEER_OPENINGS = ("INFO:", "OWNER-ASKED:")  # how another session's `ccage-auto --say` opened before 0.34.7 marked it
 _COMMAND_ARGS = re.compile(r"<command-args>(.*?)</command-args>", re.DOTALL)
 
 
@@ -121,11 +122,13 @@ def _lines_reversed(path: Path, chunk_bytes: int) -> Iterator[bytes]:
 
 
 def typed_row_at(row: dict) -> float | None:
-    """Epoch time of a row the owner typed (a user turn or a queued-command attachment of human
-    origin, injections not yet subtracted), else None."""
+    """Epoch time of a row the owner typed (a user turn or a queued-command attachment of human origin, not
+    opening as a machine's or another session's text; injections not yet subtracted by time), else None."""
     att = ccage_plan.queued_command(row)
     typed = att if att is not None else (row if row.get("type") == "user" else None)
     if typed is None or not ccage_plan.human_origin(typed):
+        return None
+    if typed_text(row).lstrip().startswith(ccage_plan.MACHINE_PREFIXES):
         return None
     return _epoch(row.get("timestamp"))
 
@@ -141,9 +144,10 @@ def _words(text: str) -> list[str]:
 def typed_text(row: dict) -> str:
     """What the owner wrote in a typed row: the string, or its text blocks joined; a `/checkpoint` command as they typed it."""
     queued = ccage_plan.queued_command(row)   # sent while the session was working: its text is the attachment's
-    content = queued.get("prompt") if queued is not None else (row.get("message") or {}).get("content")
+    message = row.get("message")
+    content = queued.get("prompt") if queued is not None else message.get("content") if isinstance(message, dict) else message
     if isinstance(content, list):
-        content = "\n".join(b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text")
+        content = "\n".join(str(b.get("text") or "") for b in content if isinstance(b, dict) and b.get("type") == "text")
     if not isinstance(content, str):
         return ""
     if _COMMAND_NAME.search(content):

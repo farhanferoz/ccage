@@ -2617,8 +2617,10 @@ class Watcher:
 
     def _claim_say(self, path, queued):
         """Take the queued message: rename it away (atomic, so it is typed at most
-        once; the rename keeps its mtime), read it, and return the line to type,
-        led by when it was queued if it predates this watcher. None: nothing to type."""
+        once; the rename keeps its mtime), read it, and return the line to type, led by
+        when it was queued. That opening is also what keeps it from being read as the
+        owner's own words (ccage_plan.MACHINE_PREFIXES), as the transcript records it like
+        their typing. A slash command stays as it is, or it would not run. None: nothing."""
         taken = path + ".taken"
         try:
             os.rename(path, taken)
@@ -2640,6 +2642,9 @@ class Watcher:
                       % text[:120])
         else:
             self._log("typing --say message: %s" % text[:80])
+            known = _ccage_typed.ccage_plan.MACHINE_PREFIXES if _ccage_typed else ()
+            if not text.startswith(("/", *known)):
+                text = f"[queued {_clock_hhmm(queued)}, sent with ccage-auto --say, not typed here] {text}"
         return text
 
     def _weekly_warn_msg(self, remaining):
