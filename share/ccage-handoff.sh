@@ -19,117 +19,7 @@ _ccage_handoff_uint() {
     esac
 }
 
-# ---- pricing (rates per million tokens) -------------------------------------
-# ONE hand-maintained table: input and output. Every cache rate is DERIVED from
-# input, never typed out separately:
-#
-#   cache-write (5-minute TTL) = 1.25 × input
-#   cache-write (1-hour TTL)   = 2.00 × input
-#   cache-read                 = 0.10 × input
-#
-# Four parallel hand-maintained tables is how the previous version drifted: by
-# 2026-07-20 its opus row said $15/$75 against an actual $5/$25 (3× over), and
-# every model released after 2026-05-16 fell through to the opus default — so a
-# Sonnet 5 session was costed at 5× reality. Deriving removes that failure mode:
-# correct the input rate and the cache rates follow.
-#
-# Patterns are globs so a suffixed id (e.g. `claude-opus-4-8[1m]`, which is how
-# a 1M-context session reports itself) matches its family instead of falling to
-# the default.
-#
-# Refresh `# updated:` and add a CHANGELOG entry when Anthropic publishes new
-# rates. Verified against platform.claude.com/docs/en/about-claude/pricing.
-# updated: 2026-12-20
-# ONE pattern list, resolved to a family. Both price lookups and the
-# is-this-model-known check read it, so a new model cannot be added to pricing
-# while silently staying "unknown" to the caller — the same anti-drift move the
-# rest of this section makes, one level up.
-# Echoes: fable52 | fable51 | fable | opus55 | opus | sonnet55 | sonnet5 | sonnet | haiku55 | haiku | unknown
-_ccage_handoff_model_family() {
-    case "$1" in
-        # The 5.5 / 5.2 / 5.1 generation shares a prefix with an older model it
-        # is priced differently from, so each sits ABOVE that model's glob.
-        # [!0-9]: claude-fable-5-20261101 is a dated Fable 5, not 5.2.
-        # [5-9], [2-9]: a later 5.x takes the newest price known here until its own
-        # is listed; falling to the older generation was wrong for 5.5 and for 5.6.
-        claude-fable-5-[2-9]|claude-fable-5-[2-9][!0-9]*|claude-mythos-5-[2-9]|claude-mythos-5-[2-9][!0-9]*) echo fable52 ;;
-        claude-fable-5-1|claude-fable-5-1[!0-9]*|claude-mythos-5-1|claude-mythos-5-1[!0-9]*) echo fable51 ;;
-        claude-fable-5*|claude-mythos-5*)                    echo fable ;;
-        claude-opus-5-[5-9]*)                                echo opus55 ;;
-        # claude-opus-5 added 2026-08-10. It was matching NOTHING and falling to
-        # the `unknown` default, which happens to be the Opus rate — correct only
-        # by coincidence, and silently wrong the moment Opus 5 is repriced. Same
-        # defect found in `tokenol` the same day; verified there that Opus 5 is
-        # $5/$25, i.e. the current Opus tier, so the family is right.
-        claude-opus-5*|claude-opus-4-8*|claude-opus-4-7*|claude-opus-4-6*)  echo opus ;;
-        claude-sonnet-5-[5-9]*)                              echo sonnet55 ;;
-        # Sonnet 5's $2/$10 launch price became the standard one.
-        claude-sonnet-5*)                                    echo sonnet5 ;;
-        claude-sonnet-4-6*|claude-sonnet-4-5*)               echo sonnet ;;
-        # Priced at its rate for prompts up to 100,000 tokens. A request over that
-        # costs 5x, which the totals summed here cannot tell apart, so a session
-        # with long prompts is under-stated; the agent-cost skill splits them.
-        claude-haiku-5-[5-9]*)                               echo haiku55 ;;
-        claude-haiku-4-5*)                                   echo haiku ;;
-        *)                                                   echo unknown ;;
-    esac
-}
-_ccage_handoff_price_input() {
-    case "$(_ccage_handoff_model_family "$1")" in
-        fable52)       echo 8 ;;
-        fable|fable51) echo 10 ;;
-        opus55)        echo 4 ;;
-        sonnet55|sonnet5) echo 2 ;;
-        sonnet)        echo 3 ;;
-        haiku55)       echo 0.1 ;;
-        haiku)         echo 1 ;;
-        opus|unknown)  echo 5 ;;   # unknown falls back to the current Opus tier
-    esac
-}
-_ccage_handoff_price_output() {
-    case "$(_ccage_handoff_model_family "$1")" in
-        fable52)       echo 40 ;;
-        fable|fable51) echo 50 ;;
-        opus55)        echo 20 ;;
-        sonnet55|sonnet5) echo 10 ;;
-        sonnet)        echo 15 ;;
-        haiku55)       echo 0.5 ;;
-        haiku)         echo 5 ;;
-        opus|unknown)  echo 25 ;;
-    esac
-}
-
-# Cache-rate multipliers, applied to the input rate. Kept as named constants so
-# the ratios appear exactly once.
-# fact: Anthropic's published multiples of the input rate for a 5-minute cache write, a
-# 1-hour cache write and a cache read; a pricing change edits these three lines.
-_CCAGE_CW_5M_MULT=1.25
-_CCAGE_CW_1H_MULT=2.00
-_CCAGE_CR_MULT=0.10
-# Cache reads are NOT a flat 0.1x on every model (pricing page, 2026-12-20):
-# 0.05x on Opus and Sonnet 5.5 and 5.6, 0.025x on Fable / Mythos 5.1 and 5.2.
-_ccage_handoff_cache_read_mult() {
-    case "$(_ccage_handoff_model_family "$1")" in
-        fable51|fable52) echo 0.025 ;;
-        opus55|sonnet55) echo 0.05 ;;
-        *)       echo "$_CCAGE_CR_MULT" ;;
-    esac
-}
-
-# Retained as thin derived wrappers: they were part of this file's surface, and
-# expressing them in terms of the input rate is what stops them drifting.
-_ccage_handoff_price_cache_write() {   # 5-minute TTL (the historical meaning)
-    awk -v i="$(_ccage_handoff_price_input "$1")" -v m="$_CCAGE_CW_5M_MULT" \
-        'BEGIN { printf "%g\n", i * m }'
-}
-_ccage_handoff_price_cache_write_1h() {
-    awk -v i="$(_ccage_handoff_price_input "$1")" -v m="$_CCAGE_CW_1H_MULT" \
-        'BEGIN { printf "%g\n", i * m }'
-}
-_ccage_handoff_price_cache_read() {
-    awk -v i="$(_ccage_handoff_price_input "$1")" -v m="$(_ccage_handoff_cache_read_mult "$1")" \
-        'BEGIN { printf "%g\n", i * m }'
-}
+# Prices come from _ccage_rates in share/claude-isolation.sh, which bin/ccage sources first.
 
 # ---- pwd-to-slug ------------------------------------------------------------
 # Claude Code derives project slugs from CWD by replacing EVERY non-alphanumeric
@@ -826,16 +716,14 @@ _ccage_handoff_truncate_words() {
 # buckets + cache-read.
 _ccage_handoff_cost() {
     local in_tok="$1" out_tok="$2" cw5_tok="$3" cw1_tok="$4" cr_tok="$5" model="$6"
-    local in_rate out_rate
-    in_rate=$(_ccage_handoff_price_input "$model")
-    out_rate=$(_ccage_handoff_price_output "$model")
+    local in_rate out_rate w5_rate w1_rate read_rate
+    IFS=' ' read -r in_rate out_rate w5_rate w1_rate read_rate _ < <(_ccage_rates "$model")
     # Note: gawk reserves `or` as a builtin — use `outr` instead.
     awk -v i="$in_tok" -v o="$out_tok" -v cw5="$cw5_tok" -v cw1="$cw1_tok" \
         -v cr="$cr_tok" -v ir="$in_rate" -v outr="$out_rate" \
-        -v m5="$_CCAGE_CW_5M_MULT" -v m1="$_CCAGE_CW_1H_MULT" \
-        -v mr="$(_ccage_handoff_cache_read_mult "$model")" \
+        -v w5="$w5_rate" -v w1="$w1_rate" -v rr="$read_rate" \
         'BEGIN {
-            total = i*ir + o*outr + cw5*(ir*m5) + cw1*(ir*m1) + cr*(ir*mr)
+            total = i*ir + o*outr + cw5*w5 + cw1*w1 + cr*rr
             printf "$%.2f\n", total / 1000000
         }'
 }
@@ -943,7 +831,7 @@ _ccage_handoff_compose_brief() {
     # An unknown model is priced at the current Opus tier. Say so, rather than
     # printing "standard rates" — which reads as an assertion that ccage knows
     # this model's price when it does not, so a wrong guess stays invisible.
-    if [ "$(_ccage_handoff_model_family "$model")" = unknown ]; then
+    if [ "$(_ccage_price source "$model")" = guess ]; then
         printf '**Estimated cost so far:** ~%s (%s is NOT in the rate table — priced at current Opus rates, so treat this as a guess)\n' \
             "$cost_so_far" "$model"
     elif [ "$(jq -r 'length' <<<"$subagents")" -gt 0 ]; then

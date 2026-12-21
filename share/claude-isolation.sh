@@ -863,60 +863,85 @@ SIGNORE
 # pass-through without prompting.
 # ============================================================================
 
-# Pricing — rates per million tokens. Refresh `# updated:` below when Anthropic
-# publishes new rates and add a CHANGELOG entry.
-# Kept inline rather than in a separate ccage-pricing.sh so the wrapper has
-# zero external sourcing dependency (the rc loader handles only one file).
-# Mirrors the table in share/ccage-handoff.sh — keep both in sync.
-#
-# Cache-write is DERIVED from the input rate rather than typed out separately;
-# hand-maintained derived rates are what let the previous table drift to 3× the
-# real price. The multiplier is 2× (1-hour TTL), not 1.25× (5-minute): ccage
-# sessions cache at the 1-hour TTL — measured on a real transcript, 836,023
-# cache-creation tokens in `ephemeral_1h_input_tokens` and zero in the 5-minute
-# bucket. Using 1.25× here under-stated the rewrite this prompt exists to warn
-# about.
-#
-# Globs so a suffixed id (e.g. `claude-opus-4-8[1m]`) matches its family.
+# ---- prices (dollars per million tokens) -------------------------------------
+# The one place ccage gets a price; share/ccage-handoff.sh uses it too. Claude Code
+# keeps the current price list in every config dir's .claude.json, so a new model
+# needs no edit here. That list is internal to Claude Code and undocumented: when it
+# is missing, changed or lacks the model, the table below answers.
+# Kept in this file because the rc loader sources only this one.
+
+# Args: model prompt_tokens. Echoes "input output write_5m write_1h read", or nothing.
+_ccage_rates_from_claude() {
+    local root="${CCAGE_ROOT:-$HOME}" model="${1%%\[*}" file row
+    command -v jq >/dev/null 2>&1 || return 0
+    # Newest first: a config dir's list is as old as the last session in it. Five is
+    # enough to find a full one without reading every project's file.
+    while IFS= read -r file; do
+        row=$(jq -r --arg m "$model" --argjson p "${2:-0}" '
+            .additionalModelCostsCache | objects
+            | (.[$m] // .[$m | sub("-[0-9]{8}$"; "")]) | objects
+            | if (.longPrompt | type) == "object" and $p > .longPrompt.abovePromptTokens
+              then .longPrompt else . end
+            | [.inputTokens, .outputTokens, .promptCacheWriteTokens,
+               .promptCacheWrite1hTokens, .promptCacheReadTokens]
+            | select(all(type == "number")) | map(tostring) | join(" ")' "$file" 2>/dev/null)
+        [ -n "$row" ] && { printf '%s\n' "$row"; return 0; }
+    done < <(find "$root" -maxdepth 2 -name .claude.json \
+        \( -path "$root/.claude.json" -o -path "$root/.claude/*" -o -path "$root/${CCAGE_PREFIX:-.claude-}*" \) \
+        -exec ls -t {} + 2>/dev/null | head -5)
+}
+
+# The fallback: input, output and the cache-read multiple of input. Cache writes are
+# derived. Globs, so a suffixed id (`claude-opus-4-8[1m]`) matches its family.
+# A later 5.x takes the newest price known here: falling to the older generation was
+# wrong for 5.5 and again for 5.6. [!0-9]: claude-fable-5-20261101 is a dated Fable 5.
 # updated: 2026-12-21
-# A later 5.x takes the newest price known here until its own is listed: falling to
-# the older generation below was wrong for 5.5 and again for 5.6.
-# Args: model [prompt_tokens]. Only Haiku 5.5 is priced by the size of the prompt.
-# [!0-9] after a minor version: claude-fable-5-20261101 is a dated Fable 5, not 5.2.
-_ccage_resume_price_input() {
+_ccage_rates_from_table() {
+    local row
     case "$1" in
-        claude-fable-5-[2-9]|claude-fable-5-[2-9][!0-9]*|claude-mythos-5-[2-9]|claude-mythos-5-[2-9][!0-9]*) echo 8 ;;
-        claude-fable-5*|claude-mythos-5*)     echo 10 ;;
-        claude-opus-5-[5-9]*)                 echo 4 ;;   # 5.5 and 5.6 verified 2026-12-21 (changelog 2.1.354)
-        claude-opus-5*|claude-opus-4-8*|claude-opus-4-7*|claude-opus-4-6*) echo 5 ;;  # opus-5 added 2026-08-10; was falling to the default
-        claude-sonnet-5-[5-9]*)               echo 2 ;;   # 5.5 and 5.6 verified 2026-12-21
-        claude-sonnet-5*)                     echo 2 ;;   # the launch price became the standard one
-        claude-sonnet-4-6*|claude-sonnet-4-5*) echo 3 ;;
+        claude-fable-5-[2-9]|claude-fable-5-[2-9][!0-9]*|claude-mythos-5-[2-9]|claude-mythos-5-[2-9][!0-9]*) row="8 40 0.025" ;;
+        claude-fable-5-1|claude-fable-5-1[!0-9]*|claude-mythos-5-1|claude-mythos-5-1[!0-9]*) row="10 50 0.025" ;;
+        claude-fable-5*|claude-mythos-5*)           row="10 50 0.1" ;;
+        claude-opus-5-[5-9]*)                       row="4 20 0.05" ;;
+        claude-opus-5*|claude-opus-4-[678]*)        row="5 25 0.1" ;;
+        claude-sonnet-5-[5-9]*)                     row="2 10 0.05" ;;
+        claude-sonnet-5*)                           row="2 10 0.1" ;;
+        claude-sonnet-4-[56]*)                      row="3 15 0.1" ;;
         claude-haiku-5-[5-9]*)
             # fact: every token of a request whose prompt is over 100,000 tokens costs 5x
-            if [ "${2:-0}" -gt 100000 ]; then echo 0.5; else echo 0.1; fi ;;
-        claude-haiku-4-5*)                    echo 1 ;;
-        *)                                    echo 5 ;;   # current Opus tier
+            if [ "${2:-0}" -gt 100000 ]; then row="0.5 2.5 0.1"; else row="0.1 0.5 0.1"; fi ;;
+        claude-haiku-4-5*)                          row="1 5 0.1" ;;
+        *)                                          return 1 ;;
     esac
+    # facts: a 5-minute cache write bills at 1.25x the input rate, a 1-hour one at 2x
+    printf '%s\n' "$row" | awk '{ printf "%g %g %g %g %g\n", $1, $2, $1 * 1.25, $1 * 2, $1 * $3 }'
 }
 
-_ccage_resume_price_cache_write() {
-    awk -v i="$(_ccage_resume_price_input "$1" "${2:-0}")" 'BEGIN { printf "%g\n", i * 2.00 }' # fact: Anthropic bills a 1-hour cache write at 2x the input rate
+# Args: model [prompt_tokens]. Echoes the five rates, then "known" or, for a model
+# neither source has, the current Opus rates and "guess".
+_ccage_rates() {
+    local row
+    row=$(_ccage_rates_from_claude "$1" "${2:-0}")
+    [ -n "$row" ] || row=$(_ccage_rates_from_table "$1" "${2:-0}")
+    if [ -n "$row" ]; then
+        printf '%s known\n' "$row"
+    else
+        printf '%s guess\n' "$(_ccage_rates_from_table claude-opus-5-6)"
+    fi
 }
 
-# Cache READS are not a flat 0.1x: 0.05x on Opus and Sonnet 5.5 and 5.6, 0.025x on
-# Fable / Mythos 5.1 and 5.2 (pricing page, 2026-12-20). Mirrors _ccage_handoff_cache_read_mult in
-# share/ccage-handoff.sh; a test compares the two tables model by model.
-_ccage_resume_cache_read_mult() {
+# Args: input|output|write_5m|write_1h|read|source model [prompt_tokens]
+_ccage_price() {
+    local input output write_5m write_1h read_rate source
+    IFS=' ' read -r input output write_5m write_1h read_rate source < <(_ccage_rates "$2" "${3:-0}")
     case "$1" in
-        claude-fable-5-[1-9]|claude-fable-5-[1-9][!0-9]*|claude-mythos-5-[1-9]|claude-mythos-5-[1-9][!0-9]*) echo 0.025 ;;
-        claude-opus-5-[5-9]*|claude-sonnet-5-[5-9]*) echo 0.05 ;;
-        *)                                    echo 0.10 ;;
+        input)    printf '%s\n' "$input" ;;
+        output)   printf '%s\n' "$output" ;;
+        write_5m) printf '%s\n' "$write_5m" ;;
+        write_1h) printf '%s\n' "$write_1h" ;;
+        read)     printf '%s\n' "$read_rate" ;;
+        source)   printf '%s\n' "$source" ;;
     esac
-}
-_ccage_resume_price_cache_read() {
-    awk -v i="$(_ccage_resume_price_input "$1" "${2:-0}")" -v m="$(_ccage_resume_cache_read_mult "$1")" \
-        'BEGIN { printf "%g\n", i * m }'
 }
 
 # Pure decision function — tested directly. r/R/<enter> → resume,
@@ -1006,7 +1031,7 @@ _ccage_resume_compute_cost() {
     prefix=$(_ccage_uint "${CCAGE_PREFIX_TOKENS:-}" 19000)
     if [ "$state" = warm ]; then
         [ "$peak" -gt 0 ] 2>/dev/null || { printf '0.00\t0.00\t0\n'; return 0; }
-        awk -v r="$peak" -v p="$(_ccage_resume_price_cache_read "$model" "$peak")" -v b="$band" 'BEGIN {
+        awk -v r="$peak" -v p="$(_ccage_price read "$model" "$peak")" -v b="$band" 'BEGIN {
             mid = r / 1000000 * p
             lo = 1 - b / 100; if (lo < 0) lo = 0
             printf "%.2f\t%.2f\t%d\n", mid * lo, mid * (1 + b / 100), r
@@ -1020,7 +1045,7 @@ _ccage_resume_compute_cost() {
         return 0
     fi
     local rate
-    rate=$(_ccage_resume_price_cache_write "$model" "$peak")
+    rate=$(_ccage_price write_1h "$model" "$peak")
     awk -v r="$rewrite" -v p="$rate" -v b="$band" 'BEGIN {
         mid = r / 1000000 * p
         lo = 1 - b / 100; if (lo < 0) lo = 0

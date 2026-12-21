@@ -218,7 +218,7 @@ Failing all four, the error names the cages actually searched and points at `--c
 ### What's in the brief
 
 - Session metadata (id, started/last-activity, turn counts, last model used).
-- Tokens billed so far (input · output · cache-write · cache-read) and an estimated cost in dollars based on the pricing table in `share/ccage-handoff.sh`. Both fold in every subagent, with an "of which delegated" split — a fan-out session that reported only its orchestrator's usage understated the real figure by an order of magnitude.
+- Tokens billed so far (input · output · cache-write · cache-read) and an estimated cost in dollars at Claude Code's own current prices. Both fold in every subagent, with an "of which delegated" split — a fan-out session that reported only its orchestrator's usage understated the real figure by an order of magnitude.
 - User prompts (verbatim, chronological, last N up to `--max-prompts`). Harness-injected notifications — a teammate's idle message, a background-task completion — arrive as ordinary user records and are bucketed separately rather than counted as prompts.
 - Delegated work: one row per subagent (name, type, model, turns, cost, files, how its last turn ended), read from `<session-id>/subagents/agent-*.jsonl` plus the `.meta.json` sidecar. Capped at the 12 costliest. Skip with `--no-subagents`.
 - Files touched, aggregated from Read/Edit/Write tool_use records — top 30 by frequency, with a `By` column naming the main thread or the agent that touched the path.
@@ -429,7 +429,7 @@ ccage handoff --max-prompts N                # cap user-prompt list (default 20)
 
 - Session metadata: id, project, start/last-activity timestamps, turn counts.
 - **Tokens billed so far** (input / output / cache-write / cache-read), summed from per-turn `message.usage` fields.
-- **Estimated cost so far** in dollars (using the model recorded on the last assistant turn against a hardcoded pricing table).
+- **Estimated cost so far** in dollars (using the model recorded on the last assistant turn at Claude Code's own current prices).
 - **User prompts** verbatim, chronological, last N (default 20). Earlier prompts get an elided-count marker.
 - **Files touched** table from `tool_use` records (Read / Edit / Write), top 30 by frequency.
 - **Commands run**, deduplicated, with trivial commands (`pwd`, `ls`, `cd`, `clear`, `exit`, `true`) filtered out. Cap 40 unique.
@@ -450,7 +450,7 @@ After write, prints the path to stdout, hints the next step on stderr, and copie
 ### Limitations
 
 - Best-effort JSONL parsing. If Anthropic changes session field names, extraction will degrade loudly (jq returns nulls; missing fields show as 0). Test fixtures pin the current schema.
-- Cost estimate uses a hardcoded pricing table (200K tier). 1M-context-tier sessions are under-estimated by ~2×. The pricing file (`share/ccage-handoff.sh`) has a `# updated:` header for tracking rate refreshes.
+- Prices come from the list Claude Code keeps in each config dir's `.claude.json`, so new models need no ccage update. That list is internal to Claude Code; if it is missing or changes, a table in `share/claude-isolation.sh` answers, and a model in neither is priced as the current Opus and marked as a guess.
 - The handoff brief is structural (facts, no synthesis). For LLM-quality narrative summaries, use the in-session `/session-handoff` skill while the session is still warm.
 
 ### Dependencies

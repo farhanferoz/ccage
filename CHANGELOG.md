@@ -4,6 +4,14 @@ All notable changes to ccage. Format follows [Keep a Changelog](https://keepacha
 
 ## [Unreleased]
 
+## [0.34.4] — 2026-12-21
+
+Patch: prices come from Claude Code's own list, so a new model needs no ccage update.
+
+### Changed
+
+- **One source of prices.** The resume prompt and `ccage handoff` each kept a price table by hand, and both missed Opus 5.6. They now share one lookup, which reads the price list Claude Code keeps in each config dir. One table stays as the fallback, for when that list is missing or lacks the model. A model in neither is priced as the current Opus ($4/$20, was $5/$25) and still marked as a guess.
+
 ## [0.34.3] — 2026-12-21
 
 Patch: Opus 5.6 and Sonnet 5.6 are priced as themselves.

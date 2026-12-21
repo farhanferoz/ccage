@@ -58,28 +58,28 @@ setup() {
 # TTL (measured: 836,023 tokens in `ephemeral_1h_input_tokens`, zero in the
 # 5-minute bucket). Net effect on this prompt was a ~1.9x over-estimate.
 @test "pricing: per-model cache-write rates; unknown defaults to opus" {
-    run _ccage_resume_price_cache_write claude-opus-4-8;   [ "$output" = "10" ]
-    run _ccage_resume_price_cache_write claude-opus-4-7;   [ "$output" = "10" ]
-    run _ccage_resume_price_cache_write claude-sonnet-5;   [ "$output" = "4" ]
-    run _ccage_resume_price_cache_write claude-sonnet-4-6; [ "$output" = "6" ]
-    run _ccage_resume_price_cache_write claude-haiku-4-5;  [ "$output" = "2" ]
-    run _ccage_resume_price_cache_write claude-fable-5;    [ "$output" = "20" ]
+    run _ccage_price write_1h claude-opus-4-8;   [ "$output" = "10" ]
+    run _ccage_price write_1h claude-opus-4-7;   [ "$output" = "10" ]
+    run _ccage_price write_1h claude-sonnet-5;   [ "$output" = "4" ]
+    run _ccage_price write_1h claude-sonnet-4-6; [ "$output" = "6" ]
+    run _ccage_price write_1h claude-haiku-4-5;  [ "$output" = "2" ]
+    run _ccage_price write_1h claude-fable-5;    [ "$output" = "20" ]
     # The 5.5 generation is cheaper than the 5 it shares a prefix with, so its
     # pattern must sit ABOVE the claude-opus-5* / claude-sonnet-5* globs.
     # Verified 2026-10-05 against the pricing page and changelog 2.1.289.
-    run _ccage_resume_price_input claude-opus-5-5;          [ "$output" = "4" ]
-    run _ccage_resume_price_input "claude-opus-5-5[1m]";    [ "$output" = "4" ]
-    run _ccage_resume_price_input claude-sonnet-5-5;        [ "$output" = "2" ]
-    run _ccage_resume_price_input claude-opus-5-6;          [ "$output" = "4" ]
-    run _ccage_resume_price_input claude-opus-5-20260810;   [ "$output" = "5" ]   # a dated Opus 5
-    run _ccage_resume_price_cache_write claude-opus-5-5;    [ "$output" = "8" ]
-    run _ccage_resume_price_cache_write claude-sonnet-5-5;  [ "$output" = "4" ]
-    run _ccage_resume_price_input claude-opus-5;            [ "$output" = "5" ]
-    run _ccage_resume_price_input claude-sonnet-5;          [ "$output" = "2" ]
+    run _ccage_price input claude-opus-5-5;          [ "$output" = "4" ]
+    run _ccage_price input "claude-opus-5-5[1m]";    [ "$output" = "4" ]
+    run _ccage_price input claude-sonnet-5-5;        [ "$output" = "2" ]
+    run _ccage_price input claude-opus-5-6;          [ "$output" = "4" ]
+    run _ccage_price input claude-opus-5-20260810;   [ "$output" = "5" ]   # a dated Opus 5
+    run _ccage_price write_1h claude-opus-5-5;    [ "$output" = "8" ]
+    run _ccage_price write_1h claude-sonnet-5-5;  [ "$output" = "4" ]
+    run _ccage_price input claude-opus-5;            [ "$output" = "5" ]
+    run _ccage_price input claude-sonnet-5;          [ "$output" = "2" ]
     # Suffixed id matches its family instead of falling to the default.
-    run _ccage_resume_price_cache_write 'claude-opus-4-8[1m]'; [ "$output" = "10" ]
+    run _ccage_price write_1h 'claude-opus-4-8[1m]'; [ "$output" = "10" ]
     # Unknown model falls back to the CURRENT opus tier.
-    run _ccage_resume_price_cache_write some-future-model; [ "$output" = "10" ]
+    run _ccage_price write_1h some-future-model; [ "$output" = "8" ]
 }
 
 # ===== cost estimation against fixtures =====
@@ -169,8 +169,8 @@ locate_in_proj() {
     # and not the other is the exact drift this pins down. claude-opus-5 used to
     # match nothing here and fall to the catch-all, which is the Opus rate --
     # correct only by coincidence.
-    [ "$(_ccage_resume_price_input claude-opus-5)" = 5 ]
-    [ "$(_ccage_resume_price_input 'claude-opus-5[1m]')" = 5 ]
+    [ "$(_ccage_price input claude-opus-5)" = 5 ]
+    [ "$(_ccage_price input 'claude-opus-5[1m]')" = 5 ]
 }
 
 # ===== warm vs cold resume (measured 2026-10-05, Claude Code 2.1.289) =====
@@ -193,35 +193,39 @@ locate_in_proj() {
     [ "$(_ccage_resume_cache_state "" 1h "$now")" = cold ]             # no timestamp
 }
 
-@test "cache read price follows the per-model multiplier (mirrors ccage-handoff.sh)" {
-    [ "$(_ccage_resume_price_cache_read claude-opus-5-5)" = 0.2 ]     # 4 x 0.05
-    [ "$(_ccage_resume_price_cache_read claude-sonnet-5-5)" = 0.1 ]   # 2 x 0.05
-    [ "$(_ccage_resume_price_cache_read claude-opus-4-8)" = 0.5 ]     # 5 x 0.10
-    [ "$(_ccage_resume_price_cache_read claude-fable-5-1)" = 0.25 ]   # 10 x 0.025
-    [ "$(_ccage_resume_price_cache_read claude-fable-5-2)" = 0.2 ]    # 8 x 0.025
-    [ "$(_ccage_resume_price_cache_read claude-haiku-4-5)" = 0.1 ]
-    [ "$(_ccage_resume_price_cache_read claude-fable-5-20261101)" = 1 ]   # a dated Fable 5, not 5.2
-    [ "$(_ccage_resume_price_input 'claude-fable-5-2[1m]')" = 8 ]
-    # The same answers as the handoff table, so the two cannot drift silently.
-    source "$BATS_TEST_DIRNAME/../share/ccage-handoff.sh"
-    local m
-    for m in claude-opus-5-6 claude-opus-5-9 claude-sonnet-5-6 claude-haiku-5-6 claude-fable-5-3 \
-             claude-opus-5-20260810 claude-opus-5-5 claude-opus-5 claude-opus-4-8 claude-opus-4-7 claude-opus-4-6 \
-             claude-sonnet-5-5 claude-sonnet-5 claude-sonnet-4-6 claude-sonnet-4-5 \
-             claude-fable-5-2 claude-fable-5-1 claude-fable-5 \
-             claude-mythos-5-2 claude-mythos-5-1 claude-mythos-5 \
-             claude-fable-5-20261101 claude-mythos-5-1-20261101 'claude-fable-5-2[1m]' \
-             claude-haiku-5-5 claude-haiku-4-5 some-future-model; do
-        [ "$(_ccage_resume_price_input "$m")" = "$(_ccage_handoff_price_input "$m")" ]
-        [ "$(_ccage_resume_price_cache_read "$m")" = "$(_ccage_handoff_price_cache_read "$m")" ]
-    done
+@test "prices: Claude Code's own list wins; a broken or unknown entry falls to the table" {
+    export CCAGE_ROOT="$BATS_TEST_TMPDIR/root"
+    mkdir -p "$CCAGE_ROOT/.claude-a" "$CCAGE_ROOT/.claude-b"
+    local rates='"outputTokens":70,"promptCacheWriteTokens":8,"promptCacheWrite1hTokens":14,"promptCacheReadTokens":0.3'
+    # claude-nova-7 is in no table; Opus 5.6 has a new price; Sonnet 5.6 lost a field.
+    printf '{"additionalModelCostsCache":{"claude-nova-7":{"inputTokens":7,%s,"longPrompt":{"abovePromptTokens":100,"inputTokens":9,%s}},"claude-opus-5-6":{"inputTokens":6,%s},"claude-sonnet-5-6":{"inputTokens":99}}}' \
+        "$rates" "$rates" "$rates" > "$CCAGE_ROOT/.claude-a/.claude.json"
+    touch -d '2026-01-01' "$CCAGE_ROOT/.claude-a/.claude.json" 2>/dev/null || touch -t 202601010000 "$CCAGE_ROOT/.claude-a/.claude.json"
+    printf 'not json' > "$CCAGE_ROOT/.claude-b/.claude.json"     # newer, and unreadable
+    [ "$(_ccage_rates 'claude-nova-7[1m]')" = "7 70 8 14 0.3 known" ]
+    [ "$(_ccage_price input claude-nova-7-20270101)" = 7 ]
+    [ "$(_ccage_price input claude-nova-7 101)" = 9 ]
+    [ "$(_ccage_price input claude-opus-5-6)" = 6 ]
+    [ "$(_ccage_price input claude-sonnet-5-6)" = 2 ]
+    [ "$(_ccage_price source claude-vega-9)" = guess ]
+}
+
+@test "cache read price follows the per-model multiplier" {
+    [ "$(_ccage_price read claude-opus-5-5)" = 0.2 ]     # 4 x 0.05
+    [ "$(_ccage_price read claude-sonnet-5-5)" = 0.1 ]   # 2 x 0.05
+    [ "$(_ccage_price read claude-opus-4-8)" = 0.5 ]     # 5 x 0.10
+    [ "$(_ccage_price read claude-fable-5-1)" = 0.25 ]   # 10 x 0.025
+    [ "$(_ccage_price read claude-fable-5-2)" = 0.2 ]    # 8 x 0.025
+    [ "$(_ccage_price read claude-haiku-4-5)" = 0.1 ]
+    [ "$(_ccage_price read claude-fable-5-20261101)" = 1 ]   # a dated Fable 5, not 5.2
+    [ "$(_ccage_price input 'claude-fable-5-2[1m]')" = 8 ]
 }
 
 @test "cost: Haiku 5.5 is priced by prompt size, 5x over 100,000 tokens" {
     run _ccage_resume_compute_cost 1019000 claude-haiku-5-5 cold     # 1M x $1/M, +-25%
     [ "$output" = "$(printf '0.75\t1.25\t1000000')" ]
-    [ "$(_ccage_resume_price_cache_write claude-haiku-5-5 100000)" = 0.2 ]
-    [ "$(_ccage_resume_price_cache_write claude-haiku-5-5 100001)" = 1 ]
+    [ "$(_ccage_price write_1h claude-haiku-5-5 100000)" = 0.2 ]
+    [ "$(_ccage_price write_1h claude-haiku-5-5 100001)" = 1 ]
 }
 
 @test "cost: the band, the prefix and the peak floor come from CCAGE_ESTIMATE_BAND_PCT, CCAGE_PREFIX_TOKENS and CCAGE_PEAK_MIN_CACHE_READ" {

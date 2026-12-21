@@ -15,6 +15,13 @@ export CCAGE_NO_INTERACTIVE_RESOLVE=1
 setup() {
     REPO_ROOT="$BATS_TEST_DIRNAME/.."
     FIXTURES="$BATS_TEST_DIRNAME/fixtures/sessions"
+    # No config dir here, so prices come from the table, never the developer's own list.
+    export CCAGE_ROOT="$BATS_TEST_TMPDIR/root"
+    mkdir -p "$CCAGE_ROOT"
+    # shellcheck source=../share/claude-isolation.sh disable=SC1091
+    source "$REPO_ROOT/share/claude-isolation.sh"
+    # Only its prices: the resolve tests below cover running without the keying rule.
+    unset -f _ccage_config_dir_for
     # shellcheck source=../share/ccage-handoff.sh disable=SC1091
     source "$REPO_ROOT/share/ccage-handoff.sh"
 
@@ -645,51 +652,49 @@ for i in range(40):
     # `unknown` default, which is the Opus rate -- right by coincidence, and
     # silently wrong the moment Opus 5 is repriced. A model the user actually
     # runs must resolve to a family by NAME.
-    [ "$(_ccage_handoff_model_family claude-opus-5)" = opus ]
-    [ "$(_ccage_handoff_model_family 'claude-opus-5[1m]')" = opus ]
-    [ "$(_ccage_handoff_price_input claude-opus-5)" = 5 ]
-    [ "$(_ccage_handoff_price_output claude-opus-5)" = 25 ]
-    # The second, duplicated table lives in share/claude-isolation.sh and is
-    # asserted in test_resume_interception.bats, which sources it.
+    [ "$(_ccage_price source claude-opus-5)" = known ]
+    [ "$(_ccage_price source 'claude-opus-5[1m]')" = known ]
+    [ "$(_ccage_price input claude-opus-5)" = 5 ]
+    [ "$(_ccage_price output claude-opus-5)" = 25 ]
 }
 
 @test "pricing: the 5.5 / 5.2 / 5.1 generation is priced as itself, reads included" {
     # Verified 2026-12-20 against platform.claude.com/docs/en/about-claude/pricing.
     # Each shares a prefix with an older, dearer model, so a glob ordered wrong
     # silently prices it as that model.
-    [ "$(_ccage_handoff_model_family 'claude-opus-5-5[1m]')" = opus55 ]
-    [ "$(_ccage_handoff_price_input claude-opus-5-5)" = 4 ]
-    [ "$(_ccage_handoff_price_output claude-opus-5-5)" = 20 ]
-    [ "$(_ccage_handoff_price_cache_write_1h claude-opus-5-5)" = 8 ]
-    [ "$(_ccage_handoff_price_input claude-sonnet-5-5)" = 2 ]
-    [ "$(_ccage_handoff_price_output claude-sonnet-5-5)" = 10 ]
-    [ "$(_ccage_handoff_price_cache_write_1h claude-sonnet-5-5)" = 4 ]
+    [ "$(_ccage_price source 'claude-opus-5-5[1m]')" = known ]
+    [ "$(_ccage_price input claude-opus-5-5)" = 4 ]
+    [ "$(_ccage_price output claude-opus-5-5)" = 20 ]
+    [ "$(_ccage_price write_1h claude-opus-5-5)" = 8 ]
+    [ "$(_ccage_price input claude-sonnet-5-5)" = 2 ]
+    [ "$(_ccage_price output claude-sonnet-5-5)" = 10 ]
+    [ "$(_ccage_price write_1h claude-sonnet-5-5)" = 4 ]
     # 5.6, verified 2026-12-21 (changelog 2.1.354), and a 5.x not listed yet: the newest
     # known price, never the older generation's.
     local m
     for m in claude-opus-5-6 'claude-opus-5-6[1m]' claude-opus-5-9; do
-        [ "$(_ccage_handoff_price_input "$m")" = 4 ]
-        [ "$(_ccage_handoff_price_output "$m")" = 20 ]
-        [ "$(_ccage_handoff_price_cache_read "$m")" = 0.2 ]
+        [ "$(_ccage_price input "$m")" = 4 ]
+        [ "$(_ccage_price output "$m")" = 20 ]
+        [ "$(_ccage_price read "$m")" = 0.2 ]
     done
-    [ "$(_ccage_handoff_price_output claude-sonnet-5-6)" = 10 ]
-    [ "$(_ccage_handoff_price_cache_read claude-sonnet-5-6)" = 0.1 ]
-    [ "$(_ccage_handoff_price_input claude-opus-5-20260810)" = 5 ]   # a dated Opus 5
-    [ "$(_ccage_handoff_price_input 'claude-fable-5-2[1m]')" = 8 ]
-    [ "$(_ccage_handoff_price_output claude-fable-5-2)" = 40 ]
-    [ "$(_ccage_handoff_price_input claude-fable-5-1)" = 10 ]
-    [ "$(_ccage_handoff_price_input claude-haiku-5-5)" = 0.1 ]
-    [ "$(_ccage_handoff_price_output claude-haiku-5-5)" = 0.5 ]
+    [ "$(_ccage_price output claude-sonnet-5-6)" = 10 ]
+    [ "$(_ccage_price read claude-sonnet-5-6)" = 0.1 ]
+    [ "$(_ccage_price input claude-opus-5-20260810)" = 5 ]   # a dated Opus 5
+    [ "$(_ccage_price input 'claude-fable-5-2[1m]')" = 8 ]
+    [ "$(_ccage_price output claude-fable-5-2)" = 40 ]
+    [ "$(_ccage_price input claude-fable-5-1)" = 10 ]
+    [ "$(_ccage_price input claude-haiku-5-5)" = 0.1 ]
+    [ "$(_ccage_price output claude-haiku-5-5)" = 0.5 ]
     # Cache reads are NOT a flat 0.1x: 0.05x on Opus 5.5 and Sonnet 5.5, 0.025x on
     # Fable and Mythos 5.1 and 5.2 -- while Fable 5 stays at 0.1x.
-    [ "$(_ccage_handoff_price_cache_read claude-fable-5-2)" = 0.2 ]
-    [ "$(_ccage_handoff_price_cache_read claude-mythos-5-2)" = 0.2 ]
-    [ "$(_ccage_handoff_price_cache_read claude-opus-5-5)" = 0.2 ]
-    [ "$(_ccage_handoff_price_cache_read claude-sonnet-5-5)" = 0.1 ]
-    [ "$(_ccage_handoff_price_cache_read claude-fable-5-1)" = 0.25 ]
-    [ "$(_ccage_handoff_price_cache_read claude-mythos-5-1)" = 0.25 ]
-    [ "$(_ccage_handoff_price_cache_read claude-fable-5)" = 1 ]
-    [ "$(_ccage_handoff_price_cache_read claude-opus-5)" = 0.5 ]
+    [ "$(_ccage_price read claude-fable-5-2)" = 0.2 ]
+    [ "$(_ccage_price read claude-mythos-5-2)" = 0.2 ]
+    [ "$(_ccage_price read claude-opus-5-5)" = 0.2 ]
+    [ "$(_ccage_price read claude-sonnet-5-5)" = 0.1 ]
+    [ "$(_ccage_price read claude-fable-5-1)" = 0.25 ]
+    [ "$(_ccage_price read claude-mythos-5-1)" = 0.25 ]
+    [ "$(_ccage_price read claude-fable-5)" = 1 ]
+    [ "$(_ccage_price read claude-opus-5)" = 0.5 ]
     # The session total uses the same per-model read rate.
     run _ccage_handoff_cost 0 0 0 0 1000000 claude-opus-5-5
     [ "$output" = '$0.20' ]
@@ -698,10 +703,10 @@ for i in range(40):
 }
 
 @test "pricing: an unknown model is flagged as a guess, not asserted as known" {
-    [ "$(_ccage_handoff_model_family claude-vega-9)" = unknown ]
-    [ "$(_ccage_handoff_model_family 'claude-opus-4-8[1m]')" = opus ]
+    [ "$(_ccage_price source claude-vega-9)" = guess ]
+    [ "$(_ccage_price source 'claude-opus-4-8[1m]')" = known ]
     # Falls back to the current Opus tier...
-    [ "$(_ccage_handoff_price_input claude-vega-9)" = 5 ]
+    [ "$(_ccage_price input claude-vega-9)" = 4 ]
     local f="$BATS_TEST_TMPDIR/unk.jsonl"
     printf '%s\n' '{"type":"assistant","timestamp":"2026-07-20T09:00:00Z","message":{"role":"assistant","model":"claude-vega-9","content":[{"type":"text","text":"hi"}],"usage":{"input_tokens":1000000,"output_tokens":0}}}' > "$f"
     run _ccage_handoff_generate "$f" --stdout
@@ -1047,29 +1052,29 @@ _mk_cage() {
 # cache at the 1-hour 2x TTL. Each assertion below pins one of those.
 @test "pricing: current rates, family globbing, derived cache rates, TTL split" {
     # Corrected input/output table.
-    [ "$(_ccage_handoff_price_input claude-opus-4-8)" = 5 ]
-    [ "$(_ccage_handoff_price_output claude-opus-4-8)" = 25 ]
-    [ "$(_ccage_handoff_price_input claude-sonnet-5)" = 2 ]
-    [ "$(_ccage_handoff_price_output claude-sonnet-5)" = 10 ]
-    [ "$(_ccage_handoff_price_input claude-sonnet-4-6)" = 3 ]
-    [ "$(_ccage_handoff_price_output claude-sonnet-4-6)" = 15 ]
-    [ "$(_ccage_handoff_price_input claude-haiku-4-5)" = 1 ]
-    [ "$(_ccage_handoff_price_output claude-haiku-4-5)" = 5 ]
-    [ "$(_ccage_handoff_price_input claude-fable-5)" = 10 ]
-    [ "$(_ccage_handoff_price_output claude-fable-5)" = 50 ]
+    [ "$(_ccage_price input claude-opus-4-8)" = 5 ]
+    [ "$(_ccage_price output claude-opus-4-8)" = 25 ]
+    [ "$(_ccage_price input claude-sonnet-5)" = 2 ]
+    [ "$(_ccage_price output claude-sonnet-5)" = 10 ]
+    [ "$(_ccage_price input claude-sonnet-4-6)" = 3 ]
+    [ "$(_ccage_price output claude-sonnet-4-6)" = 15 ]
+    [ "$(_ccage_price input claude-haiku-4-5)" = 1 ]
+    [ "$(_ccage_price output claude-haiku-4-5)" = 5 ]
+    [ "$(_ccage_price input claude-fable-5)" = 10 ]
+    [ "$(_ccage_price output claude-fable-5)" = 50 ]
 
     # A suffixed id (how a 1M-context session reports itself) must match its
     # family rather than falling through to the default.
-    [ "$(_ccage_handoff_price_input 'claude-opus-4-8[1m]')" = 5 ]
+    [ "$(_ccage_price input 'claude-opus-4-8[1m]')" = 5 ]
 
     # Unknown/future model falls back to the CURRENT opus tier.
-    [ "$(_ccage_handoff_price_input some-unreleased-model)" = 5 ]
-    [ "$(_ccage_handoff_price_output some-unreleased-model)" = 25 ]
+    [ "$(_ccage_price input some-unreleased-model)" = 4 ]
+    [ "$(_ccage_price output some-unreleased-model)" = 20 ]
 
     # Cache rates are derived from input, never hand-maintained.
-    [ "$(_ccage_handoff_price_cache_write claude-opus-4-8)" = 6.25 ]
-    [ "$(_ccage_handoff_price_cache_write_1h claude-opus-4-8)" = 10 ]
-    [ "$(_ccage_handoff_price_cache_read claude-opus-4-8)" = 0.5 ]
+    [ "$(_ccage_price write_5m claude-opus-4-8)" = 6.25 ]
+    [ "$(_ccage_price write_1h claude-opus-4-8)" = 10 ]
+    [ "$(_ccage_price read claude-opus-4-8)" = 0.5 ]
 
     # 1M tokens in each single bucket, priced independently.
     run _ccage_handoff_cost 0 0 1000000 0 0 claude-opus-4-8
