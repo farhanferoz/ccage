@@ -30,7 +30,7 @@ const world = async ($: any, on: any, files: Record<string, string> = {}, isInte
     files[e.path] = e.text ?? e.data
     return { value: undefined }
   })
-  on('prompt.submit', (_: any, e: any) => ({ text: e.text }))
+  on('prompt.submit', (_: any, e: any) => ({ text: e.text, context: e.context }))
   on('prompt.compose', () => ({ sections: [{ id: 'lean_body', text: 'x', scope: 'shared' }] }))
   on('command.run', { command: 'effort' }, (_: any, e: any) => {
     ran.push(e.args)
@@ -470,4 +470,30 @@ test('a switch that another hook refuses is not made', async ($, on) => {
   w.refuse()
   await w.skill('mechanical')
   expect(await w.step()).toBe('medium')
+})
+
+test('at the mechanical level a new message, then an analytical call, brings the question back', async ($, on) => {
+  const w = await world($, on)
+  const beside = async (...args: Parameters<typeof w.say>) => ((await w.say(...args)) as any).context?.join()
+  await w.step()
+  expect(await beside('Fix the build')).toBe(undefined)
+  await w.skill('mechanical')
+  // Session 2a5b1595, 2026-12-21: two grant forms written at medium, over 149 replies.
+  expect(await beside('Get the application ready')).toMatch(/is at medium.*`analytical`/)
+  expect(await beside('Please add the reverse', 'peer')).toMatch(/`analytical`/)
+  expect(await beside('a task finished', 'task-notification')).toBe(undefined)
+  expect(await beside('[keep-warm] Automated cache refresh')).toBe(undefined)
+  expect(await beside('/cost', 'composer', { command: { name: 'cost', args: '' } })).toBe(undefined)
+  expect(await w.told('Bash', { command: 'git commit -m x' })).toBe(undefined)
+  expect(await w.told('Skill', { skill: 'writing-style' })).toMatch(/still medium.*`analytical`/)
+  expect(await w.told('Skill', { skill: 'my-plugin:writing-plans' })).toBe(undefined)
+  await w.skill('analytical')
+  expect(await beside('And the next one')).toBe(undefined)
+  expect(await w.told('Skill', { skill: 'writing-style' })).toBe(undefined)
+  await w.skill('mechanical')
+  await w.owner('analytical=medium')
+  expect(await beside('Same level for both')).toBe(undefined)
+  await w.owner('analytical=xhigh')
+  await w.owner('fix medium')
+  expect(await beside('Get it ready')).toBe(undefined)
 })

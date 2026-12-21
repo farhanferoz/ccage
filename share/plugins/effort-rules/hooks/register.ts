@@ -13,6 +13,8 @@ type Config = {
   discretionCeiling: Level
   /** Patterns for the calls that show mechanical work has begun, matched against what `signature` gives. */
   mechanicalCalls: readonly string[]
+  /** The same for analytical work. */
+  analyticalCalls: readonly string[]
 }
 type Scope = 'session' | 'project' | 'global'
 type Outcome = { text: string; isRefused?: true }
@@ -30,10 +32,20 @@ const DEFAULTS: Config = {
     '^Skill (?:checkpoint|commit|pr-writer)$',
     '^mcp__.*[_-](?:create|update|delete|move|append|insert|write|send)',
   ],
+  // No worker dispatch: over 47 mechanical stretches (20-21 December 2026) it added 11 replies to what a message or
+  // these skills showed, and most were "commit and push".
+  analyticalCalls: [
+    '^EnterPlanMode$',
+    String.raw`^Skill (?:\S+:)?(?:brainstorming|systematic-debugging|writing-(?:plans|style)|research-(?:plan|report)|results-note|explainer-page|figure-workflow|programme-plan|methodology-review)$`,
+  ],
 }
 const PLUGIN = 'effort-rules'
 const SKILL = 'effort-rules:set'
 const TYPED_KEPT = 30
+// Who can hand the session new work: the owner, or another session. Notices and scheduled prompts cannot.
+const SENDERS: readonly string[] = ['composer', 'bridge', 'sdk', 'peer', 'peer-send-message']
+// Fact (bin/ccage-auto): what the wrapper types itself begins with one of these.
+const IS_WRAPPERS = /^\[(?:auto-checkpoint|keep-warm|supervisor|weekly-limit floor)\]/
 const LEFT_ALONE = 'Left as it is: the level was changed meanwhile.'
 // Fact (code.claude.com/docs/en/prompt-caching): from these versions on, another level keeps the cache. On an older
 // model /effort opens a box that asks first, which would stop a session nobody is watching (seen on Opus 4.8).
@@ -48,7 +60,7 @@ const USAGE =
 
 const SECTION = `# Effort rules
 This session's effort level follows the kind of work, by rules the user set. You switch it yourself: do not ask the user to run /effort. When the kind of work changes, and before you start it, call the Skill tool with skill \`${SKILL}\` and one of these as args:
-- \`analytical\`: design, planning, debugging, finding a cause, unclear trade-offs, review, interpreting results.
+- \`analytical\`: design, planning, debugging, finding a cause, unclear trade-offs, review, interpreting results, writing or explaining for a reader.
 - \`mechanical\`: carrying out a settled spec, commits, moves, renames, formatting, running known commands, status reports.
 Make that call alone and wait for its result: anything sent beside it still runs at the old level. Call it at the first piece of work too. Do not call it again while the kind stays the same, nor for a one-line answer. Say the new level in one short line of your reply. A level name as args (\`high\`) is your own choice, and is refused unless the user has permitted that. If a call is refused, carry on at the level in force.
 When the user asks for something about effort in their own words, call the same skill with the request, then their whole sentence copied exactly in double quotes: \`fix <level> "<words>"\` (stay at one level), \`auto "<words>"\` (back to these rules), \`discretion on "<words>"\` or \`discretion off "<words>"\` (you may choose levels yourself, or not), \`analytical=<level> mechanical=<level> "<words>"\` (this project's rules), \`off "<words>"\` or \`on "<words>"\` (this project). Never quote words that do not ask for it.`
@@ -102,7 +114,8 @@ const checked = (raw: any): Partial<Config> => {
     if (isLevel(raw?.[key])) out[key] = raw[key]
   for (const key of ['enabled', 'discretion'] as const)
     if (typeof raw?.[key] === 'boolean') out[key] = raw[key]
-  if (Array.isArray(raw?.mechanicalCalls)) out.mechanicalCalls = raw.mechanicalCalls.filter(isPattern)
+  for (const key of ['mechanicalCalls', 'analyticalCalls'] as const)
+    if (Array.isArray(raw?.[key])) out[key] = raw[key].filter(isPattern)
   return out
 }
 
@@ -353,22 +366,47 @@ const sessionRequest = async ($: EngineInterface, args: string): Promise<Outcome
   }
 }
 
-/**
- * The question the session did not ask itself: a call of a mechanical kind while a higher level is in force. The rule
- * alone, read once at the start, let 13 of 22 analytical stretches run on into such work (2026-12-20). Asked once for
- * each message of the owner's and each declared kind: one commit inside analytical work is no reason to switch.
- */
-const question = async ($: EngineInterface, e: any): Promise<string | undefined> => {
+/** The kind of work in force and the other one, when the session may switch and the switch would change the level. */
+const other = async ($: EngineInterface): Promise<{ level: Level; to: Kind; calls: readonly string[] } | undefined> => {
   const s = await read($, session)
-  if (s.isAsked || s.fixed || s.isOwners || s.kind === 'mechanical' || (s.level && !s.kind)) return
+  if (s.fixed || s.isOwners || (s.level && !s.kind)) return
   const c = await config($)
   const level = s.level ?? s.baseline
-  if (!c.enabled || !isLevel(level) || LEVELS.indexOf(level) <= LEVELS.indexOf(c.mechanical)) return
+  if (!c.enabled || !isLevel(level)) return
+  const to = s.kind === 'mechanical' ? 'analytical' : 'mechanical'
+  const change = LEVELS.indexOf(c[to]) - LEVELS.indexOf(level)
+  return (to === 'analytical' ? change > 0 : change < 0) ? { level, to, calls: c[`${to}Calls`] } : undefined
+}
+const asked = async ($: EngineInterface, about: string, { level, to }: { level: Level; to: Kind }): Promise<string> => {
+  await log($, 'plugin', about.slice(0, 80), { text: `asked whether the work is ${to} now (${level})` })
+  return `call the Skill tool with skill \`${SKILL}\` and args \`${to}\`, alone, before anything else.`
+}
+
+/**
+ * The question the session did not ask itself: a call of the other kind of work than the one in force. The rule
+ * alone, read once at the start, let 13 of 22 analytical stretches run on into mechanical work (2026-12-20). Asked
+ * once for each message of the owner's and each declared kind: one commit inside analytical work is no reason to switch.
+ */
+const question = async ($: EngineInterface, e: any): Promise<string | undefined> => {
+  if ((await read($, session)).isAsked) return
+  const next = await other($)
   const call = signature(e)
-  if (!c.mechanicalCalls.some(pattern => new RegExp(pattern).test(call))) return
+  if (!next?.calls.some(pattern => new RegExp(pattern).test(call))) return
   await update($, session, (was: Session) => ({ ...was, isAsked: true }))
-  await log($, 'plugin', call.slice(0, 80), { text: `asked whether the work is mechanical now (${level})` })
-  return `Effort is still ${level}, and that call was mechanical work. If what is left to do now is mechanical too, call the Skill tool with skill \`${SKILL}\` and args \`mechanical\`, alone, before anything else. If it was one step inside analytical work, carry on.`
+  const how = await asked($, call, next)
+  return `Effort is still ${next.level}, and that call was ${next.to} work. If what is left to do now is ${next.to} too, ${how} If it was one step inside ${next.to === 'mechanical' ? 'analytical' : 'mechanical'} work, carry on.`
+}
+
+/**
+ * The same at the mechanical level, beside a new message: 19 of the 23 long mechanical stretches of 20-21 December
+ * had one, and most that drifted into design or writing did so there, with no call to show it. It comes before the
+ * work, and does not use up the question a call may bring.
+ */
+const messageQuestion = async ($: EngineInterface, from: string): Promise<string | undefined> => {
+  const next = await other($)
+  if (next?.to !== 'analytical') return
+  const how = await asked($, `message (${from})`, next)
+  return `Effort is at ${next.level}, for mechanical work. If this message needs design, planning, finding a cause, weighing options, review, or writing or explaining for a reader, ${how} If it carries on settled work or needs only a short answer, carry on.`
 }
 
 export const register: Register = on => {
@@ -433,7 +471,9 @@ export const register: Register = on => {
         typed: [...(s.typed ?? []), e.text].slice(-TYPED_KEPT),
         isAsked: false,
       }))
-    return next(e)
+    const isWork = isActive && SENDERS.includes(kind) && !e.command && !isUltrathink && !IS_WRAPPERS.test(e.text)
+    const beside = isWork ? await messageQuestion($, kind).catch(() => undefined) : undefined
+    return next(beside === undefined ? e : { ...e, context: [...(e.context ?? []), beside] })
   })
 
   on('command.run', { command: 'effort-rules' }, async ($, e) => {
@@ -496,8 +536,8 @@ export const register: Register = on => {
   on('tool.call', async ($, e, next) => {
     const ran = await next(e)
     if (!isActive || e.agentId !== undefined || ran.deny !== undefined) return ran
-    const asked = await question($, e).catch(() => undefined)
-    return asked === undefined ? ran : { ...ran, context: [...(ran.context ?? []), asked] }
+    const beside = await question($, e).catch(() => undefined)
+    return beside === undefined ? ran : { ...ran, context: [...(ran.context ?? []), beside] }
   })
 
   // The skill's text enters the running turn as a message: the API takes a new level only with one.

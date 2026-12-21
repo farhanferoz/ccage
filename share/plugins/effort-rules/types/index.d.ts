@@ -25,7 +25,7 @@ export type Session = {
   before?: string
   /** `baseline` was read in a turn that may have had a level of its own. */
   isProvisional?: boolean
-  /** Mechanical work was seen at a higher level and the session was asked about it, since the owner's last message. */
+  /** A call of the other kind of work was seen and the session was asked about it, since the owner's last message. */
   isAsked?: boolean
   /** What the owner typed lately, for checking a quote. */
   typed?: string[]

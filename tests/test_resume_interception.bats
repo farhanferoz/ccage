@@ -207,7 +207,13 @@ locate_in_proj() {
     [ "$(_ccage_price input claude-nova-7 101)" = 9 ]
     [ "$(_ccage_price input claude-opus-5-6)" = 6 ]
     [ "$(_ccage_price input claude-sonnet-5-6)" = 2 ]
-    [ "$(_ccage_price source claude-vega-9)" = guess ]
+    [ "$(_ccage_price source claude-sonnet-5-6)" = known ]
+    [ "$(_ccage_price source claude-fable-5-20261101)" = known ]
+    # Priced from a relative, so never called known.
+    local m
+    for m in claude-vega-9 'claude-opus-5-7[1m]' claude-opus-5-10 claude-haiku-5-6; do
+        [ "$(_ccage_price source "$m")" = guess ]
+    done
 }
 
 @test "cache read price follows the per-model multiplier" {

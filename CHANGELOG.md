@@ -4,6 +4,15 @@ All notable changes to ccage. Format follows [Keep a Changelog](https://keepacha
 
 ## [Unreleased]
 
+## [0.34.5] — 2026-12-21
+
+Patch: a session at the mechanical level is asked to raise its effort when the work turns to design or writing.
+
+### Fixed
+
+- **A session no longer writes documents and explanations at the mechanical level unasked.** 0.34.1 asked only the other way. On 21 December a session declared a status check mechanical, then wrote two grant forms at `medium` over 149 replies. With `CCAGE_EFFORT_RULES=1`, each new message at the mechanical level now carries the question, and so does the first planning, debugging or writing skill (`analyticalCalls` in the settings file). In 47 such stretches, a message or one of those skills was present in 22 of the 23 long ones. The rule itself now names writing and explaining for a reader as analytical.
+- **A price taken from a relative is always marked as a guess.** A model later than the fallback table's newest was called known.
+
 ## [0.34.4] — 2026-12-21
 
 Patch: prices come from Claude Code's own list, so a new model needs no ccage update.

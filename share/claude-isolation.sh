@@ -917,17 +917,21 @@ _ccage_rates_from_table() {
     printf '%s\n' "$row" | awk '{ printf "%g %g %g %g %g\n", $1, $2, $1 * 1.25, $1 * 2, $1 * $3 }'
 }
 
-# Args: model [prompt_tokens]. Echoes the five rates, then "known" or, for a model
-# neither source has, the current Opus rates and "guess".
+# Args: model [prompt_tokens]. Echoes the five rates, then "known", or "guess" when the
+# price is a relative's: a version later than the table's newest, or, for a model of no
+# known family, the current Opus.
 _ccage_rates() {
-    local row
+    local row source=known
     row=$(_ccage_rates_from_claude "$1" "${2:-0}")
-    [ -n "$row" ] || row=$(_ccage_rates_from_table "$1" "${2:-0}")
-    if [ -n "$row" ]; then
-        printf '%s known\n' "$row"
-    else
-        printf '%s guess\n' "$(_ccage_rates_from_table claude-opus-5-6)"
+    if [ -z "$row" ]; then
+        row=$(_ccage_rates_from_table "$1" "${2:-0}") || row=""
+        case "$1" in
+            claude-opus-5-[7-9]*|claude-sonnet-5-[7-9]*|claude-haiku-5-[6-9]*|claude-fable-5-[3-9]*|claude-mythos-5-[3-9]*) source=guess ;;
+            claude-*-5-[1-9][0-9]|claude-*-5-[1-9][0-9][!0-9]*) source=guess ;;
+        esac
     fi
+    [ -n "$row" ] || { row=$(_ccage_rates_from_table claude-opus-5-6); source=guess; }
+    printf '%s %s\n' "$row" "$source"
 }
 
 # Args: input|output|write_5m|write_1h|read|source model [prompt_tokens]

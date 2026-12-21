@@ -828,11 +828,11 @@ _ccage_handoff_compose_brief() {
     )
     printf '**Tokens billed so far:** %s input · %s output · %s cache-write · %s cache-read\n' \
         "$((in_tok + d_in))" "$((out_tok + d_out))" "$((cw_tok + d_cw))" "$((cr_tok + d_cr))"
-    # An unknown model is priced at the current Opus tier. Say so, rather than
+    # A model with no price of its own takes a relative's. Say so, rather than
     # printing "standard rates" — which reads as an assertion that ccage knows
     # this model's price when it does not, so a wrong guess stays invisible.
     if [ "$(_ccage_price source "$model")" = guess ]; then
-        printf '**Estimated cost so far:** ~%s (%s is NOT in the rate table — priced at current Opus rates, so treat this as a guess)\n' \
+        printf '**Estimated cost so far:** ~%s (%s is NOT in the rate table — priced as the closest model that is, so treat this as a guess)\n' \
             "$cost_so_far" "$model"
     elif [ "$(jq -r 'length' <<<"$subagents")" -gt 0 ]; then
         # A delegating session's total spans tiers, so naming one model beside

@@ -450,7 +450,7 @@ After write, prints the path to stdout, hints the next step on stderr, and copie
 ### Limitations
 
 - Best-effort JSONL parsing. If Anthropic changes session field names, extraction will degrade loudly (jq returns nulls; missing fields show as 0). Test fixtures pin the current schema.
-- Prices come from the list Claude Code keeps in each config dir's `.claude.json`, so new models need no ccage update. That list is internal to Claude Code; if it is missing or changes, a table in `share/claude-isolation.sh` answers, and a model in neither is priced as the current Opus and marked as a guess.
+- Prices come from the list Claude Code keeps in each config dir's `.claude.json`, so new models need no ccage update. That list is internal to Claude Code; if it is missing or changes, a table in `share/claude-isolation.sh` answers, and a model in neither is priced as its closest relative and marked as a guess.
 - The handoff brief is structural (facts, no synthesis). For LLM-quality narrative summaries, use the in-session `/session-handoff` skill while the session is still warm.
 
 ### Dependencies
@@ -862,11 +862,11 @@ Add `--session`, `--project` or `--global` to say how far it reaches. Left out: 
 
 ### Limits
 
-- The kind of work is the session's judgement, with one prompt from the plugin: after a call that shows mechanical work (`git commit` or `push`, the checkpoint and commit skills, a connector's write) at a level above the mechanical one, the session is asked once whether to switch, and again only after your next message or a newly declared kind. `mechanicalCalls` in a settings file replaces the list: regular expressions matched against `Bash <command>`, `Skill <name>` or the tool's name. Every request, allowed or refused, and every such question, is one line in `logs/effort_rules.log` in the config dir.
+- The kind of work is the session's judgement, with a question from the plugin when it may have changed. At the mechanical level, each new message, from you or from another session, brings the question with it, before the work begins. A call that shows the other kind of work brings it too, once until your next message or a newly declared kind: `git commit` or `push`, the checkpoint and commit skills or a connector's write at a level above the mechanical one; plan mode or a planning, debugging or writing skill at the mechanical one. `mechanicalCalls` and `analyticalCalls` in a settings file replace those lists: regular expressions matched against `Bash <command>`, `Skill <name>` or the tool's name. Every request, allowed or refused, and every such question, is one line in `logs/effort_rules.log` in the config dir.
 - Picking another model keeps the rules in force, even with a level picked beside it: type `/effort` after it to fix one.
 - An `ultrathink` turn is never changed. A skill with an effort of its own keeps it, unless that is also the session's own level: the two cannot be told apart.
 - A level the model lacks, or above a `maxEffortLevel` cap, runs at the highest one allowed.
-- Claude Code's own effort display follows when the turn ends: the plugin then runs `/effort <level>`, which shows as a line in the conversation and is saved as the project's default for new sessions on that model. During the turn, the plugin's line in the status area is the current one. `/effort-rules off` leaves the level as it is.
+- Claude Code's own effort display follows when the turn ends: the plugin then runs `/effort <level>`, which shows as a line in the conversation and is saved as the project's default for new sessions on that model. During the turn, which can last many minutes, only the plugin's line in the status area shows the level in force. `/effort-rules off` leaves the level as it is.
 - On a model where `/effort` asks for confirmation (before the 5.5 generation, or Fable 5.1), the plugin never runs it, and only its own line and `/effort-rules status` show the level.
 - A conversation keeps the system prompt it began with, so `/effort-rules on` and `off` tell the session directly. Neither they nor a switch of level re-read the conversation (measured 2026-12-20 on Opus 5.5; level switches on Sonnet 5.5 and Fable 5.2 too).
 
