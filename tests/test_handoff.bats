@@ -64,7 +64,7 @@ STUB
     mkdir -p "$dir"
     cp "$FIXTURES/minimal.jsonl" "$dir/abc-old.jsonl"
     run _ccage_handoff_locate "$dir"          # single (only file so far)
-    [ "$status" -eq 0 ] && [ "$output" = "$dir/abc-old.jsonl" ]
+    [ "$status" -eq 0 ] && [ "$output" = "$dir/abc-old.jsonl" ] || false
 
     cp "$FIXTURES/minimal.jsonl" "$dir/xyz-new.jsonl"
     # POSIX -t format [[CC]YY]MMDDhhmm — portable across GNU and BSD touch.
@@ -79,32 +79,32 @@ STUB
 
 @test "locate: error paths (no dir, empty dir, ambiguous prefix, no match)" {
     run --separate-stderr _ccage_handoff_locate "$BATS_TEST_TMPDIR/nope"
-    [ "$status" -eq 2 ] && [[ "$stderr" == *"no sessions"* ]]
+    [ "$status" -eq 2 ] && [[ "$stderr" == *"no sessions"* ]] || false
 
     mkdir -p "$BATS_TEST_TMPDIR/empty-sessions"
     run --separate-stderr _ccage_handoff_locate "$BATS_TEST_TMPDIR/empty-sessions"
-    [ "$status" -eq 2 ] && [[ "$stderr" == *"no .jsonl"* ]]
+    [ "$status" -eq 2 ] && [[ "$stderr" == *"no .jsonl"* ]] || false
 
     local dir="$BATS_TEST_TMPDIR/sessions"
     mkdir -p "$dir"
     cp "$FIXTURES/minimal.jsonl" "$dir/abc111.jsonl"
     cp "$FIXTURES/minimal.jsonl" "$dir/abc222.jsonl"
     run --separate-stderr _ccage_handoff_locate "$dir" abc
-    [ "$status" -eq 2 ] && [[ "$stderr" == *"ambiguous"* ]]
-    [[ "$stderr" == *"abc111"* ]] && [[ "$stderr" == *"abc222"* ]]
+    [ "$status" -eq 2 ] && [[ "$stderr" == *"ambiguous"* ]] || false
+    [[ "$stderr" == *"abc111"* ]] && [[ "$stderr" == *"abc222"* ]] || false
 
     run --separate-stderr _ccage_handoff_locate "$dir" zzz
-    [ "$status" -eq 2 ] && [[ "$stderr" == *"no sessions matching"* ]]
+    [ "$status" -eq 2 ] && [[ "$stderr" == *"no sessions matching"* ]] || false
 }
 
 @test "token_totals: sums assistant turns; zeros on empty" {
     run _ccage_handoff_token_totals "$FIXTURES/minimal.jsonl"
     [ "$status" -eq 0 ]
     # 3 turns: in 50+60+70, out 30+40+50, cw 1200+1500+1800, cr 15000+18000+22000
-    [[ "$output" == *"input=180"* ]] && [[ "$output" == *"output=120"* ]]
-    [[ "$output" == *"cache_write=4500"* ]] && [[ "$output" == *"cache_read=55000"* ]]
+    [[ "$output" == *"input=180"* ]] && [[ "$output" == *"output=120"* ]] || false
+    [[ "$output" == *"cache_write=4500"* ]] && [[ "$output" == *"cache_read=55000"* ]] || false
     run _ccage_handoff_token_totals "$FIXTURES/empty.jsonl"
-    [[ "$output" == *"input=0"* ]] && [[ "$output" == *"cache_write=0"* ]]
+    [[ "$output" == *"input=0"* ]] && [[ "$output" == *"cache_write=0"* ]] || false
 }
 
 @test "peak_cache_read: max substantive read; 0 on empty" {
@@ -148,8 +148,8 @@ STUB
     [ "$status" -eq 0 ]
     # required sections
     [[ "$output" == *"# Handoff:"* ]]
-    [[ "$output" == *"User prompts"* ]] && [[ "$output" == *"Files touched"* ]]
-    [[ "$output" == *"Commands run"* ]] && [[ "$output" == *"Last assistant turn"* ]]
+    [[ "$output" == *"User prompts"* ]] && [[ "$output" == *"Files touched"* ]] || false
+    [[ "$output" == *"Commands run"* ]] && [[ "$output" == *"Last assistant turn"* ]] || false
     [[ "$output" == *"Tokens billed"* ]]
     # session id + both prompts verbatim + Read'd file + last assistant text
     [[ "$output" == *"test-min-001"* ]]
@@ -169,13 +169,13 @@ STUB
 @test "generate(diverse): Edit/Write/Read files, command filtering, array-content prompt" {
     run _ccage_handoff_generate "$FIXTURES/diverse.jsonl" --stdout
     [ "$status" -eq 0 ]
-    [[ "$output" == *"/tmp/x.py"* ]] && [[ "$output" == *"/tmp/y.py"* ]]
+    [[ "$output" == *"/tmp/x.py"* ]] && [[ "$output" == *"/tmp/y.py"* ]] || false
     [[ "$output" == *"git status"* ]]
     [[ "$output" == *"prompt two from array content"* ]]
     # trivial 'pwd' filtered out of the Commands section
     local commands_section
     commands_section="$(printf '%s\n' "$output" | awk '/^## Commands/{flag=1; next} /^## /{flag=0} flag')"
-    [[ "$commands_section" != *"- \`pwd\`"* ]] && [[ "$commands_section" != *"- pwd"* ]]
+    [[ "$commands_section" != *"- \`pwd\`"* ]] && [[ "$commands_section" != *"- pwd"* ]] || false
 }
 
 @test "generate: --max-prompts keeps most-recent + elision marker; no marker when >= count" {
@@ -191,13 +191,13 @@ STUB
 @test "generate: empty session still produces a brief with placeholder sections" {
     run _ccage_handoff_generate "$FIXTURES/empty.jsonl" --stdout
     [ "$status" -eq 0 ]
-    [[ "$output" == *"User prompts"* ]] && [[ "$output" == *"Files touched"* ]]
+    [[ "$output" == *"User prompts"* ]] && [[ "$output" == *"Files touched"* ]] || false
 }
 
 @test "generate: malformed-line resilience (recovers valid lines)" {
     run _ccage_handoff_generate "$FIXTURES/malformed.jsonl" --stdout
     [ "$status" -eq 0 ]
-    [[ "$output" == *"first valid prompt"* ]] && [[ "$output" == *"second valid prompt"* ]]
+    [[ "$output" == *"first valid prompt"* ]] && [[ "$output" == *"second valid prompt"* ]] || false
     [[ "$output" == *"Recovered after malformed line"* ]]
 }
 
@@ -220,7 +220,7 @@ STUB
     [ -n "$f" ]
     grep -q "Handoff: test-min-001" "$f"
     [[ "$(basename "$f")" == *"-home-u-myproj"* ]]
-    [[ "$(basename "$f")" == *"test-min"* ]] && [[ "$(basename "$f")" == *".md" ]]
+    [[ "$(basename "$f")" == *"test-min"* ]] && [[ "$(basename "$f")" == *".md" ]] || false
     # explicit --output path (also file mode → same fd-3 guard)
     local out="$BATS_TEST_TMPDIR/explicit.md"
     _ccage_handoff_generate "$FIXTURES/minimal.jsonl" --output "$out" >/dev/null 2>&1 </dev/null 3>&-
@@ -965,7 +965,7 @@ _mk_cage() {
 @test "resolve: falls back to an .owning_path scan when keying misses" {
     # No isolation lib sourced, so _ccage_config_dir_for does not exist — the
     # same position bin/ccage is in on a machine that never installed it.
-    ! command -v _ccage_config_dir_for >/dev/null 2>&1
+    ! command -v _ccage_config_dir_for >/dev/null 2>&1 || false
     unset CLAUDE_CONFIG_DIR
     export CCAGE_ROOT="$BATS_TEST_TMPDIR/cages"
     export CCAGE_PREFIX=.cage-

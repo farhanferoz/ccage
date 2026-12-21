@@ -361,13 +361,15 @@ def _closing_text(row: dict) -> str:
                      if isinstance(b, dict) and b.get("type") == "text")
 
 
-def open_question(folder: Path, asked_in: Container[Path] | None = None, since: float = 0.0) -> tuple[float, str] | None:
+def open_question(folder: Path, asked_in: Container[Path] | None = None, since: float = 0.0,
+                  also: Path | None = None) -> tuple[float, str] | None:
     """(epoch time, sentence) of the oldest reply that questions the owner since they last typed a message in the
-    project's sessions (`folder`: its transcripts), or None. `asked_in`: only questions of these transcripts, `since`:
-    only later ones; what the owner typed counts wherever it was. (A slash command that sends no message leaves no
-    mark of who typed it.) A script's `claude -p` run asks nobody. Raises OSError."""
+    project's sessions (`folder`: its transcripts; `also`: a second folder of them), or None. `asked_in`: only
+    questions of these transcripts, `since`: only later ones; what the owner typed counts wherever it was. (A slash
+    command that sends no message leaves no mark of who typed it.) A script's `claude -p` run asks nobody. Raises
+    OSError."""
     typed, asked = since, []
-    for session in _transcripts(folder):
+    for session in _transcripts(*{folder, also or folder}):
         if session.stat().st_mtime < typed:
             break                                 # this one and all older ones ended before the owner last typed
         questions = (asked_in is None or session in asked_in) and not _is_scripted(session)
@@ -452,35 +454,75 @@ def previous_transcripts(config: str, project: str, session_id: str | None) -> I
 def _open_elsewhere(config: Path) -> set[str]:
     """Ids of the sessions running in other processes than the one this was started from, from Claude Code's
     `sessions/<pid>.json`. Our own record is left out: after /clear it may still name the conversation just left."""
-    records = []
-    for path in (config / "sessions").glob("*.json"):
-        try:
-            records.append(json.loads(path.read_text(encoding="utf-8")))
-        except (OSError, ValueError):
-            continue             # being written, or just removed
+    records = [record for _, record in _records(config)]
     processes = _processes() if records else {}
     ours = _ancestors(processes)
     # The name is checked as well: a crashed session leaves its record, and another program may get its pid.
-    return {str(r.get("sessionId")) for r in records if isinstance(r, dict) and r.get("pid") not in ours
+    return {str(r.get("sessionId")) for r in records if r.get("pid") not in ours
             and "claude" in processes.get(r.get("pid"), (0, ""))[1]}
 
 
 def runs_under(config: Path, session_id: str, pid: int | None) -> bool:
     """False when Claude Code's own record says that conversation runs in a process that is not below `pid`: another
     session in the same folder. True when it is below, or no record or process list says."""
-    for path in (config / "sessions").glob("*.json"):
-        try:
-            record = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if isinstance(record, dict) and record.get("sessionId") == session_id:
+    for _, record in _records(config):
+        if record.get("sessionId") == session_id:
             processes, at = _processes(), record.get("pid")
             if at not in processes or pid is None:
                 continue                     # a crashed session's record
-            while at in processes and at != pid:
-                at = processes[at][0]
-            return at == pid
+            return _steps_below(processes, at, pid) is not None
     return True
+
+
+def running_record(config: Path, pid: int) -> Path | None:
+    """Claude Code's `sessions/<pid>.json` for the session running below `pid`, or None. The nearest: a `claude -p`
+    that session starts has a record too. The file stays the same for the whole run, also after /clear. The program's
+    name is checked, as a crashed session leaves its record and another program may get its pid."""
+    records = list(_records(config))
+    processes = _processes() if records else {}
+    steps = ((_steps_below(processes, record.get("pid"), pid), path) for path, record in records
+             if "claude" in processes.get(record.get("pid"), (0, ""))[1])
+    return min(((n, path) for n, path in steps if n is not None), default=(0, None))[1]
+
+
+def conversation_of(record: Path) -> tuple[Path, str] | None:
+    """(transcript, working folder) of the session a `sessions/<pid>.json` names, or None when nothing is written yet.
+    Looked up by id in every project folder: EnterWorktree moves the file to the worktree's folder, ExitWorktree back."""
+    row = _read_record(record)
+    found = _by_id(record.parent.parent, str(row.get("sessionId") or ""))
+    return (found, str(row.get("cwd") or "")) if found else None
+
+
+def _by_id(config: Path, session_id: str) -> Path | None:
+    """The transcript of that id, in whichever project folder it is now."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", session_id):       # it becomes part of a pattern
+        return None
+    return next(iter(_transcripts(config / "projects", name=f"*/{session_id}.jsonl")), None)
+
+
+def _read_record(path: Path) -> dict:
+    """A `sessions/<pid>.json`; {} while it is being written or once it is removed."""
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return record if isinstance(record, dict) else {}
+
+
+def _records(config: Path) -> Iterator[tuple[Path, dict]]:
+    """Claude Code's records of its sessions under this config folder; a crashed one leaves its own behind."""
+    for path in (config / "sessions").glob("*.json"):
+        record = _read_record(path)
+        if record:
+            yield path, record
+
+
+def _steps_below(processes: dict[int, tuple[int, str]], at: object, pid: int | None) -> int | None:
+    """How many parents up from process `at` is `pid` (0: itself), or None when it is not above it."""
+    steps = 0
+    while at in processes and at != pid:
+        at, steps = processes[at][0], steps + 1
+    return steps if at == pid and pid in processes else None
 
 
 def _processes() -> dict[int, tuple[int, str]]:
@@ -516,22 +558,19 @@ def _is_scripted(transcript: Path) -> bool:
     return False
 
 
-def _transcripts(folder: Path) -> list[Path]:
-    """The folder's transcripts, newest first; empty when it cannot be read."""
+def _transcripts(*folders: Path, name: str = "*.jsonl") -> list[Path]:
+    """The folders' transcripts, newest first; empty when they cannot be read."""
     try:
-        return sorted(folder.glob("*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True)
+        return sorted((p for folder in folders for p in folder.glob(name)),
+                      key=lambda p: p.stat().st_mtime, reverse=True)
     except OSError:
         return []
 
 
 def find_transcript(config: str, project: str, session_id: str | None) -> Path | None:
     """The session's transcript under `config`, else the project's newest transcript, else None."""
-    folder = Path(config) / "projects" / project_slug(project)
-    if session_id:
-        path = folder / f"{session_id}.jsonl"
-        if path.is_file():
-            return path
-    return next(iter(_transcripts(folder)), None)
+    return (_by_id(Path(config), session_id or "")
+            or next(iter(_transcripts(Path(config) / "projects" / project_slug(project))), None))
 
 
 def _recent(args: argparse.Namespace) -> int:

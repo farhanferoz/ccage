@@ -102,9 +102,9 @@ setup() {
     [ "$status" -eq 0 ]
     [ -z "$stderr" ]
     # Master's own subdirs are untouched (not turned into symlinks to themselves).
-    [ -d "$master/commands" ] && [ ! -L "$master/commands" ]
-    [ -d "$master/agents"   ] && [ ! -L "$master/agents"   ]
-    [ -d "$master/skills"   ] && [ ! -L "$master/skills"   ]
+    [ -d "$master/commands" ] && [ ! -L "$master/commands" ] || false
+    [ -d "$master/agents"   ] && [ ! -L "$master/agents"   ] || false
+    [ -d "$master/skills"   ] && [ ! -L "$master/skills"   ] || false
 }
 
 @test "re-running share_dirs is idempotent" {

@@ -99,7 +99,7 @@ in_repo() { ( cd "$REPO" && "$@" ); }
     grep -qxF 'MY OWN RESUME' "$REPO/RESUME.md"
     [ -f "$REPO/HISTORY.md" ]
     grep -qxF 'HISTORY.md' "$REPO/.git/info/exclude"
-    ! grep -qxF 'RESUME.md'  "$REPO/.git/info/exclude"
+    ! grep -qxF 'RESUME.md'  "$REPO/.git/info/exclude" || false
 }
 
 # git for the repo under test, with an identity so a commit works in CI.

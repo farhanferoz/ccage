@@ -1010,6 +1010,64 @@ def active_jsonl(sdir, since=None):
     return best
 
 
+class SessionFolder:
+    """This run's conversation file, and the folder Claude Code keeps it in now.
+
+    Not always the one of the folder it was launched in: EnterWorktree moves the file to
+    the worktree's, ExitWorktree back. Reading the launch folder only, the watcher took an
+    older conversation there for the session: it nudged a fresh one at another's 50%, never
+    saw its checkpoint, and left it waiting (tracecraft, 2026-12-21). Claude Code's own
+    record of the running session says which conversation is ours; without one (an older
+    Claude Code) it is the newest in the folder, as before."""
+
+    def __init__(self, cwd, home, pid):
+        self.launch = cwd
+        self.home = home           # <config>/projects/<slug of the launch folder>
+        self.pid = pid
+        self.path = home
+        self.file = None           # our conversation, when the record names it
+        self.cwd = cwd             # the session's own working folder, once it has moved
+        self.record = None
+
+    def refresh(self):
+        """Look again; the last known file while a new conversation has none yet."""
+        if _ccage_typed is None or self.pid is None:
+            return self.path
+        if self.record is None or not self.record.exists():
+            self.record = _ccage_typed.running_record(Path(self.home).parent.parent, self.pid)
+        found = _ccage_typed.conversation_of(self.record) if self.record else None
+        if found:
+            self.file, self.path, self.cwd = str(found[0]), str(found[0].parent), found[1]
+        return self.path
+
+    def transcript(self, since):
+        """Our conversation as of the last refresh. None when it was not written since then,
+        or moved a moment ago: another file of the folder is never taken for it."""
+        if self.file is None:
+            return active_jsonl(self.path, since)
+        try:
+            return self.file if os.path.getmtime(self.file) >= since else None
+        except OSError:
+            return None
+
+    def places(self):
+        """Where the session may write its RESUME.md: the launch folder, and the worktree it
+        is in. Its done marker counts in the launch folder only: another session's in the
+        worktree would close this one."""
+        return [self.launch] if self.path == self.home else [self.launch, self.cwd]
+
+    def resume_mtime(self):
+        return max(resume_mtime(p) for p in self.places())
+
+    def resume_name(self):
+        """RESUME.md, and where it is when the session could not find it: a worktree has none
+        unless it was linked. The name comes first, as readers know our line by its opening
+        (ccage_plan.MACHINE_PREFIXES)."""
+        newest = max(self.places(), key=resume_mtime)
+        return "RESUME.md" if newest == self.cwd or self.path == self.home \
+            else "RESUME.md (at %s)" % os.path.join(newest, "RESUME.md")
+
+
 # ----------------------------------------------------------------------------
 # Reading context occupancy from the transcript
 # ----------------------------------------------------------------------------
@@ -2056,6 +2114,7 @@ class Watcher:
         self.lock = write_lock
         self.cwd = cwd
         self.sdir = sdir
+        self.folder = SessionFolder(cwd, sdir, pid)
         self.log = logf
         self.pid = pid
         # Set by _await_exit when THIS thread reaps the pty child, so run_proxy
@@ -2270,13 +2329,32 @@ class Watcher:
                 text = text()
                 if not text:
                     return False
-            path = active_jsonl(self.sdir, self.start_time)
+            path = self.folder.transcript(self.start_time)
             self.sent = {"text": text, "path": path, "from": os.path.getsize(path) if path else 0,
                          "at": time.time(), "tries": 0}
             self._type(text, **type_kw)
             if type_kw.get("submit", True):
                 self.gate.injected_submit()
             return True
+
+    def _follow_session(self):
+        """Read the conversation where it is now, and keep our place in it: a file that only
+        moved is the same conversation, not one /clear started."""
+        old, new = self.sdir, self.folder.refresh()
+        if new == old:
+            return
+        self.sdir = new
+        self._log("the session's conversation moved from %s to %s — following it"
+                  % (os.path.basename(old), os.path.basename(new)))
+
+        def moved(path):
+            there = os.path.join(new, os.path.basename(path)) if path else None
+            return there if there and not os.path.exists(path) and os.path.exists(there) else path
+        self.nudge_path, self.clear_path, self.last_path = (
+            moved(self.nudge_path), moved(self.clear_path), moved(self.last_path))
+        self.own_transcripts = {Path(moved(str(p))) for p in self.own_transcripts}
+        if self.sent is not None:
+            self.sent["path"] = moved(self.sent["path"])
 
     def _enter_again(self):
         """Submit the line typed last if its Enter was lost.
@@ -2291,7 +2369,7 @@ class Watcher:
         sent = self.sent
         if sent is None or time.time() - sent["at"] < ENTER_AGAIN_S:
             return
-        path = active_jsonl(self.sdir, self.start_time)
+        path = self.folder.transcript(self.start_time)
         if sent["text"].startswith("/") and sent["text"] != "/clear":
             self.sent = None        # /model and its like open a picker and write no row
             return
@@ -2346,7 +2424,7 @@ class Watcher:
             at = _ccage_typed.ended_on(Path(path), self.cfg.sentinel)
         except OSError:
             return False
-        if at is None or at <= self.start_time or abs(at - resume_mtime(self.cwd)) > OWN_CHECKPOINT_WINDOW_S \
+        if at is None or at <= self.start_time or abs(at - self.folder.resume_mtime()) > OWN_CHECKPOINT_WINDOW_S \
                 or not _ccage_typed.runs_under(Path(self._config_dir()), Path(path).stem, self.pid):
             return False
         self.own_clears = [t for t in self.own_clears if time.time() - t < 3600]
@@ -2609,7 +2687,7 @@ class Watcher:
                 or not self.tui_ready.is_set() or self.wf_stage == "floored"
                 or session_done_mtime(self.cwd) > self.start_time):
             return
-        path = active_jsonl(self.sdir, self.start_time)
+        path = self.folder.transcript(self.start_time)
         if not path:
             return
         try:
@@ -2687,7 +2765,7 @@ class Watcher:
     def _had_first_prompt(self):
         if self.cfg.init_prompt or self.gate.enter_at > 0:
             return True
-        path = active_jsonl(self.sdir, self.start_time)
+        path = self.folder.transcript(self.start_time)
         return path is not None and replied_since(path, self.start_time)
 
     def _deliver_say(self):
@@ -3015,7 +3093,7 @@ class Watcher:
         fire; the parameter it needed is gone with it. pre_clear_path is
         required: defaulting it to None made every attempt fail silently for any
         caller that omitted it."""
-        current_path = active_jsonl(self.sdir, self.start_time)
+        current_path = self.folder.transcript(self.start_time)
         return (current_path is not None
                 and pre_clear_path is not None
                 and current_path != pre_clear_path)
@@ -3068,8 +3146,8 @@ class Watcher:
             time.sleep(CLEAR_SETTLE)
             self._clear_settled = True
         return self._inject(Inject.RESUME,
-                            "Resume the task from RESUME.md — continue from the ### Next "
-                            "section. Do not re-do completed work.")
+                            "Resume the task from %s — continue from the ### Next "
+                            "section. Do not re-do completed work." % self.folder.resume_name())
 
     def _new_text_since_nudge(self):
         """Assistant text appended to the pinned nudge-time transcript after the
@@ -3099,7 +3177,7 @@ class Watcher:
 
     def _confirmed(self):
         seen = self.cfg.sentinel in self._new_text_since_nudge()
-        resume_fresh = resume_mtime(self.cwd) > self.nudge_at
+        resume_fresh = self.folder.resume_mtime() > self.nudge_at
         # Sentinel is primary; RESUME freshness corroborates.
         if seen and resume_fresh:
             return True
@@ -3214,7 +3292,7 @@ class Watcher:
             if not fresh:       # read when the transcript grew, and again just before typing
                 try:
                     self.question = _ccage_typed.open_question(
-                        Path(self.sdir), self.own_transcripts, self.start_time)
+                        Path(self.sdir), self.own_transcripts, self.start_time, also=Path(self.folder.home))
                 except OSError as exc:
                     self._log("SUPERVISOR: cannot read whether a question is open: %s" % exc)
                     self.question = None
@@ -3562,7 +3640,8 @@ class Watcher:
         # with a process exit, which resets nothing. This generalises the same
         # guarantee sup_landed_poked gives a fresh landing (see the long note
         # below) to a wait that ends with no landed job at all.
-        if self.sup_wait_prev and not waiting:
+        ended = self.sup_wait_prev and not waiting
+        if ended:
             self._log("SUPERVISOR: declared wait ended — ladder reset")
             self.sup_pokes = 0
             self.sup_acted_at = time.time()
@@ -3601,6 +3680,8 @@ class Watcher:
         state = self._job_state(rec)
         if state == "growing":
             self.sup_landed_poked = False
+            if ended:
+                return      # its last write may be what ended the wait: the next poll tells if it landed
         elif state == "landed" and not self.sup_landed_poked:
             if self._supervisor_poke(idle / 60.0, self._sup_detail(rec)):
                 self._log("SUPERVISOR: a job landed — poked with the path")
@@ -3752,7 +3833,7 @@ class Watcher:
         that wrote the marker has finished" from "it is still running", without
         depending on self.last_growth -- which is only refreshed further down the
         poll body, past the point the done branch returns from."""
-        path = active_jsonl(self.sdir, self.start_time)
+        path = self.folder.transcript(self.start_time)
         if not path:
             return DONE_CLOSE_CEILING
         try:
@@ -3800,6 +3881,7 @@ class Watcher:
                 prompt_late = True
                 self._log("prompt not drawn %.0fs after launch: a start-up screen is probably "
                           "waiting for a key in this session's terminal" % cfg.init_delay)
+            self._follow_session()
             # Every poll refreshes the hold record, whichever branch below `continue`s
             # first (the stand-down CLEARING branch did, and the record went stale).
             self.gate.tick()
@@ -3942,7 +4024,7 @@ class Watcher:
                 # clear was already resolved above -- see that comment.
                 continue
 
-            path = active_jsonl(self.sdir, self.start_time)
+            path = self.folder.transcript(self.start_time)
             if not path:
                 continue
 
@@ -4196,6 +4278,7 @@ class SubagentWatcher:
         # session-kill reuses the existing handle instead of inventing a second
         # mechanism. None => kill_session is a logged no-op.
         self.pid = pid
+        self.folder = SessionFolder(cwd, sdir, pid)
         self._injected_this_tick = False   # rate-limit: one injection per poll
         self.stop = False
         self.start_time = time.time()
@@ -4301,7 +4384,8 @@ class SubagentWatcher:
                 self._log("tick error (ignored): %r" % e)
 
     def _tick(self):
-        parent = active_jsonl(self.sdir, self.start_time)
+        self.sdir = self.folder.refresh()
+        parent = self.folder.transcript(self.start_time)
         # The transcript basename (sans .jsonl) is the session id tokenol and the
         # task-dir lookups key on; empty until the session writes its first file.
         session_id = os.path.splitext(os.path.basename(parent))[0] if parent else ""

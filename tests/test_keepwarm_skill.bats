@@ -134,7 +134,7 @@ probe() { CLAUDE_CONFIG_DIR="$FAKE_CONFIG" run bash "$HELPER" probe "$PROJ"; }
 }
 
 @test "SKILL.md: no attribution trailers" {
-    ! grep -qi 'co-authored-by\|generated with' "$SKILL"
+    ! grep -qi 'co-authored-by\|generated with' "$SKILL" || false
 }
 
 # ---- install / uninstall wiring ------------------------------------------------

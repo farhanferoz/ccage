@@ -96,7 +96,7 @@ setup() {
     run _ccage_resume_estimate_cost_usd "$FIXTURES/empty.jsonl"
     [ "$status" -eq 0 ]
     IFS=$'\t' read -r lo hi _ _ <<< "$output"
-    [ "$lo" = "0.00" ] && [ "$hi" = "0.00" ]
+    [ "$lo" = "0.00" ] && [ "$hi" = "0.00" ] || false
 }
 
 # ===== threshold gating =====

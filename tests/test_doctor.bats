@@ -187,7 +187,7 @@ has_cmd() {
     local cage; cage=$(mkcage proj13 "$BATS_TEST_TMPDIR/repo13")
     CCAGE_NO_AUTOLOAD=1 run "$CCAGE" doctor
     [ "$status" -eq 0 ]
-    ! has_cmd "$cage/settings.json" SessionStart "$AUTOLOAD_CMD"
+    ! has_cmd "$cage/settings.json" SessionStart "$AUTOLOAD_CMD" || false
     has_cmd "$cage/settings.json" PostToolUse "$BUDGET_CMD"
 }
 
@@ -221,8 +221,8 @@ PY
     run "$CCAGE" doctor --unseed
     [ "$status" -eq 0 ]
     [[ "$output" == *"unseeded hooks"* ]]
-    ! has_cmd "$cage/settings.json" SessionStart "$AUTOLOAD_CMD"
-    ! has_cmd "$cage/settings.json" PostToolUse  "$BUDGET_CMD"
+    ! has_cmd "$cage/settings.json" SessionStart "$AUTOLOAD_CMD" || false
+    ! has_cmd "$cage/settings.json" PostToolUse  "$BUDGET_CMD" || false
     has_cmd "$cage/settings.json" SessionStart "echo foreign"
     [ "$(jq -r '.statusLine.command' "$cage/settings.json")" = "my-statusline" ]
     # Every chunk entry goes too — see the drift test below for why this is the

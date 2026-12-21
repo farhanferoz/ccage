@@ -51,17 +51,17 @@ check_session() {
     launch bash auth status
     launch bash --model x -p hello
     launch bash remote-control
-    ! grep -q '^ccage' "$CALLS"
+    ! grep -q '^ccage' "$CALLS" || false
 }
 
 @test "a project that is off is launched as it was" {
     OFF=1 launch bash --model x
     grep -qx "claude --model x" "$CALLS"
-    ! grep -q resume "$CALLS"
+    ! grep -q resume "$CALLS" || false
 }
 
 @test "without CCAGE_REMOTE=1 nothing is called" {
     REMOTE= launch bash --model x
     grep -qx "claude --model x" "$CALLS"
-    ! grep -q '^ccage' "$CALLS"
+    ! grep -q '^ccage' "$CALLS" || false
 }

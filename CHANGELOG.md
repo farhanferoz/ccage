@@ -4,6 +4,16 @@ All notable changes to ccage. Format follows [Keep a Changelog](https://keepacha
 
 ## [Unreleased]
 
+## [0.35.1] — 2026-12-21
+
+Patch: a session that works in a git worktree is still checkpointed, cleared and resumed.
+
+### Fixed
+
+- **`ccage-auto` follows a session into a worktree.** When a session enters a worktree, Claude Code moves its conversation file to another project folder, and back when it leaves. `ccage-auto` read only the folder the session was launched in, so it took an older conversation there for the current one: a session cleared two minutes earlier was told it was at 50%, and when it then checkpointed nobody saw it, so it waited until you noticed. `ccage-auto` now asks Claude Code's own record which conversation is running and reads that one, wherever it is and whatever else is written beside it. A `RESUME.md` written in the worktree counts too, and a session whose worktree has none is told where the project's is. The stuck-worker watcher follows as well. Not changed: `ccage-auto --status` shows the launch folder, and a done marker counts only there.
+- **One message, not two, when a watched job finishes.** If a job wrote its last line just as its `ccage-watch` ended, an idle session got a general reminder and a poll later the one that names the job. Only the second is sent now.
+- **87 checks in the shell tests could never fail** (`! command`, or `[ a ] && [ b ]`, before a test's last line). They can now, and a test refuses new ones. The second fix above is what they had hidden.
+
 ## [0.35.0] — 2026-12-21
 
 Minor: a question you have not answered for half an hour no longer stops the work.

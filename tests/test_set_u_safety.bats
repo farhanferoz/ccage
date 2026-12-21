@@ -53,3 +53,17 @@ teardown() {
     [ "$status" -eq 0 ]
     [[ "$stderr" != *"unbound"* ]]
 }
+
+# Under `set -e` a failing `! cmd`, or a false first half of `[ a ] && [ b ]`, does not end a test
+# unless it is the last line, so the check can never fail. Written `... || false`, it can.
+# (Found 2026-12-21: 87 such lines.)
+@test "no check in the bats files is written in a form that cannot fail" {
+    run awk '
+        { line = held $0; held = "" }
+        line ~ /\\$/ { sub(/\\$/, " ", line); held = line; next }
+        line ~ /^[ \t]+(! |\[.*\][ \t]+&&[ \t]+(\[|!|grep))/ && line !~ /\|\| false/ && line !~ /return/ {
+            print FILENAME ":" FNR ": add || false: " line; bad = 1 }
+        END { exit bad }' "$BATS_TEST_DIRNAME"/*.bats
+    echo "$output"
+    [ "$status" -eq 0 ]
+}

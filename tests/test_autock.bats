@@ -741,8 +741,8 @@ drive() {
     unset FAKE_TOKENS FAKE_DEADLINE
     [ "$status" -eq 0 ]
     grep -q "reached the re-nudge line (25%)" "$CAGE/ccage-autock.log"
-    ! grep -q "HARD threshold" "$CAGE/ccage-autock.log"   # never escalated -- occupancy stayed under hard
-    ! cap_has "b'\x1b'"                                    # re-nudge never interrupts
+    ! grep -q "HARD threshold" "$CAGE/ccage-autock.log" || false   # never escalated -- occupancy stayed under hard
+    ! cap_has "b'\x1b'" || false                                    # re-nudge never interrupts
 }
 
 @test "NUDGED state cancels rather than re-nudges when occupancy drops below soft mid-cycle" {
@@ -754,8 +754,8 @@ drive() {
     [ "$status" -eq 0 ]
     cap_has "b'auto-checkpoint'"                          # nudged once, at the old high pct
     grep -q "cancelling nudge cycle; back to NORMAL" "$CAGE/ccage-autock.log"
-    ! cap_has "b'/clear'"                                 # never auto-cleared
-    ! grep -q "HARD threshold" "$CAGE/ccage-autock.log"   # never hard-escalated
+    ! cap_has "b'/clear'" || false                                 # never auto-cleared
+    ! grep -q "HARD threshold" "$CAGE/ccage-autock.log" || false   # never hard-escalated
 }
 
 @test "silent-stall watchdog re-nudges a quiet NUDGED session, then logs instead of nagging" {
@@ -775,8 +775,8 @@ drive() {
     grep -q "silent stall persists" "$CAGE/ccage-autock.log"
     # typed exactly once, not per poll (the "persists" path must not re-type)
     python3 -c "import sys; sys.exit(0 if open('$CAP','rb').read().count(b'quiet for') == 1 else 1)"
-    ! cap_has "b'\x1b'"                                    # never interrupts
-    ! grep -q "HARD threshold" "$CAGE/ccage-autock.log"    # occupancy never reached hard
+    ! cap_has "b'\x1b'" || false                                    # never interrupts
+    ! grep -q "HARD threshold" "$CAGE/ccage-autock.log" || false    # occupancy never reached hard
 }
 
 @test "a confirmed checkpoint still clears when a live --set raises soft above the current occupancy" {
@@ -792,7 +792,7 @@ drive() {
     grep -q "control update: soft=50%" "$CAGE/ccage-autock.log"   # the raise landed
     grep -q "checkpoint confirmed" "$CAGE/ccage-autock.log"
     cap_has "b'/clear'"                                    # ...and the clear followed
-    ! grep -q "cancelling nudge cycle" "$CAGE/ccage-autock.log"
+    ! grep -q "cancelling nudge cycle" "$CAGE/ccage-autock.log" || false
 }
 
 @test "self-triggers off own occupancy: checkpoint -> /clear -> resume" {
@@ -883,8 +883,8 @@ PY
     cap_has "b'auto-checkpoint'"                    # soft nudge fired first
     [ -f "$REPO/.ccage-session-done" ]              # marker was written
     grep -q "standing down" "$CAGE/ccage-autock.log"
-    ! cap_has "b'/clear'"                           # stood down before clearing
-    ! cap_has "b'Resume the task from RESUME.md'"   # ...and before resuming
+    ! cap_has "b'/clear'" || false                           # stood down before clearing
+    ! cap_has "b'Resume the task from RESUME.md'" || false   # ...and before resuming
     cap_has "b'/exit'"                              # closed claude session
 }
 
@@ -898,8 +898,8 @@ PY
     [ "$status" -eq 0 ]
     cap_has "b'auto-checkpoint'"                    # the watcher is running and typing
     [ -f "$REPO/.ccage-session-done" ]
-    ! cap_has "b'/exit'"
-    ! grep -q "session marked done" "$CAGE/ccage-autock.log"
+    ! cap_has "b'/exit'" || false
+    ! grep -q "session marked done" "$CAGE/ccage-autock.log" || false
 }
 
 @test "a --final completion marker with --no-exit-on-done does not type /exit" {
@@ -907,7 +907,7 @@ PY
     [ "$status" -eq 0 ]
     [ -f "$REPO/.ccage-session-done" ]
     grep -q "standing down; no more nudges/clears" "$CAGE/ccage-autock.log"
-    ! cap_has "b'/exit'"
+    ! cap_has "b'/exit'" || false
 }
 
 @test "a PAUSE arriving MID-CLEAR still resumes — pause stops new clears, not one in flight" {
@@ -962,7 +962,7 @@ PY
     drive done_mid_clear "--soft 10 --hard 90 --poll 1"
     [ "$status" -eq 0 ]
     cap_has "b'/clear'"
-    ! cap_has "b'Resume the task from RESUME.md'"
+    ! cap_has "b'Resume the task from RESUME.md'" || false
     grep -q "abandoning the clear cycle" "$CAGE/ccage-autock.log"
     cap_has "b'/exit'"
 }
@@ -1003,7 +1003,7 @@ PY
     unset FAKE_DEADLINE
     [ "$status" -eq 0 ]
     cap_has "b'/clear'"                              # it did try
-    ! cap_has "b'Resume the task from RESUME.md'"    # ...and did not resume blind
+    ! cap_has "b'Resume the task from RESUME.md'" || false    # ...and did not resume blind
     grep -q "NOT typing the resume prompt" "$CAGE/ccage-autock.log"
     grep -q "back to NORMAL" "$CAGE/ccage-autock.log"
 }
@@ -1051,7 +1051,7 @@ PY
     # returns and the interpreter tears the thread down — any log line written
     # AFTER the wait races that teardown and usually loses. Measured: the run
     # ends in ~13s having logged the SIGHUP line and nothing after it.
-    ! grep -q "still alive after SIGHUP" "$CAGE/ccage-autock.log"
+    ! grep -q "still alive after SIGHUP" "$CAGE/ccage-autock.log" || false
     # It returned on the signal, not by the stub timing out at 90s.
     [ "$elapsed" -lt 60 ]
     # ...and it died of SIGHUP (1), not SIGKILL (9): run_proxy returns
@@ -1175,7 +1175,7 @@ conf() { ( cd "$REPO" && "$AUTO" "$@" ); }
     run bash -c "cd '$REPO' && '$AUTO' --set soft=85 2>&1"
     [[ "$output" == *"derived hard backstop hit the 100% cap"* ]]
     grep -q '^soft=85$' "$REPO/.ccage-autock.conf"
-    ! grep -q '^hard=' "$REPO/.ccage-autock.conf"   # derived, not persisted -- stays dynamic
+    ! grep -q '^hard=' "$REPO/.ccage-autock.conf" || false   # derived, not persisted -- stays dynamic
     run status
     [[ "$output" == *"effective    : 85% / 100% (re-nudge 95%)"* ]]
 }
@@ -1603,7 +1603,7 @@ PY
         FAKE_SDIR='$SDIR' FAKE_CAPTURE='$CAP' FAKE_MODE=hard FAKE_DEADLINE=4 \
         '$AUTO' --soft 10 --hard 20 --poll 1 </dev/null"
     [ "$status" -eq 0 ]
-    ! cap_has "b'auto-checkpoint'"                 # paused -> nothing typed
+    ! cap_has "b'auto-checkpoint'" || false                 # paused -> nothing typed
     grep -q "paused=True" "$CAGE/ccage-autock.log"
 }
 
@@ -1623,7 +1623,7 @@ PY
         '$AUTO' --soft 90 --poll 1 </dev/null"
     [ "$status" -eq 0 ]
     cap_has "b'KICKOFF_MARKER'"                    # task prompt was typed in
-    ! grep -q "soft threshold hit" "$CAGE/ccage-autock.log" 2>/dev/null
+    ! grep -q "soft threshold hit" "$CAGE/ccage-autock.log" 2>/dev/null || false
 }
 
 # 2026-12-18: the Claude in Chrome introduction waited for Enter past the old scan
@@ -1848,7 +1848,7 @@ PY
     # The breaker's nudge bytes reached the child's pty, carrying the vouch grammar.
     cap_has "b'ccage circuit-breaker'"
     cap_has "b'CCB-VOUCH agent=cb-stuck'"
-    ! cap_has "b'auto-checkpoint'"                       # context watcher stayed idle
+    ! cap_has "b'auto-checkpoint'" || false                       # context watcher stayed idle
     grep -q "\[ccb\] injected nudge" "$CAGE/ccage-autock.log"
     # Ledger telemetry: the alert + nudge for this teammate are recorded.
     grep -q '"event": "nudge"' "$LEDGER"
@@ -1869,9 +1869,9 @@ PY
         CCB_LEDGER='$LEDGER' \
         '$AUTO' --soft 90 --hard 95 --poll 1 </dev/null"
     [ "$status" -eq 0 ]
-    ! cap_has "b'ccage circuit-breaker'"                 # observe = alert-only, no pty write
+    ! cap_has "b'ccage circuit-breaker'" || false                 # observe = alert-only, no pty write
     grep -q '"event": "alert"' "$LEDGER"                 # but the alert IS recorded
-    ! grep -q '"event": "nudge"' "$LEDGER"
+    ! grep -q '"event": "nudge"' "$LEDGER" || false
 }
 
 # --- keep-warm: one typed turn per quiet interval keeps the prompt cache alive ---
@@ -1903,7 +1903,7 @@ PY
         CCAGE_AUTOCK_KEEPWARM_INTERVAL_S
     [ "$status" -eq 0 ]
     grep -q 'control update: keep-warm off' "$CAGE/ccage-autock.log"
-    ! cap_has "b'[keep-warm]'"
+    ! cap_has "b'[keep-warm]'" || false
 }
 
 @test "keep-warm: keystrokes the user has not submitted hold the ping back (stdin is tracked end to end)" {
@@ -1918,7 +1918,7 @@ PY
         CCAGE_AUTOCK_KEEPWARM_INTERVAL_S
     [ "$status" -eq 0 ]
     grep -q 'keep-warm skipped: unsent keystrokes' "$CAGE/ccage-autock.log"
-    ! cap_has "b'[keep-warm]'"
+    ! cap_has "b'[keep-warm]'" || false
 }
 
 @test "keep-warm: a five-minute cache tier is skipped with the reason logged, never pinged" {
@@ -1929,7 +1929,7 @@ PY
     unset FAKE_TOKENS FAKE_DEADLINE FAKE_CACHE_TIER FAKE_PRINT_READY \
         CCAGE_AUTOCK_KEEPWARM_INTERVAL_S FAKE_EXIT_ON_LOG
     [ "$status" -eq 0 ]
-    ! cap_has "b'[keep-warm]'"
+    ! cap_has "b'[keep-warm]'" || false
 }
 
 @test "--say end to end: a draft after the first prompt holds the message and says why, Enter delivers it, and the hold record leaves with the watcher" {
@@ -1941,7 +1941,7 @@ PY
     drive idle "--poll 1 --no-keepwarm"
     [ "$status" -eq 0 ]
     grep -q 'hold: say waits (draft)' "$CAGE/ccage-autock.log"
-    ! cap_has "b'check the registry'"
+    ! cap_has "b'check the registry'" || false
     [ -e "$REPO/.ccage-say" ]                           # still queued, not lost
     [ ! -e "$REPO/.ccage-hold" ]                        # the record does not outlive its watcher
     # The same message with the draft sent: typed, and no hold.
@@ -2809,7 +2809,7 @@ PLAN
     drive idle "--poll 1"
     unset FAKE_TOKENS FAKE_DEADLINE CCAGE_AUTOCK_SUPERVISOR_IDLE
     [ "$status" -eq 0 ]
-    ! cap_has "b'[supervisor]'"
+    ! cap_has "b'[supervisor]'" || false
 }
 
 @test "supervisor: pokes exactly once after the idle window, and never again" {
@@ -2829,7 +2829,7 @@ PLAN
     drive idle "--poll 1"
     unset FAKE_TOKENS FAKE_DEADLINE CCAGE_AUTOCK_SUPERVISOR_IDLE
     [ "$status" -eq 0 ]
-    ! cap_has "b'[supervisor]'"
+    ! cap_has "b'[supervisor]'" || false
 }
 
 @test "supervisor: ladder escalates once, and opens the circuit rather than nag when nothing confirms" {
@@ -2852,8 +2852,8 @@ PLAN
     grep -q "still idle after the poke" "$CAGE/ccage-autock.log"
     grep -q "no confirmation or activity after the escalation" "$CAGE/ccage-autock.log"
     grep -q "circuit open" "$CAGE/ccage-autock.log"
-    ! grep -q "cancelling nudge cycle" "$CAGE/ccage-autock.log"  # never the below-soft trap
-    ! cap_has "b'/clear'"                                        # never confirmed, so never cleared
+    ! grep -q "cancelling nudge cycle" "$CAGE/ccage-autock.log" || false  # never the below-soft trap
+    ! cap_has "b'/clear'" || false                                        # never confirmed, so never cleared
     # armed exactly once -- not re-typed while NUDGED
     python3 -c "import sys; sys.exit(0 if open('$CAP','rb').read().count(b'auto-checkpoint') == 1 else 1)"
 }
@@ -2897,10 +2897,10 @@ PLAN
     grep -q "standing down without clearing" "$CAGE/ccage-autock.log"
     # The invariant, stated as an assertion: no /clear was typed, so there is no
     # cleared-but-uninstructed session to strand. Neither half may appear.
-    ! cap_has "b'/clear'"
-    ! cap_has "b'Resume the task from RESUME.md'"
-    ! grep -q "cancelling nudge cycle" "$CAGE/ccage-autock.log"
-    ! grep -q "circuit open" "$CAGE/ccage-autock.log"
+    ! cap_has "b'/clear'" || false
+    ! cap_has "b'Resume the task from RESUME.md'" || false
+    ! grep -q "cancelling nudge cycle" "$CAGE/ccage-autock.log" || false
+    ! grep -q "circuit open" "$CAGE/ccage-autock.log" || false
 }
 
 @test "supervisor: a confirmed escalation DOES clear and resume with --no-exit-on-done" {
@@ -2987,7 +2987,7 @@ PY
     unset FAKE_TOKENS FAKE_DEADLINE CCAGE_AUTOCK_SUPERVISOR_IDLE
     kill "$writer" 2>/dev/null || true; wait "$writer" 2>/dev/null || true
     [ "$status" -eq 0 ]
-    ! cap_has "b'[supervisor]'"
+    ! cap_has "b'[supervisor]'" || false
 }
 
 @test "supervisor: jobs growing with NO watcher armed get one poke" {
@@ -3068,7 +3068,7 @@ PY
     # sup_acted_at is NEVER touched while growing+armed (that branch returns
     # before _supervisor_poke is ever called), so a generic poke never fires --
     # this is the "stale/zero timer" case the fix must not mis-handle.
-    ! grep -q "SUPERVISOR: idle .* — poking once" "$CAGE/ccage-autock.log"
+    ! grep -q "SUPERVISOR: idle .* — poking once" "$CAGE/ccage-autock.log" || false
     grep -q "a job landed" "$CAGE/ccage-autock.log"
     cap_has "b'longwait.log'"
     grep -q "still idle after the poke" "$CAGE/ccage-autock.log"
@@ -3175,7 +3175,7 @@ PY
     # session, and the resume prompt now waits for a rotation on a LATER poll
     # than the marker's own stand-down -- so a /clear typed here could only ever
     # be abandoned. See the escalation test above for the full reasoning.
-    ! cap_has "b'/clear'"
+    ! cap_has "b'/clear'" || false
 }
 
 @test "supervisor: no done marker while a job is present at confirmation" {
@@ -3263,7 +3263,7 @@ PY
     drive idle "--poll 1"
     unset FAKE_TOKENS FAKE_DEADLINE CCAGE_AUTOCK_SUPERVISOR_IDLE
     [ "$status" -eq 0 ]
-    ! cap_has "b'[supervisor]'"
+    ! cap_has "b'[supervisor]'" || false
 }
 
 @test "supervisor: a lapsed hold stops silencing anything" {
@@ -3306,8 +3306,8 @@ PY
     drive idle "--poll 1"
     unset FAKE_TOKENS FAKE_DEADLINE CCAGE_AUTOCK_SUPERVISOR_IDLE
     [ "$status" -eq 0 ]
-    ! grep -q "the user answered" "$CAGE/ccage-autock.log"
-    ! cap_has "b'[supervisor]'"
+    ! grep -q "the user answered" "$CAGE/ccage-autock.log" || false
+    ! cap_has "b'[supervisor]'" || false
     [ -f "$CAGE/watch/hold1.json" ]
 }
 

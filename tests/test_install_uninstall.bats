@@ -35,9 +35,9 @@ setup() {
         printf '=== original ===\n%s\n=== after roundtrip (raw) ===\n' "$original"; cat "$rc"; false
     }
     # marker comment, source loop, rcd .sh files all gone; pre-content kept
-    ! grep -q 'Added by ccage installer' "$rc"
-    ! grep -q 'for f in.*\.sh' "$rc"
-    ! grep -q "$FAKE_HOME/.bashrc.d" "$rc"
+    ! grep -q 'Added by ccage installer' "$rc" || false
+    ! grep -q 'for f in.*\.sh' "$rc" || false
+    ! grep -q "$FAKE_HOME/.bashrc.d" "$rc" || false
     [ ! -f "$FAKE_HOME/.bashrc.d/claude-isolation.sh" ]
     [ ! -f "$FAKE_HOME/.bashrc.d/claude-ccusage.sh" ]
     grep -qx '# user pre-content' "$rc"
@@ -88,7 +88,7 @@ setup() {
 @test "install_file: keeps a copy changed by hand since the last install, names it and fails; backs up an unrecorded one" {
     HOME="$FAKE_HOME" "$REPO_ROOT/install.sh" --shell bash --prefix "$FAKE_HOME/.local" >/dev/null
     # Fresh install: no target existed beforehand, so no backup should appear.
-    ! ls "$FAKE_HOME/.bashrc.d"/claude-isolation.sh.pre-update-* >/dev/null 2>&1
+    ! ls "$FAKE_HOME/.bashrc.d"/claude-isolation.sh.pre-update-* >/dev/null 2>&1 || false
 
     # Changed by hand after it was installed (2026-12-17: an in-place hook fix lost to a reinstall): kept as it
     # is, the rest still installed, and the run fails naming the file and where the change belongs.
@@ -98,7 +98,7 @@ setup() {
     grep -qx '# locally modified' "$FAKE_HOME/.bashrc.d/claude-isolation.sh"
     [[ "$output" == *"carry the change into "*"/share/claude-isolation.sh"* ]]
     [ -f "$FAKE_HOME/.local/bin/ccage" ]
-    ! ls "$FAKE_HOME/.bashrc.d"/claude-isolation.sh.pre-update-* >/dev/null 2>&1
+    ! ls "$FAKE_HOME/.bashrc.d"/claude-isolation.sh.pre-update-* >/dev/null 2>&1 || false
 
     # A copy with no record (installed before the list existed) is backed up and replaced, as before.
     rm "$FAKE_HOME/.local/state/ccage/installed.cksum"
@@ -209,7 +209,7 @@ setup() {
     cmp "$REPO_ROOT/plugin/skills/checkpoint/SKILL.md" "$FAKE_HOME/.claude/skills/checkpoint/SKILL.md"
     cmp "$REPO_ROOT/plugin/skills/keepwarm/SKILL.md"   "$FAKE_HOME/.claude/skills/keepwarm/SKILL.md"
     cmp "$REPO_ROOT/plugin/hooks/session_doc_chunk.sh" "$FAKE_HOME/.claude/hooks/session_doc_chunk.sh"
-    [ ! -e "$REPO_ROOT/share/skills/checkpoint" ] && [ ! -e "$REPO_ROOT/share/skills/keepwarm" ]
+    [ ! -e "$REPO_ROOT/share/skills/checkpoint" ] && [ ! -e "$REPO_ROOT/share/skills/keepwarm" ] || false
 }
 
 @test "install: CLAUDE.md anchor appended once and idempotent on re-run" {
@@ -228,7 +228,7 @@ setup() {
     # the user's own section replaces the anchor: it is not put back
     printf '%s\n' '# rules' '## Session continuity (ccage)' '- my wording' > "$FAKE_HOME/.claude/CLAUDE.md"
     HOME="$FAKE_HOME" "$REPO_ROOT/install.sh" --shell bash --prefix "$FAKE_HOME/.local" >/dev/null
-    ! grep -q 'ccage:session-docs:start' "$FAKE_HOME/.claude/CLAUDE.md"
+    ! grep -q 'ccage:session-docs:start' "$FAKE_HOME/.claude/CLAUDE.md" || false
 }
 
 @test "install --no-session-docs: hooks, skill, anchor all skipped" {
@@ -259,7 +259,7 @@ setup() {
     [ ! -e "$FAKE_HOME/.claude/hooks/lib/plan_docs.sh" ]
     [ ! -d "$FAKE_HOME/.claude/hooks/lib" ]
     [ ! -e "$FAKE_HOME/.claude/skills/checkpoint/SKILL.md" ]
-    ! grep -q 'ccage:session-docs:start' "$FAKE_HOME/.claude/CLAUDE.md"
+    ! grep -q 'ccage:session-docs:start' "$FAKE_HOME/.claude/CLAUDE.md" || false
     grep -qx '# keep me' "$FAKE_HOME/.claude/CLAUDE.md"
 }
 
@@ -296,7 +296,7 @@ setup() {
     grep -q 'ccage:session-docs:start' "$FAKE_HOME/dotfiles/CLAUDE.md"   # anchor hit the target
     HOME="$FAKE_HOME" "$REPO_ROOT/uninstall.sh" --shell bash --prefix "$FAKE_HOME/.local" >/dev/null
     [ -L "$FAKE_HOME/.claude/CLAUDE.md" ]                                 # link preserved
-    ! grep -q 'ccage:session-docs:start' "$FAKE_HOME/dotfiles/CLAUDE.md"  # anchor stripped from target
+    ! grep -q 'ccage:session-docs:start' "$FAKE_HOME/dotfiles/CLAUDE.md" || false  # anchor stripped from target
     grep -qx '# real claude md' "$FAKE_HOME/dotfiles/CLAUDE.md"
 }
 
@@ -326,8 +326,8 @@ setup() {
         "$REPO_ROOT/uninstall.sh" --shell bash --prefix "$FAKE_HOME/.local" >/dev/null
 
     ! jq -e '[.hooks.SessionStart[]?.hooks[]?.command] | any(test("resume_autoload.sh"))' \
-        "$cage/settings.json" >/dev/null
-    ! jq -e '.hooks.PostToolUse' "$cage/settings.json" >/dev/null 2>&1
+        "$cage/settings.json" >/dev/null || false
+    ! jq -e '.hooks.PostToolUse' "$cage/settings.json" >/dev/null 2>&1 || false
     jq -e '[.hooks.SessionStart[]?.hooks[]?.command] | any(. == "echo foreign")' \
         "$cage/settings.json" >/dev/null
     [ "$(jq -r '.statusLine.command' "$cage/settings.json")" = "my-statusline" ]

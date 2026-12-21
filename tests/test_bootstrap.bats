@@ -101,5 +101,5 @@ PY_CHECK
     # No crash; file exists unchanged (no flag added).
     [ -f "$dir/.claude.json" ]
     grep -q '"otherKey"' "$dir/.claude.json"
-    ! grep -q '"hasCompletedOnboarding"' "$dir/.claude.json"
+    ! grep -q '"hasCompletedOnboarding"' "$dir/.claude.json" || false
 }

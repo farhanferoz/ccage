@@ -69,9 +69,9 @@ joined() { printf '%s ' ${_ccage_extra_args[@]+"${_ccage_extra_args[@]}"}; }
     command -v zsh >/dev/null 2>&1 || skip "zsh not installed"
     mkdir -p "$PLUG/emptyz"
     run zsh -c "source '$LIB'; CCAGE_PLUGINS_FROM='$PLUG/emptyz'; _ccage_extra_args=(); _ccage_collect_plugin_dirs; printf 'rc=%s count=%s\n' \"\$?\" \"\${#_ccage_extra_args[@]}\""
-    [ "$status" -eq 0 ] && [[ "$output" == *"rc=0 count=0"* ]]
+    [ "$status" -eq 0 ] && [[ "$output" == *"rc=0 count=0"* ]] || false
     make_plugin "$PLUG/za"
     make_plugin "$PLUG/zb"
     run zsh -c "source '$LIB'; CCAGE_PLUGINS_FROM='$PLUG'; _ccage_extra_args=(); _ccage_collect_plugin_dirs; printf 'count=%s\n' \"\${#_ccage_extra_args[@]}\""
-    [ "$status" -eq 0 ] && [[ "$output" == *"count=4"* ]]
+    [ "$status" -eq 0 ] && [[ "$output" == *"count=4"* ]] || false
 }

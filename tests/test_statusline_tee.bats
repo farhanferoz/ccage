@@ -227,7 +227,7 @@ JSON
     run bash -c "CLAUDE_CONFIG_DIR='$BATS_TEST_TMPDIR' bash '$TEE_SRC' < '$INPUT'"   # tee-only: no real status line
     [[ "$output" == *"ccage: say held 50 min (draft)"* ]]
     run bash -c "CLAUDE_CONFIG_DIR='$BATS_TEST_TMPDIR' bash '$TEE_SRC' 'true' < '$INPUT'"   # a real line that prints nothing
-    [[ "$output" == *"(draft)"* ]] && [[ "$output" != *" | "* ]]
+    [[ "$output" == *"(draft)"* ]] && [[ "$output" != *" | "* ]] || false
     write_rec 0 "ccage: say held 50 min (draft)" 30            # pid 0 would mean the process group
     run_tee
     [ "$output" = "real-status" ]

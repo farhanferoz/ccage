@@ -70,13 +70,13 @@ setup() {
 @test "CCAGE_KEEP_ATTRIBUTION=1: child claude does not see CLAUDE_CODE_ATTRIBUTION_HEADER" {
     CCAGE_KEEP_ATTRIBUTION=1
     claude 2>/dev/null || true
-    ! grep -q '^CLAUDE_CODE_ATTRIBUTION_HEADER=' "$CHILD_ENV"
+    ! grep -q '^CLAUDE_CODE_ATTRIBUTION_HEADER=' "$CHILD_ENV" || false
 }
 
 @test "CCAGE_KEEP_AUTOUPDATER=1: child claude does not see DISABLE_AUTOUPDATER" {
     CCAGE_KEEP_AUTOUPDATER=1
     claude 2>/dev/null || true
-    ! grep -q '^DISABLE_AUTOUPDATER=' "$CHILD_ENV"
+    ! grep -q '^DISABLE_AUTOUPDATER=' "$CHILD_ENV" || false
 }
 
 @test "CCAGE_DISABLE=1: pure pass-through, no ccage env vars set in shell or child" {
@@ -85,7 +85,7 @@ setup() {
     [ -z "${CLAUDE_CODE_ATTRIBUTION_HEADER+x}" ]
     [ -z "${DISABLE_AUTOUPDATER+x}" ]
     [ -z "${CLAUDE_CONFIG_DIR+x}" ]
-    ! grep -q '^CLAUDE_CODE_ATTRIBUTION_HEADER=' "$CHILD_ENV"
+    ! grep -q '^CLAUDE_CODE_ATTRIBUTION_HEADER=' "$CHILD_ENV" || false
 }
 
 # --- pre-exec hook: exports are scoped to the launch, not to the shell ---

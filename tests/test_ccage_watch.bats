@@ -290,7 +290,7 @@ specs() { ls "$CLAUDE_CONFIG_DIR"/watch/*.json 2>/dev/null | wc -l | tr -d ' '; 
     [ "$status" -eq 0 ]
     [[ "$output" == *"HELD"* ]]
     [[ "$output" != *"DIED"* ]]
-    ! grep -q "WATCH DIED" RESUME.md
+    ! grep -q "WATCH DIED" RESUME.md || false
     # and the question is still on disk, so the next session start still sees it
     [ "$(find "$CLAUDE_CONFIG_DIR/watch" -name '*.json' | wc -l)" -eq 1 ]
 }
