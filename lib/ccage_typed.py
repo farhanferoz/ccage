@@ -39,7 +39,8 @@ Prints the owner's messages that the project's previous sessions never saved: th
 of the RESUME file, in the newest session that made one or any after it. Nothing when there are none. CCAGE_UNSAVED_MESSAGES caps how many
 are shown (default 3, 0 = off). Exit 0, or 4 when the transcript cannot be read.
 
-`worker_meta()` is the one lookup of a worker's name, for the Stop guard and lib/subagent_watch.py.
+`open_question()` finds the question the owner has not answered: past CCAGE_QUESTION_AWAY_S they count as away, for
+~/.claude/hooks/open_item_guard.sh and ccage-auto's supervisor. `worker_meta()` is the one lookup of a worker's name, for the Stop guard and lib/subagent_watch.py.
 
 Dependencies: standard library and ccage_plan (installed beside this file, or in lib/).
 """
@@ -55,7 +56,7 @@ import re
 import subprocess
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Container, Iterator
 from pathlib import Path
 
 try:
@@ -67,6 +68,11 @@ ATTENDED_WINDOW_ENV = "CCAGE_STOPGUARD_ATTENDED_WINDOW_S"
 DEFAULT_ATTENDED_WINDOW_S = 900.0        # seconds after the owner last typed that the session counts as attended
 INJECTION_TOLERANCE_ENV = "CCAGE_AUTOCK_INJECTION_TOLERANCE_S"
 DEFAULT_INJECTION_TOLERANCE_S = 30.0     # kept equal to the copies in bin/ccage-auto and stop_continuation_guard.sh
+QUESTION_AWAY_ENV = "CCAGE_QUESTION_AWAY_S"
+# Seconds a question to the owner may stand unanswered before they count as away; 0 = never. The owner's own number
+# (2026-12-21: "maybe half an hour, you should assume that I'm away"). Of a month's 3,280 questions 155 stood longer,
+# and about 40 of those were then answered directly.
+DEFAULT_QUESTION_AWAY_S = 1800.0
 READ_CHUNK_BYTES = 256 * 1024            # I/O granularity of the backward read; changes no result
 REORDER_ENV = "CCAGE_TYPED_REORDER_S"
 # How far a row's stamp may lag rows appended before it. Rows are NOT appended in time order: across
@@ -91,6 +97,19 @@ DEFAULT_UNSAVED_SHOWN = 3.0
 UNSAVED_SESSIONS = 5                     # how far back to look for one that saved; bounds the time of a session start
 UNSAVED_CHARS = 300                      # of one message: enough to recognise it, the transcript has the rest
 _FILE_TOOLS = ("Edit", "Write", "MultiEdit")
+
+
+# What of a reply speaks to the owner, for this file and ~/.claude/hooks/open_item_guard.sh.
+FENCE = re.compile(r"```.*?```", re.DOTALL)
+INLINE = re.compile(r"`[^`\n]*`")
+PARAGRAPH = re.compile(r"\n\s*\n")
+# A paragraph that names a guard is about the guard (it quotes the phrases it matches), not a reported item.
+GUARD_TALK = re.compile(r"\w+_guard\b|\bstop[- ](?:hook|check|guard)s?\b", re.IGNORECASE)
+# A sentence that puts something to the owner; a heading's or a table's own question is not one.
+ASKS_OWNER = re.compile(
+    r"[^.?!\n]*\b(?:you|your|shall|should|may|can (?:i|we)|do (?:i|we)|want me)\b(?:[^.?!\n]|\.\w)*\?"
+    r"|\bplease confirm\b|\blet me know\b", re.IGNORECASE)
+SPOKEN = re.compile(r'"[^"\n]*"|\u201c[^\u201d\n]*\u201d')  # somebody's words quoted back, the owner's own as a rule
 
 
 class TypedReadError(OSError):
@@ -316,6 +335,74 @@ def slot_suffix(slot: str | None) -> str:
 def injection_marker(config: str, project: str, slot: str | None) -> Path:
     """The slot-scoped file whose mtime is ccage-auto's newest injection (bin/ccage-auto Watcher._type)."""
     return Path(config) / "stop_guard_state" / (project_slug(project) + slot_suffix(slot) + ".injected")
+
+
+def readable(text: str) -> str:
+    """Text with code, quoted lines and guard talk removed (they name phrases, they do not report or ask)."""
+    text = FENCE.sub(" ", text)
+    text = "\n\n".join(p for p in PARAGRAPH.split(text) if not GUARD_TALK.search(p))
+    text = INLINE.sub(" ", text)
+    return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith(">"))
+
+
+def question_to_owner(text: str) -> str:
+    """The first sentence of a reply that puts something to the owner, "" when none does."""
+    found = ASKS_OWNER.search(SPOKEN.sub(" ", readable(text)))
+    return found.group(0).strip() if found else ""
+
+
+def _closing_text(row: dict) -> str:
+    """The text of an assistant row that ended a turn, else "": text between tool calls never reached the owner."""
+    message = row.get("message")
+    if row.get("type") != "assistant" or not isinstance(message, dict) or message.get("stop_reason") != "end_turn":
+        return ""
+    content = message.get("content")
+    return "\n".join(str(b.get("text") or "") for b in (content if isinstance(content, list) else [])
+                     if isinstance(b, dict) and b.get("type") == "text")
+
+
+def open_question(folder: Path, asked_in: Container[Path] | None = None, since: float = 0.0) -> tuple[float, str] | None:
+    """(epoch time, sentence) of the oldest reply that questions the owner since they last typed a message in the
+    project's sessions (`folder`: its transcripts), or None. `asked_in`: only questions of these transcripts, `since`:
+    only later ones; what the owner typed counts wherever it was. (A slash command that sends no message leaves no
+    mark of who typed it.) A script's `claude -p` run asks nobody. Raises OSError."""
+    typed, asked = since, []
+    for session in _transcripts(folder):
+        if session.stat().st_mtime < typed:
+            break                                 # this one and all older ones ended before the owner last typed
+        questions = (asked_in is None or session in asked_in) and not _is_scripted(session)
+        for raw in _lines_reversed(session, READ_CHUNK_BYTES):
+            if b'"human"' not in raw and not (questions and b'"end_turn"' in raw):
+                continue
+            try:
+                row = json.loads(raw)
+            except ValueError:
+                continue
+            if not isinstance(row, dict):
+                continue
+            at = typed_row_at(row)
+            if at is not None:
+                typed = max(typed, at)
+                break
+            question = question_to_owner(_closing_text(row)) if questions else ""
+            when = _epoch(row.get("timestamp"))
+            if question and when is not None:
+                asked.append((when, question))
+    return min((q for q in asked if q[0] > typed), default=None)
+
+
+def question_away_s() -> float:
+    """Seconds a question may stand before the owner counts as away (CCAGE_QUESTION_AWAY_S); infinite when it is 0."""
+    return non_negative_setting(QUESTION_AWAY_ENV, DEFAULT_QUESTION_AWAY_S)[0] or float("inf")
+
+
+def left_unanswered(question: tuple[float, str], now: float | None = None) -> str:
+    """"question of 21:30 UTC has had no answer for 34 minutes", "" while it is younger than the setting."""
+    age = (time.time() if now is None else now) - question[0]
+    if age < question_away_s():
+        return ""
+    asked = time.strftime("%H:%M UTC", time.gmtime(question[0]))
+    return f"question of {asked} has had no answer for {age / 60:.0f} minutes"
 
 
 def worker_meta(transcript: Path) -> dict:

@@ -4,6 +4,20 @@ All notable changes to ccage. Format follows [Keep a Changelog](https://keepacha
 
 ## [Unreleased]
 
+## [0.35.0] — 2026-12-21
+
+Minor: a question you have not answered for half an hour no longer stops the work.
+
+### Added
+
+- **A session takes you to be away when its question has had no answer for 30 minutes** (`CCAGE_QUESTION_AWAY_S`, seconds; `0` turns it off). You may leave without saying so, and a session that had declared it was waiting for you then sat silent for up to a day. `ccage-auto` now wakes it once for that question: it decides by your rulings, the plan or a reversible default, says which, lists what only you can decide, and goes on with the rest. Any message you send ends it, and your late answer stands over a default. In a month of 3,280 questions, 155 stood longer than 30 minutes; you then answered about 40 of those directly, so for these a default would have come first. Sessions outside `ccage-auto` are not woken.
+
+### Fixed
+
+- **The supervisor never types into a menu or permission prompt.** Its poke ends with Enter, which would have answered a prompt left open for you. It now waits while a tool call has no result, as the keep-warm ping already did.
+- **A hold you answered is no longer filed as unanswered** when its time ran out before the session next looked.
+- **The `ccage-watch` self-test no longer fails on a slow machine.** It looked for a watch file between the two steps that file the outcome and remove it.
+
 ## [0.34.7] — 2026-12-21
 
 Patch: another session's message is never taken for your words.

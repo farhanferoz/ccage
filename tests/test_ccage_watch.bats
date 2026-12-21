@@ -247,6 +247,7 @@ specs() { ls "$CLAUDE_CONFIG_DIR"/watch/*.json 2>/dev/null | wc -l | tr -d ' '; 
 
 @test "selftest passes" {
     run python3 "$WATCH" selftest
+    echo "$output"                                       # shown only when it fails
     [ "$status" -eq 0 ]
     [[ "$output" == *"PASS"* ]]
     [[ "$output" != *"FAIL"* ]]

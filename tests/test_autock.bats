@@ -637,8 +637,10 @@ while time.time() < deadline:
                 "content": [{"type": "tool_use", "id": "t1", "name": "Bash",
                             "input": {"command": "echo hi"}}]},
                 "timestamp": "2099-01-01T00:00:00Z"}
+            # Its result too: a call without one is a prompt or a running tool, never poked.
+            done = {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1"}]}}
             with open(jsonl, "a") as f:
-                f.write(json.dumps(obj) + "\n")
+                f.write(json.dumps(obj) + "\n" + json.dumps(done) + "\n")
             confirmed = True
 
 # DRIFT ALARM. FAKE_EXIT_ON_LOG names a log line the watcher is expected to

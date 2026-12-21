@@ -381,3 +381,124 @@ def test_hold_past_the_cap_lapses(tmp_path):
     h.hold(ttl=259200, armed_epoch=time.time() - (WAIT_CAP + 60))
     assert len(h.tick()) == 1
     assert any("hold lapsed" in m for m in h.logs)
+
+
+# ---------------------------------------------------------------------------
+# A question the owner has not answered (owner 2026-12-21: "maybe half an hour, you
+# should assume that I'm away"): one wake, held or not, never a second.
+# ---------------------------------------------------------------------------
+
+ASKED_LONG_AGO = 40 * 60          # past the 30-minute default
+
+
+class Conversation:
+    """The harness with real transcripts: what was asked, what the owner typed, what was typed for them."""
+
+    def __init__(self, tmp_path):
+        self.h = Harness(tmp_path)
+        self.w = self.h.w
+        self.w.start_time = time.time() - 5 * 3600
+        self.w._user_typed_since = AUTO.Watcher._user_typed_since.__get__(self.w)
+        self.typed = []
+        self.w._inject = lambda kind, text, *a, **kw: (self.typed.append(text), True)[1]
+
+    def row(self, ago, text, name="session", owner=False, stop="end_turn", entry="cli", tool=False):
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(time.time() - ago))
+        row = ({"type": "user", "origin": {"kind": "human"}, "message": {"content": text}} if owner else
+               {"type": "assistant", "message": {"role": "assistant", "stop_reason": stop,
+                                                 "content": [{"type": "text", "text": text}, *(
+                                                     [{"type": "tool_use", "id": "t1", "name": "Bash"}] if tool else [])]}})
+        with open(self.h.transcript.with_name(name + ".jsonl"), "a") as fh:
+            fh.write(json.dumps({**row, "timestamp": stamp, "entrypoint": entry}) + "\n")
+
+    def idle_tick(self, name="session"):
+        self.w.last_growth = time.time() - 1_000 - len(self.typed)     # the transcript grew since the last read
+        self.w._supervise(str(self.h.transcript.with_name(name + ".jsonl")), 20.0)
+        return len(self.typed)
+
+
+def test_an_unanswered_question_wakes_a_held_session_once(tmp_path):
+    c = Conversation(tmp_path)
+    c.row(3 * 3600, "Start on the plan.", owner=True)
+    c.row(ASKED_LONG_AGO, "The draft is done. Shall I post it?")
+    c.row(ASKED_LONG_AGO - 60, "I keep waiting. Can I post it?")
+    c.h.spec("h1", kind="hold", question="post it?", armed_epoch=time.time() - ASKED_LONG_AGO)
+    assert c.idle_tick() == 1
+    assert "has had no answer for 40 minutes ('Shall I post it?')" in c.typed[0]
+    assert c.typed[0].startswith("[supervisor] ")               # never read back as the owner's own words
+    assert c.idle_tick() == 1                                   # the same question: no second wake
+    assert len(c.h.pokes) == 1                                  # the old hold bought no more silence
+    c.h.spec("h1", kind="hold", question="post it?", armed_epoch=time.time())   # one file a project: replaced
+    c.h.pokes.clear()
+    assert c.idle_tick() == 1 and c.h.pokes == []               # a hold made after the wake stands
+    c.w.sup_hold_lapsed, c.w.question_wake_at = False, time.time() + 1    # a wake after it, and then the answer
+    c.row(-1, "Yes. Then the next one.", owner=True)
+    c.w.question_woken = 0.0
+    assert c.idle_tick() == 1                                   # they typed: nothing is unanswered
+    assert not (c.h.watch / "h1.json").exists()                 # answered, so never filed as unanswered
+
+
+@pytest.mark.parametrize("why, build", [
+    ("asked ten minutes ago", lambda c: c.row(600, "Shall I post it?")),
+    ("answered in another session of the project", lambda c: (
+        c.row(ASKED_LONG_AGO, "Shall I post it?"), c.row(60, "Post it.", name="other", owner=True))),
+    ("asked by another session", lambda c: (c.row(60, "Working."), c.row(ASKED_LONG_AGO, "Shall I?", name="other"))),
+    ("between tool calls, so it never reached them", lambda c: c.row(ASKED_LONG_AGO, "Shall I?", stop="tool_use")),
+    ("before this run began", lambda c: (c.row(ASKED_LONG_AGO, "Shall I post it?"),
+                                         setattr(c.w, "start_time", time.time() - 60))),
+    ("asked by a script's run", lambda c: c.row(ASKED_LONG_AGO, "Shall I post it?", entry="sdk-cli")),
+    ("older than a menu or permission prompt left open", lambda c: (
+        c.row(ASKED_LONG_AGO, "Shall I post it?"), c.row(900, "One moment.", stop="tool_use", tool=True))),
+    ("older than an Enter that may have opened a picker", lambda c: (
+        c.row(ASKED_LONG_AGO, "Shall I post it?"), setattr(c.w.gate, "enter_at", time.time()))),
+    ("older than a key pressed here", lambda c: (
+        c.row(ASKED_LONG_AGO, "Shall I post it?"), setattr(c.w.gate, "user_at", time.time() - 60))),
+    ("no question", lambda c: c.row(ASKED_LONG_AGO, "Posted. You said \"can you post it?\" at nine.")),
+])
+def test_no_wake_when_the_question_is(tmp_path, why, build):
+    c = Conversation(tmp_path)
+    build(c)
+    assert c.idle_tick() == 0, why
+
+
+def test_a_question_survives_our_own_clear_and_another_sessions_message(tmp_path):
+    c = Conversation(tmp_path)
+    c.row(5 * 3600 + 60, "Shall I start?")                      # before this run: hides nothing
+    c.row(ASKED_LONG_AGO, "Shall I post it?")
+    c.w.last_growth = time.time()
+    c.w._supervise(str(c.h.transcript), 20.0)                   # driven, never idle, before the /clear
+    c.row(1200, "Resume the task from RESUME.md", name="next", owner=True)
+    c.row(900, ' <cross-session-message from="bridge:x">INFO: done</cross-session-message>', name="next", owner=True)
+    assert c.idle_tick("next") == 1
+
+
+def test_a_reply_elsewhere_just_before_the_wake_stops_it(tmp_path):
+    """This transcript did not grow, so what was read about the question is old."""
+    c = Conversation(tmp_path)
+    c.row(ASKED_LONG_AGO, "Shall I post it?")
+    c.w.sup_open = True                                         # given up on, and still woken for a question
+    c.w.last_growth = c.w.question_read = time.time() - 1_000
+    c.w.question = (time.time() - ASKED_LONG_AGO, "Shall I post it?")
+    c.row(30, "Post it.", name="other", owner=True)
+    c.w._supervise(str(c.h.transcript), 20.0)
+    assert c.typed == []
+    os.remove(c.h.transcript.with_name("other.jsonl"))
+    assert c.idle_tick() == 1
+
+
+def test_the_supervisor_never_types_into_an_open_prompt(tmp_path):
+    """Its Enter would answer a permission prompt or a menu for the owner."""
+    c = Conversation(tmp_path)
+    c.row(900, "One moment.", stop="tool_use", tool=True)
+    c.idle_tick()
+    assert c.h.pokes == []
+
+
+def test_the_wait_is_a_setting_and_zero_turns_it_off(tmp_path, monkeypatch):
+    c = Conversation(tmp_path)
+    c.row(ASKED_LONG_AGO, "Shall I post it?")
+    for seconds in ("3600", "0"):
+        monkeypatch.setenv("CCAGE_QUESTION_AWAY_S", seconds)
+        assert c.idle_tick() == 0
+    monkeypatch.setenv("CCAGE_QUESTION_AWAY_S", "5")
+    assert c.idle_tick() == 1

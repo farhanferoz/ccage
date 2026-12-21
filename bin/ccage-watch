@@ -709,6 +709,19 @@ def cmd_selftest(_args):
         os.makedirs(cage)
         os.makedirs(proj)
         flag = os.path.join(proj, "flag")
+        resume = os.path.join(proj, "RESUME.md")
+
+        def armed():
+            return [f for f in os.listdir(os.path.join(cage, "watch")) if f.endswith(".json")]
+
+        def outcome(word):
+            """RESUME's text once a watcher has filed `word` and removed its spec, which it does
+            second: checked between the two, a slow machine failed (macOS CI, 2026-12-21)."""
+            deadline, text = time.time() + SELFTEST_WAIT_S, ""
+            while time.time() < deadline and (word not in text or armed()):
+                time.sleep(SELFTEST_POLL_S)
+                text = open(resume).read() if os.path.exists(resume) else ""
+            return text
 
         print("1. fires on condition, and survives the process that armed it")
         r = _st_run(cage, proj, "arm", "--cond", f"test -f {shlex.quote(flag)}",
@@ -727,26 +740,16 @@ def cmd_selftest(_args):
         check("second arm refused", "already armed" in r2.stdout)
 
         open(flag, "w").close()
-        deadline = time.time() + SELFTEST_WAIT_S
-        resume = os.path.join(proj, "RESUME.md")
-        while time.time() < deadline and not os.path.exists(resume):
-            time.sleep(SELFTEST_POLL_S)
-        text = open(resume).read() if os.path.exists(resume) else ""
+        text = outcome("WATCH FIRED")
         check("fired and wrote RESUME.md", "WATCH FIRED" in text)
         check("RESUME entry is well-formed",
               MARK_BEGIN in text and MARK_END in text and SECTION in text)
-        check("spec cleaned up after firing",
-              not [f for f in os.listdir(os.path.join(cage, "watch"))
-                   if f.endswith(".json")])
+        check("spec cleaned up after firing", not armed())
 
         print("3. expires on TTL, and says so rather than going quiet")
         _st_run(cage, proj, "arm", "--cond", "false", "--note", "selftest ttl",
                 "--interval", "1", "--ttl", "1")
-        deadline = time.time() + SELFTEST_WAIT_S
-        while time.time() < deadline and "WATCH EXPIRED" not in (
-                open(resume).read() if os.path.exists(resume) else ""):
-            time.sleep(SELFTEST_POLL_S)
-        text = open(resume).read() if os.path.exists(resume) else ""
+        text = outcome("WATCH EXPIRED")
         check("expiry recorded distinctly from success", "WATCH EXPIRED" in text)
         check("expiry is not mistakable for success", "UNKNOWN, not as success" in text)
 

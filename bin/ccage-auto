@@ -395,6 +395,7 @@ HOLD_FILE_VERSION = 1
 # accepts a COMMAND as the answer, because a marker file is a fact.
 SUPERVISOR_IDLE = 300.0      # transcript quiet this long -> one poke
 SUPERVISOR_ESCALATE = 300.0  # still quiet this long after the poke -> clear
+QUESTION_SHOWN_CHARS = 160   # of an unanswered question, its end: enough to recognise it
 # Kept EQUAL to share/hooks/stop_continuation_guard.sh's INJECTION_TOLERANCE_S by
 # reading the SAME variable, CCAGE_AUTOCK_INJECTION_TOLERANCE_S, with the same
 # default (tests/test_autock.bats greps both files for it): two spellings of one rule
@@ -1151,16 +1152,18 @@ def cache_tier(path):
     return CacheTier.UNKNOWN
 
 
-def has_pending_tool_use(path):
+def has_pending_tool_use(path, unknown=True):
     """True when the transcript's LAST assistant message has a tool_use with no
-    matching tool_result yet -- or when that cannot be told.
+    matching tool_result yet; `unknown` when that cannot be told.
 
     That shape is what a permission prompt, an AskUserQuestion menu and a plan
     approval all look like from the transcript (the call is logged when issued,
     the result only once the user has answered), and a long-running tool looks the
     same. Typing text and Enter into any of them would answer the dialog on the
-    user's behalf, so the keep-warm ping gates on THIS FACT and never on screen
-    text. Fails closed: unreadable, or no assistant message in the tail, is True.
+    user's behalf, so the keep-warm ping and the supervisor gate on THIS FACT and
+    never on screen text. A ping fails closed: unreadable, or no assistant message in
+    the tail, is True. The supervisor passes False: a session that never answered its
+    first prompt is one to poke.
 
     Claude Code 2.1.289 writes one row per content block, all carrying the same
     message.id (a thinking row, then the tool_use row); a tool_result is a
@@ -1189,7 +1192,7 @@ def has_pending_tool_use(path):
         elif row.get("type") == "user":
             answered.update(b.get("tool_use_id") for b in content
                             if isinstance(b, dict) and b.get("type") == "tool_result")
-    return (not seen) or bool(issued - answered)
+    return bool(issued - answered) if seen else unknown
 
 
 def parse_window_map(spec):
@@ -2094,6 +2097,11 @@ class Watcher:
                                    # for the CURRENT hold; the spec lives until
                                    # the next session start reaps it, so without
                                    # this the line repeats every poll.
+        self.question = None       # (asked at, sentence) the owner has not answered, as
+        self.question_read = None  # read when the transcript last grew (this last_growth)
+        self.question_woken = 0.0  # when the question last woken for was asked ...
+        self.question_wake_at = 0.0  # ... and when that wake was typed
+        self.own_transcripts = set()  # every transcript this run drove: /clear starts another
         self.sup_landed_poked = False  # a fresh "a job landed" poke has been
                                    # sent for the CURRENT landing (Task 7) --
                                    # reset whenever a job is next seen growing,
@@ -3094,6 +3102,50 @@ class Watcher:
         self.sup_acted_at = time.time()
         return True
 
+    def _wake_for_question(self, path):
+        """Wake an idle session ONCE for a question the owner has not answered within
+        CCAGE_QUESTION_AWAY_S: they may have left without saying so (2026-12-21). Held
+        or not: a hold on the user bought a day of silence for a forgotten "I am away".
+        One wake a question, the oldest since they last typed, so it cannot loop; a hold
+        armed before the wake no longer counts (_hold_active), one armed after it does.
+        Only this run's own questions, asked since it started. Not while they use this
+        keyboard (a /model leaves no row of theirs) or may have left a picker open: an
+        Enter newer than the transcript (see the keep-warm ping). True when it typed."""
+        if _ccage_typed is None or self.gate.enter_at > self.last_growth \
+                or time.time() - self.gate.user_at < _ccage_typed.question_away_s():
+            return False
+        for fresh in (self.question_read == self.last_growth, False):
+            if not fresh:       # read when the transcript grew, and again just before typing
+                try:
+                    self.question = _ccage_typed.open_question(
+                        Path(self.sdir), self.own_transcripts, self.start_time)
+                except OSError as exc:
+                    self._log("SUPERVISOR: cannot read whether a question is open: %s" % exc)
+                    self.question = None
+                self.question_read = self.last_growth
+            if self.question is None or self.question[0] <= self.question_woken:
+                return False
+            unanswered = _ccage_typed.left_unanswered(self.question)
+            if not unanswered:
+                return False
+        asked, sentence = self.question
+        sentence = "".join(c for c in " ".join(sentence.split()) if c.isprintable())
+        if not self._inject(Inject.SUPERVISOR, (
+                "[supervisor] Your %s ('%s'), so take the owner to be away. Decide it by the "
+                "rulings, the plan or a reversible default, say which, and act on it; an answer "
+                "that comes later stands over it. What only they can decide (a spend, a scope cut, "
+                "anything irreversible or outward-facing) stays undone: list it with your "
+                "recommendation. Then go on with whatever does not depend on it, and ask them "
+                "nothing until they write again. If nothing is left but their decision, declare "
+                "it with `ccage-watch hold --question '<what you need from them>'`: an "
+                "earlier hold has ended."
+                % (unanswered, sentence[-QUESTION_SHOWN_CHARS:]))):
+            return False
+        self._log("SUPERVISOR: %s — owner taken to be away, woken once" % unanswered)
+        self.question_woken, self.question_wake_at = asked, time.time()
+        self.sup_acted_at = self.question_wake_at
+        return True
+
     def _user_typed_since(self, path, when):
         """True if the HUMAN typed into this session after `when`.
 
@@ -3202,16 +3254,7 @@ class Watcher:
                 continue        # another slot's hold: not ours to honour OR to delete
             armed = spec.get("armed_epoch") or 0
             age = self._spec_age(spec, time.time())
-            if age is None or age > self._wait_deadline(spec):
-                # Logged ONCE. The spec survives until `ccage-watch reap` records
-                # it at the next session start, so an unguarded log here would
-                # repeat on every poll for the rest of the run.
-                if not self.sup_hold_lapsed:
-                    self._log("SUPERVISOR: hold lapsed unanswered — resuming "
-                              "the ladder (the question stays open)")
-                    self.sup_hold_lapsed = True
-                return False        # reap writes the RESUME record, not us
-            if self._user_typed_since(path, armed):
+            if age is not None and self._user_typed_since(path, armed):   # first: an answered hold never lapses
                 self._log("SUPERVISOR: the user answered — hold cleared")
                 try:
                     os.remove(spath)
@@ -3219,6 +3262,15 @@ class Watcher:
                     pass
                 self.sup_hold_lapsed = False   # a later hold logs its own lapse
                 return False
+            if age is None or age > self._wait_deadline(spec) or armed <= self.question_wake_at:
+                # Or a question's wake overtook it (_wake_for_question). Logged ONCE. The
+                # spec survives until `ccage-watch reap` records it at the next session
+                # start, so an unguarded log here would repeat on every poll of the run.
+                if not self.sup_hold_lapsed:
+                    self._log("SUPERVISOR: hold lapsed unanswered — resuming "
+                              "the ladder (the question stays open)")
+                    self.sup_hold_lapsed = True
+                return False        # reap writes the RESUME record, not us
             return True
         return False
 
@@ -3372,10 +3424,13 @@ class Watcher:
                       "work resumed, episode reset")
             self.sup_pokes, self.sup_open, self.sup_seen = 0, False, {}
             self.sup_landed_poked = False
-        if not self.cfg.supervisor or self.sup_open:
+        self.own_transcripts.add(Path(path))
+        if not self.cfg.supervisor:
             return
         idle = time.time() - self.last_growth
-        if idle < self.cfg.sup_idle:
+        if idle < self.cfg.sup_idle or has_pending_tool_use(path, unknown=False):
+            return      # working, or a permission prompt or menu our Enter would answer
+        if self._wake_for_question(path) or self.sup_open:
             return
         # Evaluated BEFORE the job-state branch below, and deliberately not
         # inside it. _watch_armed() is consulted only under `state == "growing"`,
