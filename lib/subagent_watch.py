@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
+from lib.ccage_typed import worker_meta
 from lib.ccb_types import ActionKind, AgentPhase, AgentRecord, CCBConfig, EventKind, TaskStatus, Tier, tier_allows
 
 
@@ -62,13 +63,10 @@ def agent_meta(transcript: Path) -> AgentMeta:
     dedupes consistently even if it can't match vouch/completion signals.
     The id is sanitized at this trust boundary (untrusted meta content).
     """
-    try:
-        m = json.loads(transcript.with_suffix(".meta.json").read_text())
-        name = m.get("name")
-        if isinstance(name, str) and name:
-            return AgentMeta(teammate_id=_sanitize_id(name), team_name=m.get("teamName") or None)
-    except (OSError, ValueError):
-        pass
+    m = worker_meta(transcript)
+    name = m.get("name")
+    if isinstance(name, str) and name:
+        return AgentMeta(teammate_id=_sanitize_id(name), team_name=m.get("teamName") or None)
     return AgentMeta(teammate_id=_sanitize_id(transcript.stem), team_name=None)
 
 

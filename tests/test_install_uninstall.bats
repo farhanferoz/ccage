@@ -236,6 +236,10 @@ setup() {
     [ ! -e "$FAKE_HOME/.claude/hooks/resume_autoload.sh" ]
     [ ! -e "$FAKE_HOME/.claude/skills/checkpoint" ]
     [ ! -e "$FAKE_HOME/.claude/CLAUDE.md" ]
+    # the Stop guard is installed all the same, with what it imports
+    [ -x "$FAKE_HOME/.claude/hooks/stop_continuation_guard.sh" ]
+    [ -f "$FAKE_HOME/.claude/hooks/ccage_typed.py" ]
+    [ -f "$FAKE_HOME/.claude/hooks/ccage_plan.py" ]
 }
 
 @test "install --dry-run: no session-docs files created" {

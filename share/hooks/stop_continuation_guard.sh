@@ -577,8 +577,8 @@ def working_agent_names():
     without saying whether they run (kinds=teammate:3 with two finished), so an `agent`
     carrier judged from the payload alone was never live. Ground truth: a worker's
     transcript ends with an assistant `end_turn` row once it has finished, and its meta
-    file names it. Live = not finished and written within AGENT_STALE_S (a worker that
-    died stops writing).
+    file names it (ccage_typed.worker_meta finds it, after a /clear too). Live = not finished
+    and written within AGENT_STALE_S (a worker that died stops writing).
     """
     names = []
     for worker_id, worker_names in working_workers():
@@ -612,11 +612,7 @@ def working_workers():
         row = _last_row(path)
         if row is None or _turn_finished(row):
             continue
-        try:
-            with open(path[:-len(".jsonl")] + ".meta.json") as f:
-                meta = json.load(f)
-        except (OSError, ValueError):
-            meta = {}
+        meta = ccage_typed.worker_meta(pathlib.Path(path)) if ccage_typed else {}
         workers.append((fn[len("agent-"):-len(".jsonl")],
                         [str(meta[k]) for k in ("name", "agentType") if meta.get(k)]))
     return workers
@@ -855,7 +851,9 @@ def plan_open_items():
 #   agent <name>  a running background task (payload) or live subagent with that name
 #   after <item>  that item is open and itself carried (chains followed; a cycle is uncarried)
 #                 AND the item's own text names it
-#   owner         this message asks a question AND names the item's id
+#   owner         this message names the item's id, a bare number as `item 3` (a reply is full of numbers).
+#                 Until 21 Dec 2026 it also had to ask a question, which made sessions question an owner who
+#                 was away, again and again.
 #
 # BOTH ADDITIONS ARE FROM 28 Nov 22:08-23:09 UTC, a session idle for an hour with the owner
 # present (ARFC list 1.22; owner 23:25 'Stop idling. I thought we fixed this?'). (1) A watcher
@@ -872,7 +870,7 @@ NESTED_ID = re.compile(r"^\(([A-Za-z0-9]+)\)")
 # `C1`/`D1`/`E1` one id "1", so `after B2` never resolved in a lettered plan (workspace-sync, 29 Nov 2026).
 ITEM_NUM = re.compile(r"(?<![A-Za-z0-9])[A-Z]?\d+(?:\.\d+)*")
 RULING_ID = re.compile(r"\bD\d+\b")
-TOKEN_FORM = re.compile(r"^(job|agent|after)\s+(.+)$|^(owner)$", re.I)
+TOKEN_FORM = re.compile(r"^(job|agent|after)\s+(.+)$|^(owner)(?:\s+\(.*)?$", re.I)   # `owner (paused 5 Dec)` too
 
 
 def _norm_id(text):
@@ -985,7 +983,7 @@ def _id_named(text, bid):
     return bool(re.search(r"(?<![\w.])" + pat + r"(?![\w]|\.\d)", text))
 
 
-def judge_plan(boxes, *, running_names, asked_question, message):
+def judge_plan(boxes, *, running_names, message):
     """([(id, text)] uncarried, ["id:token", ...] carried, [note, ...]) for the open boxes.
 
     A note says why a carrier that looks live is refused (a watched job no waiter names, an
@@ -1030,7 +1028,8 @@ def judge_plan(boxes, *, running_names, asked_question, message):
                               % (box["id"], target["id"])))
                 return False
             return bool(carried(target, visiting))
-        return asked_question and _id_named(message, box["id"])        # owner
+        bid = box["id"].lower()                                         # owner
+        return _id_named(message.lower(), "item " + bid if bid.isdigit() else bid)
 
     def carried(box, visiting=()):
         key = _norm_id(box["id"])
@@ -1314,10 +1313,13 @@ if _boxes:
         _names += live_agents()
     _names += working_agent_names()
     UNCARRIED, CARRIED_LOG, CARRIER_NOTES = judge_plan(
-        _boxes, running_names=_names, asked_question=asked, message=last_msg)
+        _boxes, running_names=_names, message=last_msg)
+# This reply lists an item for the owner, so it does not claim the plan is done, as one that asks does not.
+OWNER_LISTED = any(c.split(":", 1)[1].lower().startswith("owner") for c in CARRIED_LOG)
 
 reason = None
-open_items, plan_path = (plan_open_items() if CLAIMS_DONE.search(tail) else (0, None))
+open_items, plan_path = (plan_open_items() if CLAIMS_DONE.search(tail) and not (asked or OWNER_LISTED)
+                         else (0, None))
 
 # A CHECKPOINT HAND-OVER IS NOT IDLING (28 Nov 2026 ~21:05 UTC): the auto-checkpoint asks the
 # session to update RESUME, print CHECKPOINTED and stop, and ccage-auto then clears and resumes
@@ -1334,7 +1336,7 @@ except OSError:
 # here with the same default so the two cannot drift: a renamed sentinel must not make the guard fight
 # every checkpoint again.
 CHECKPOINT_TOKEN = os.environ.get("CCAGE_AUTOCK_SENTINEL") or "CHECKPOINTED"
-if (UNCARRIED and re.search(r"(?m)^\s*" + re.escape(CHECKPOINT_TOKEN) + r"\s*$", tail[-200:])
+if ((UNCARRIED or OWNER_LISTED) and re.search(r"(?m)^\s*" + re.escape(CHECKPOINT_TOKEN) + r"\s*$", tail[-200:])
         and _resume_age is not None and _resume_age <= CHECKPOINT_WINDOW_S):
     log_decision("allow", "checkpoint-handover")
     allow()
@@ -1348,20 +1350,20 @@ if UNCARRIED:
         for i, t in UNCARRIED[:MAX_UNCARRIED_SHOWN])
     reason = (
         "The governing plan (%s) has %d open item(s) that nothing carries:\n%s%s\n%s"
-        "DO NOW: work them. If a job, a worker, an earlier item or a question to the "
-        "owner truly carries one, write that in its `Carrier:` line (job <id> with an "
+        "DO NOW: work them. If a job, a worker, an earlier item or a decision only the "
+        "owner can take truly carries one, write that in its `Carrier:` line (job <id> with an "
         "armed watcher AND a live in-session waiter: a background shell loop started this "
         "session that names the job id and ends when the job leaves the queue; agent <name>; "
-        "after <item>, with the dependence stated in the item's own text; owner with the "
-        "question asked in this message naming the item). An item with no live carrier is "
-        "workable work, and ending the turn over it is the failure this refuses."
+        "after <item>, with the dependence stated in the item's own text; owner, with the "
+        "item named in this message for them, a bare number as `item 3`, and a question only "
+        "if they are here). An item with no live carrier is workable work, and ending the turn over it is the failure this refuses."
         % (os.path.basename(_plan_path), len(UNCARRIED), _shown,
            "\n  ... and %d more" % (len(UNCARRIED) - MAX_UNCARRIED_SHOWN)
            if len(UNCARRIED) > MAX_UNCARRIED_SHOWN else "",
            "Carriers refused:\n%s\n" % "\n".join("  " + n[1] for n in CARRIER_NOTES[:MAX_UNCARRIED_SHOWN])
            if CARRIER_NOTES else "")
     )
-elif open_items and not asked:
+elif open_items:
     # Ground truth beats a claim: the plan on disk says otherwise.
     reason = (
         "Your final message claims the work is complete, but the governing plan "

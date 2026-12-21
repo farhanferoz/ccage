@@ -130,8 +130,8 @@
 # per-run PreToolUse hook (share/hooks/autonomous_ask_guard.sh, via a generated
 # `--settings` file) that blocks AskUserQuestion — a blocking question would
 # stall an unattended run; the model is told to take the reversible default,
-# log it in RESUME.md '### Decisions', and batch user-only questions for the
-# end of the run. The disabled pass-through (--no-autock) sets none of this.
+# log it in RESUME.md '### Decisions', and list what only the user can decide
+# at the end of the run. The disabled pass-through (--no-autock) sets none of this.
 #
 # Context windows differ by model and the transcript does NOT record which window
 # a session has (a 1M and a 200K session log the same model id). The window is

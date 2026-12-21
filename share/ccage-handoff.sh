@@ -531,7 +531,7 @@ _ccage_handoff_subagents_json() {
     # Measured on one real session: 122 agents and $15.04 uncounted against a
     # reported $70.90.
     local files=()
-    local f meta name agent_data cost wf
+    local f meta other name agent_data cost wf
     for f in "$dir"/agent-*.jsonl; do
         [ -f "$f" ] && files+=("$f")
     done
@@ -552,6 +552,12 @@ _ccage_handoff_subagents_json() {
                 ;;
         esac
         meta="${f%.jsonl}.meta.json"
+        # After a /clear it stays in the previous session's folder (lib/ccage_typed.py worker_meta).
+        if [ ! -f "$meta" ]; then
+            for other in "${dir%/*/subagents}"/*/subagents/"${meta##*/}"; do
+                [ -f "$other" ] && meta="$other"
+            done
+        fi
         # Fall back to the filename when there is no meta sidecar: the id is
         # `agent-<name>-<hash>`, so strip the prefix and the trailing hash.
         name="${f##*/agent-}"

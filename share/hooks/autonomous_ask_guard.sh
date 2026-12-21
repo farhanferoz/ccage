@@ -31,8 +31,9 @@ Otherwise, for the truly unattended case:
    already decides this question.
 2. Otherwise take the reversible default and log the decision + rationale in
    RESUME.md under '### Decisions' for the user to review later.
-3. Batch genuinely user-only questions and present them at the END of the run,
-   after completing all work that does not depend on the answers.
+3. LIST what only the user can decide at the END of the run, each with your
+   recommendation, for their return: not put as questions, and after completing
+   all work that does not depend on the answers.
 Halt mid-run only for irreversible / destructive / outward-facing actions.
 MSG
         printf '%s %-14s %s\n' "$(date '+%Y-%m-%dT%H:%M:%S')" "DENY-ask" "autonomous run" \

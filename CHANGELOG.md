@@ -4,6 +4,16 @@ All notable changes to ccage. Format follows [Keep a Changelog](https://keepacha
 
 ## [Unreleased]
 
+## [0.34.6] — 2026-12-21
+
+Patch: a session no longer has to ask you a question to be allowed to stop, and a worker keeps its name after a `/clear`.
+
+### Fixed
+
+- **An item waiting for your decision is listed, not asked again and again while you are away.** The Stop guard let a session leave such a plan item (`Carrier: owner`) only if its reply ended in a question, so an unattended session kept questioning someone who was not there. Naming the item in the reply is now enough (a bare number as `item 3`), `owner (a note)` is read as `owner`, and a reply that lists such an item no longer counts as claiming the whole plan is done. The refusal of `AskUserQuestion` in an unattended run now asks for a list with recommendations too. Replayed on 43 replies of one evening, with the item open that had caused it: 18 named it, the old guard accepted 10 of them and the new one all 18, and none was newly refused.
+- **A worker keeps its name after a `/clear`.** It writes on in the new session's folder while the file holding its name stays in the old one, so the Stop guard took a working `Carrier: agent <name>` for dead, stuck-worker alerts gave a file id, and `ccage handoff` a guessed name. The project's other session folders are now searched too.
+- **`install.sh --no-session-docs` installs the library the Stop guard needs.** Without it the guard could not tell whether you were present.
+
 ## [0.34.5] — 2026-12-21
 
 Patch: a session at the mechanical level is asked to raise its effort when the work turns to design or writing.

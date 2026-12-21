@@ -757,6 +757,10 @@ _mk_subagent() {
     # meta name wins; missing meta falls back to the filename minus the hash.
     [ "$(jq -r '.[0].name' <<<"$agents")" = worker-one ]
     [ "$(jq -r '.[1].name' <<<"$agents")" = aworker-two ]
+    # After a /clear the sidecar is in the previous session's folder: found there.
+    mkdir -p "$(dirname "$main")/before-clear/subagents"
+    printf '{"name":"worker-two"}\n' > "$(dirname "$main")/before-clear/subagents/agent-aworker-two-2222.meta.json"
+    [ "$(_ccage_handoff_subagents_json "$main" | jq -r '.[1].name')" = worker-two ]
     [ "$(jq -r '.[0].type' <<<"$agents")" = task-worker ]
     # The model that actually served the turns, not the meta's alias.
     [ "$(jq -r '.[0].model' <<<"$agents")" = claude-sonnet-5 ]

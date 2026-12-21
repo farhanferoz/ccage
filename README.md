@@ -339,7 +339,7 @@ It launches the normal cage session through a pseudo-terminal and runs a small i
 
 Injection writes keystrokes to the pty. It needs no tmux and no API calls. The only model work triggered is the checkpoint and resume you wanted anyway. The watcher is slot-aware (`CCAGE_SLOT`) and logs to `<cage>/ccage-autock.log`.
 
-A watched launch exports `CCAGE_AUTONOMOUS=1` into the session and registers a per-run `PreToolUse` hook that blocks `AskUserQuestion`, because a blocking question would stall an unattended run. The model is told to take the reversible default, log it in `RESUME.md` under `### Decisions`, and batch questions that only a person can answer. Nothing is written to a cage's own `settings.json`. Details and the opt-out are in [docs/FEATURES.md](docs/FEATURES.md).
+A watched launch exports `CCAGE_AUTONOMOUS=1` into the session and registers a per-run `PreToolUse` hook that blocks `AskUserQuestion`, because a blocking question would stall an unattended run. The model is told to take the reversible default, log it in `RESUME.md` under `### Decisions`, and list at the end what only a person can decide. Nothing is written to a cage's own `settings.json`. Details and the opt-out are in [docs/FEATURES.md](docs/FEATURES.md).
 
 **Retune it live with `/checkpoint-threshold`.** The thresholds are fixed at launch, and this skill changes them inside a running `ccage-auto` session:
 

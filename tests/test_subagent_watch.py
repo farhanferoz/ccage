@@ -88,15 +88,18 @@ def test_config_rejects_bad_tier(monkeypatch):
 def test_agent_meta_reads_name_and_team(tmp_path):
     from lib.subagent_watch import agent_meta
 
-    t = tmp_path / "agent-asr6-cost-regrade-a8829e1a20628718.jsonl"
+    for session in ("now", "before-clear"):        # after a /clear the meta stays in the old session's folder
+        (tmp_path / session / "subagents").mkdir(parents=True)
+    t = tmp_path / "now" / "subagents" / "agent-asr6-cost-regrade-a8829e1a20628718.jsonl"
     t.write_text("{}\n")
-    t.with_suffix(".meta.json").write_text(
-        '{"agentType":"sr6-cost-regrade","name":"sr6-cost-regrade",'
-        '"teamName":"session-cc9d022f","taskKind":"in_process_teammate"}'
-    )
-    m = agent_meta(t)
-    assert m.teammate_id == "sr6-cost-regrade"     # NOT "asr6-cost-regrade"
-    assert m.team_name == "session-cc9d022f"
+    for session in ("before-clear", "now"):
+        (tmp_path / session / "subagents" / t.with_suffix(".meta.json").name).write_text(
+            '{"agentType":"sr6-cost-regrade","name":"sr6-cost-regrade",'
+            '"teamName":"session-cc9d022f","taskKind":"in_process_teammate"}'
+        )
+        m = agent_meta(t)
+        assert m.teammate_id == "sr6-cost-regrade"     # NOT "asr6-cost-regrade"
+        assert m.team_name == "session-cc9d022f"
 
 
 def test_agent_meta_missing_or_corrupt_falls_back_to_stem(tmp_path):

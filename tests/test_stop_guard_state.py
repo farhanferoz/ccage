@@ -244,18 +244,25 @@ def test_a_tool_call_between_blocks_resets_the_streak(tmp_path):
     assert not c.stop("Waiting.")                                 # no work between: yields
 
 
-# (7) the owner carrier needs the item's own id in a question.
-def test_owner_carrier_needs_the_id_in_a_question(tmp_path):
+# (7) the owner carrier needs the item's own id in the reply, and no question: demanding one made
+# sessions question an owner who was away (21 Dec 2026).
+def test_owner_carrier_needs_the_id_and_no_question(tmp_path):
     plan = "- [ ] 2.2 Pick the window\n  Carrier: owner\n"
-    c = new_cage(tmp_path / "a", plan=plan)
-    assert c.stop("Question for you: which window for 2.2?") == ""
-    assert "carried=2.2:owner" in c.last_log()
-    c = new_cage(tmp_path / "b", plan=plan)
-    assert "2.2: " in c.stop(UNRELATED_QUESTION)                  # a question, but not 2.2
-    c = new_cage(tmp_path / "c", plan=plan)
-    assert "2.2: " in c.stop("Window for 2.2 is chosen.")         # names it, asks nothing
-    c = new_cage(tmp_path / "d", plan=plan)
-    assert "2.2: " in c.stop("Which window for 12.2 or 2.25?")    # near-miss ids
+    listed = "For your return: 2.2, the window. I recommend 30 days."
+    allowed = [(plan, listed), (plan, "Which window for 2.2?"),
+               (plan.replace("owner", "Owner"), "Everything is done. " + listed),   # no false claim
+               (plan.replace("2.2", "3"), "For your return: item 3, the window."),
+               (plan.replace("owner", "owner (parked, D585: their word)"), listed)]
+    for n, (text, reply) in enumerate(allowed):
+        c = new_cage(tmp_path / ("allowed%d" % n), plan=text)
+        assert c.stop(reply, autonomous=True) == "", reply
+        assert re.search(r"carried=(2\.2|3):owner", c.last_log(), re.I)
+    c = new_cage(tmp_path / "bare", plan=plan.replace("2.2", "3"))   # a bare number is in most replies
+    assert "3: " in c.stop("All tasks are complete. 3 commits made.", autonomous=True)
+    for n, reply in enumerate((UNRELATED_QUESTION, "All quiet.", "Which window for 12.2 or 2.25?")):
+        c = new_cage(tmp_path / ("refused%d" % n), plan=plan)
+        reason = c.stop(reply, autonomous=True)
+        assert "2.2: " in reason and "a question only if they are here" in reason, reply
 
 
 # (8) a nested box is judged on its own block (id `<parent> (x)`).
@@ -347,6 +354,12 @@ def test_agent_carrier_is_judged_from_the_worker_transcript(tmp_path):
     last_row({"type": "user", "toolDenialKind": "permission-rule", "message": {"role": "user", "content": []}})
     assert c.stop("Waiting on the worker.", extra={"background_tasks": teammate}) == ""
     last_row({"type": "api-request"})
+    before_clear = os.path.join(os.path.dirname(c.transcript), "s-before-clear", "subagents")
+    os.makedirs(before_clear)                                  # after /clear the meta stays in the old folder
+    os.rename(stem + ".meta.json", os.path.join(before_clear, os.path.basename(stem) + ".meta.json"))
+    c.tool_call()
+    assert c.stop("Waiting on the worker.", extra={"background_tasks": teammate}) == ""
+    assert "1.11:agent_layout-choice-build" in c.last_log()
     old = 1_000_000_000
     os.utime(stem + ".jsonl", (old, old))                      # a worker that died stops writing
     assert "1.11: " in c.stop("Waiting on the worker.", extra={"background_tasks": teammate})
@@ -363,6 +376,10 @@ def test_checkpoint_handover_is_allowed_only_with_a_fresh_resume(tmp_path):
     assert "2.3 (d)" in c.stop("RESUME updated.\n\nCHECKPOINTED")
     os.utime(os.path.join(c.project, "RESUME.md"), None)
     assert "2.3 (d)" in c.stop("I will checkpoint later.")            # no token: judged as usual
+    c = new_cage(tmp_path / "listed", plan="- [ ] 2.2 Pick the window\n  Carrier: owner\n")
+    worker = [{"id": "a1", "type": "subagent", "status": "running", "description": "build"}]
+    assert c.stop("For your return: 2.2.\n\nCHECKPOINTED", extra={"background_tasks": worker}) == ""
+    assert "path=checkpoint-handover" in c.last_log()
 
 
 # (12) 28 Nov 22:08-23:09: jobs ended with watchers armed and nothing woke the session. A job

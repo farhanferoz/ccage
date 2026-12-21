@@ -171,6 +171,14 @@ install_file() {
 install_file "$REPO_ROOT/share/claude-isolation.sh" "$rcd/claude-isolation.sh"
 [ "$install_ccusage" = 1 ] && install_file "$REPO_ROOT/share/claude-ccusage.sh" "$rcd/claude-ccusage.sh"
 
+# What the hooks of both parts below import, first, so no hook is newer than its library: the Stop guard
+# and checkpoint-init.sh mark-done read ccage_typed.py, which needs ccage_plan.py, the plan guard's logic.
+if [ "$install_cli" = 1 ] || [ "$install_session_docs" = 1 ]; then
+    for lib_file in ccage_plan.py ccage_typed.py; do
+        install_file "$REPO_ROOT/lib/$lib_file" "${CCAGE_HOOKS_DIR:-$HOME/.claude/hooks}/$lib_file" 0644
+    done
+fi
+
 if [ "$install_cli" = 1 ]; then
     install_file "$REPO_ROOT/share/ccage-handoff.sh"    "$prefix/share/ccage/ccage-handoff.sh"
     # Second copy of the isolation lib, beside the CLI's other libs. bin/ccage
@@ -265,12 +273,8 @@ if [ "$install_session_docs" = 1 ]; then
     install_file "$REPO_ROOT/plugin/hooks/session_doc_chunk.sh" "$hooks_dir/session_doc_chunk.sh"   0755
     install_file "$REPO_ROOT/share/hooks/resume_budget_check.sh" "$hooks_dir/resume_budget_check.sh" 0755
     # Plan-contract guard (PreToolUse on Edit|Write|MultiEdit), seeded like the budget hook;
-    # its logic is lib/ccage_plan.py, installed beside it.
+    # its logic is lib/ccage_plan.py, installed beside it (above).
     install_file "$REPO_ROOT/share/hooks/plan_contract_guard.sh" "$hooks_dir/plan_contract_guard.sh" 0755
-    install_file "$REPO_ROOT/lib/ccage_plan.py"                  "$hooks_dir/ccage_plan.py"          0644
-    # The Stop guard and checkpoint-init.sh mark-done read "did the owner type" with
-    # lib/ccage_typed.py (it imports ccage_plan.py), installed beside the hooks.
-    install_file "$REPO_ROOT/lib/ccage_typed.py"                 "$hooks_dir/ccage_typed.py"         0644
     # resume_autoload.sh sources this at runtime (shared with the status line).
     install_file "$REPO_ROOT/share/hooks/lib/plan_docs.sh"       "$hooks_dir/lib/plan_docs.sh"       0644
 

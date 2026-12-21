@@ -38,12 +38,15 @@ Prints the owner's messages that the project's previous sessions never saved: th
 of the RESUME file, in the newest session that made one or any after it. Nothing when there are none. CCAGE_UNSAVED_MESSAGES caps how many
 are shown (default 3, 0 = off). Exit 0, or 4 when the transcript cannot be read.
 
+`worker_meta()` is the one lookup of a worker's name, for the Stop guard and lib/subagent_watch.py.
+
 Dependencies: standard library and ccage_plan (installed beside this file, or in lib/).
 """
 from __future__ import annotations
 
 import argparse
 import datetime as dt
+import glob
 import itertools
 import json
 import os
@@ -309,6 +312,24 @@ def slot_suffix(slot: str | None) -> str:
 def injection_marker(config: str, project: str, slot: str | None) -> Path:
     """The slot-scoped file whose mtime is ccage-auto's newest injection (bin/ccage-auto Watcher._type)."""
     return Path(config) / "stop_guard_state" / (project_slug(project) + slot_suffix(slot) + ".injected")
+
+
+def worker_meta(transcript: Path) -> dict:
+    """A worker's `.meta.json` (its name, type and team); {} when none can be read.
+
+    It lies beside the transcript, except after a /clear: the worker then writes on in the new session's
+    folder while the meta stays in the old one (69 of 1,802 transcripts, 2026-12-21). So the project's
+    other session folders are searched next."""
+    name = transcript.stem + ".meta.json"
+    project = transcript.parent.parent.parent      # <project>/<session>/subagents/agent-<id>.jsonl
+    for path in itertools.chain([transcript.with_name(name)], project.glob("*/subagents/" + glob.escape(name))):
+        try:
+            meta = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(meta, dict):
+            return meta
+    return {}
 
 
 def previous_transcripts(config: str, project: str, session_id: str | None) -> Iterator[Path]:
