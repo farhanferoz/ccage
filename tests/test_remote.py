@@ -24,11 +24,11 @@ MESSAGE = "- fix \"the\" $HOME tests\nand `date` it's due"
 
 
 class FakeTerminal:
-    def __init__(self, busy=False, error=""):
-        self._busy, self._error, self.started = busy, error, []
+    def __init__(self, occupied=(), error=""):
+        self._occupied, self._error, self.started = occupied, error, []
 
-    def busy(self, name):
-        return self._busy
+    def occupant(self, name):
+        return os.getpid() if name in self._occupied else None
 
     def start(self, name, cwd, shell_line):
         self.started.append((name, cwd, shell_line))
@@ -77,11 +77,25 @@ def test_listener_is_recognised_from_its_process(tmp_path):
             proc.communicate(b"")
 
 
-def test_busy_terminal_is_refused_and_says_the_message_was_not_delivered(settings, cage):
-    terminal = FakeTerminal(busy=True)
+@pytest.mark.parametrize("claude", ["running", "launching", "just started"])
+def test_second_claude_is_never_started_and_the_refusal_says_so(settings, cage, monkeypatch, claude):
+    """Two quick messages must not start two sessions; the second comes before Claude reports itself."""
+    monkeypatch.setattr(remote, "process_age_s", lambda pid: 1 if claude == "just started" else 3600)
+    monkeypatch.setattr(remote, "live_terminal_session", lambda cage_dir: claude == "running")
+    monkeypatch.setattr(remote, "launch_under_way", lambda settings, slug: claude == "launching")
+    # a Claude that has reported itself may be in proj-2, with proj free again
+    terminal = FakeTerminal(occupied=["proj"] if claude == "just started" else ["proj-2"])
     assert "not delivered" in hand_over(settings, cage, terminal)
     assert terminal.started == []
     assert prompt_files(cage) == []
+
+
+def test_another_program_in_the_terminal_does_not_stop_the_phone(settings, cage, monkeypatch):
+    """An Antigravity session left open there refused every message (2026-12-21)."""
+    monkeypatch.setattr(remote, "process_age_s", lambda pid: 3600)
+    terminal = FakeTerminal(occupied=["proj", "proj-2"])
+    assert "session 'proj-3' on the computer" in hand_over(settings, cage, terminal)
+    assert [name for name, _, _ in terminal.started] == ["proj-3"]
 
 
 def test_failed_launch_leaves_the_message_in_the_phones_session(settings, cage):
@@ -130,7 +144,7 @@ def test_tmux_session_runs_detached_and_is_busy_until_it_ends(monkeypatch):
         monkeypatch.delenv("TMUX", raising=False)
         monkeypatch.setattr(remote, "_run_apart", remote._run)  # CI has no user systemd
         tmux = remote.Tmux()
-        assert not tmux.busy("my.proj")
+        assert tmux.occupant("my.proj") is None
         assert tmux.start("my.proj", Path(sockets), "pwd > out; sleep 60") == ""
         try:
             out = Path(sockets, "out")
@@ -138,7 +152,7 @@ def test_tmux_session_runs_detached_and_is_busy_until_it_ends(monkeypatch):
             while not (out.exists() and out.read_text()) and time.monotonic() < deadline:
                 time.sleep(0.02)
             assert out.read_text().strip() == sockets
-            assert tmux.busy("my.proj")
+            assert remote.process_age_s(tmux.occupant("my.proj")) < 60
         finally:
             subprocess.run(["tmux", "kill-server"], check=False, capture_output=True)
 
@@ -150,11 +164,11 @@ def test_background_process_left_by_an_old_session_does_not_make_it_busy():
     leftover = subprocess.Popen(["sleep", "30"], env=env)
     daemon = None
     try:
-        assert not remote.Shpool().busy(name)
+        assert remote.Shpool().occupant(name) is None
         line = f"SHPOOL_SESSION_NAME={name} sleep 30 & echo $!; wait"
         daemon = subprocess.Popen(["/usr/bin/shpool", "-c", line], executable="/bin/bash", stdout=subprocess.PIPE, text=True)
         session = int(daemon.stdout.readline())
-        assert remote.Shpool().busy(name)
+        assert remote.Shpool().occupant(name) == session
         os.kill(session, 9)
     finally:
         leftover.kill()

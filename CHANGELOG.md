@@ -4,6 +4,14 @@ All notable changes to ccage. Format follows [Keep a Changelog](https://keepacha
 
 ## [Unreleased]
 
+## [0.34.2] — 2026-12-21
+
+Patch: another program open in a project's terminal no longer stops the phone from starting that project.
+
+### Fixed
+
+- **A phone message starts the project even when its terminal runs something else.** `ccage remote` took any program in the terminal named after the project for a Claude session: an Antigravity session left open overnight refused every message with "already busy". It now looks for the project's own Claude session, running or starting, and refuses only then. Otherwise the session starts in `<project>-2` and the other program is left alone. The refusal now says to send the message again on the same card.
+
 ## [0.34.1] — 2026-12-20
 
 Patch: a session that moves on to mechanical work is asked to lower its effort, and a switch that was refused is not made.

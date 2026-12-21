@@ -883,7 +883,7 @@ One Remote Control card per project in the Claude app, whether or not anything i
 | Send more messages | You are talking to that terminal session. |
 | Archive the card | The session saves a checkpoint and closes, then a fresh card appears. |
 
-On the computer, open the same session by the project's name: `shpool attach <project>` or `tmux attach -t <project>` (tmux shows a dot in the name as `_`). A session you start there with `claude` or `ccage-auto` takes the card, and closing it gives the card back. Only a session under `ccage-auto` can be closed by archiving; a plain `claude` just loses its card.
+On the computer, open the same session by the project's name: `shpool attach <project>` or `tmux attach -t <project>` (tmux shows a dot in the name as `_`). While another program is open in that terminal, the phone's session is called `<project>-2` (or the next free number) instead, and the program is left alone; a program opened less than `CCAGE_REMOTE_SETTLE_S` ago is taken for a Claude session starting, and the message is refused; the phone card keeps its name. A session you start there with `claude` or `ccage-auto` takes the card, and closing it gives the card back. Only a session under `ccage-auto` can be closed by archiving; a plain `claude` just loses its card.
 
 ### Set-up
 
@@ -909,7 +909,7 @@ In `~/.config/ccage/remote.env` as `KEY=value` lines; an environment variable wi
 | `CCAGE_REMOTE_TERM` | `xterm-256color` | `TERM` in the terminal session. |
 | `CCAGE_REMOTE_RETRY_DELAY_S` | `10` | Wait before looking again at something in flight, or retrying a refused listener. |
 | `CCAGE_REMOTE_CHECK_ATTEMPTS` | `6` | Looks one event gets. |
-| `CCAGE_REMOTE_SETTLE_S` | `30` | A card lost sooner than this after a start is replaced only after this wait. |
+| `CCAGE_REMOTE_SETTLE_S` | `30` | A card lost sooner than this after a start is replaced only after this wait. A terminal newer than this counts as a session starting. |
 | `CCAGE_REMOTE_STOP_TIMEOUT_S` | `15` | A listener that has not stopped by then is killed. |
 | `CCAGE_REMOTE_API_TIMEOUT_S` | `6` | Limit on one request to Claude's session service. |
 

@@ -16,6 +16,7 @@ import contextlib
 import dataclasses
 import enum
 import fcntl
+import itertools
 import json
 import os
 import shlex
@@ -177,6 +178,12 @@ def start_ticks(pid: int) -> int:
     return int(fields[19]) if fields and fields[0] != "Z" else 0
 
 
+def process_age_s(pid: int) -> float:
+    """Seconds since `pid` started."""
+    uptime = float(Path("/proc/uptime").read_text(encoding="ascii").split()[0])
+    return uptime - start_ticks(pid) / os.sysconf("SC_CLK_TCK")
+
+
 def _parents() -> dict[int, int]:
     """Every process and its parent."""
     return {int(p.name): parent_pid(int(p.name)) for p in Path("/proc").iterdir() if p.name.isdigit()}
@@ -336,8 +343,8 @@ def launch_under_way(settings: Settings, slug: str) -> bool:
 class TerminalBackend(Protocol):
     """A program that keeps named terminal sessions running with nobody attached."""
 
-    def busy(self, name: str) -> bool:
-        """Does session `name` exist and run something?"""
+    def occupant(self, name: str) -> int | None:
+        """The shell of session `name` while it runs something; None when it is idle or absent."""
 
     def start(self, name: str, cwd: Path, shell_line: str) -> str:
         """Run `shell_line` in a new detached session, replacing an idle one; '' or the error."""
@@ -377,9 +384,9 @@ class Shpool:
                 return int(proc.name)
         return None
 
-    def busy(self, name: str) -> bool:
+    def occupant(self, name: str) -> int | None:
         shell = self._shell(name)
-        return shell is not None and not idle_shell(shell)
+        return None if shell is None or idle_shell(shell) else shell
 
     def start(self, name: str, cwd: Path, shell_line: str) -> str:
         if self._shell(name) is not None:
@@ -396,9 +403,10 @@ class Tmux:
     def _name(name: str) -> str:
         return name.replace(".", "_").replace(":", "_")  # fact: tmux stores these two as _
 
-    def busy(self, name: str) -> bool:
+    def occupant(self, name: str) -> int | None:
         res = _run(["tmux", "list-panes", "-s", "-t", f"={self._name(name)}", "-F", "#{pane_pid}"])
-        return res.returncode == 0 and any(not idle_shell(int(pid)) for pid in res.stdout.split())
+        panes = map(int, res.stdout.split()) if res.returncode == 0 else ()
+        return next((pid for pid in panes if not idle_shell(pid)), None)
 
     def start(self, name: str, cwd: Path, shell_line: str) -> str:
         _run(["tmux", "kill-session", "-t", f"={self._name(name)}"])
@@ -559,6 +567,24 @@ def launch_line(settings: Settings, slot: str, prompt_file: Path | None) -> str:
     return line + f'{settings.launch} -- "$(cat {quoted})" && rm -f {quoted}'
 
 
+def free_terminal(settings: Settings, slug: str, cage_dir: Path, terminal: TerminalBackend) -> str | None:
+    """The terminal to start the project in: `slug`, or `slug-2` and so on while another program
+    holds the one before. None when the project's Claude session is running or starting.
+
+    What a terminal runs says nothing about Claude: an Antigravity session left open in the
+    project's terminal refused every phone message (2026-12-21). A terminal started a moment
+    ago counts as a launch, because Claude has not reported itself yet.
+    """
+    if live_terminal_session(cage_dir) or launch_under_way(settings, slug):
+        return None
+    name, numbers = slug, itertools.count(2)
+    while (shell := terminal.occupant(name)) is not None:
+        if process_age_s(shell) < settings.settle_s:
+            return None
+        name = f"{slug}-{next(numbers)}"
+    return name
+
+
 def handoff(
     settings: Settings,
     payload: object,
@@ -578,11 +604,12 @@ def handoff(
         log(settings, "allow", f"no cage in CLAUDE_CONFIG_DIR={config_dir}")
         return None
     slug = config_dir.name[len(settings.cage_prefix) :]
-    if terminal.busy(slug):
+    name = free_terminal(settings, slug, config_dir, terminal)
+    if name is None:
         log(settings, "block-busy", f"slug={slug}")
         return (
-            f"A terminal session '{slug}' is already busy on {settings.prefix}. Open it on the "
-            "computer; nothing was started and this message was not delivered."
+            f"A Claude session for '{slug}' is already running or starting on {settings.prefix}. This "
+            f"message was not delivered: open '{settings.card_name(slug)}' again in a few seconds and resend it."
         )
     cwd = Path(str(payload.get("cwd") or Path.cwd()))
     prompt = str(payload.get("prompt") or "")
@@ -590,17 +617,17 @@ def handoff(
         log(settings, "allow-too-long", f"slug={slug}")
         return None
     prompt_file = _write_prompt(config_dir, as_argument(prompt)) if prompt.strip() else None
-    error = terminal.start(slug, cwd, launch_line(settings, slot_of(slug, cwd), prompt_file))
+    error = terminal.start(name, cwd, launch_line(settings, slot_of(slug, cwd), prompt_file))
     if error:
         if prompt_file is not None:
             prompt_file.unlink(missing_ok=True)
         log(settings, "allow-launch-failed", f"slug={slug} {error[:200]}")
         return None  # the phone's session keeps the message rather than losing it
-    log(settings, "block-handed-over", f"slug={slug} cwd={cwd}")
+    log(settings, "block-handed-over", f"slug={slug} terminal={name} cwd={cwd}")
     return (
         f"Moved to a terminal session. This card closes in a few seconds; open "
         f"'{settings.card_name(slug)}' again (your message is already in it), or open session "
-        f"'{slug}' on the computer."
+        f"'{name}' on the computer."
     )
 
 
