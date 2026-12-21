@@ -4,6 +4,14 @@ All notable changes to ccage. Format follows [Keep a Changelog](https://keepacha
 
 ## [Unreleased]
 
+## [0.34.3] — 2026-12-21
+
+Patch: Opus 5.6 and Sonnet 5.6 are priced as themselves.
+
+### Fixed
+
+- **Cost estimates for Opus 5.6 and Sonnet 5.6.** Both fell through to the older generation's row: Opus 5.6 read as $5/$25 per million tokens instead of $4/$20, and cache reads of both were over-stated. A later 5.x model now takes the newest price known until its own is listed, so the next release does not repeat this.
+
 ## [0.34.2] — 2026-12-21
 
 Patch: another program open in a project's terminal no longer stops the phone from starting that project.

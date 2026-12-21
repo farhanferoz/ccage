@@ -664,6 +664,17 @@ for i in range(40):
     [ "$(_ccage_handoff_price_input claude-sonnet-5-5)" = 2 ]
     [ "$(_ccage_handoff_price_output claude-sonnet-5-5)" = 10 ]
     [ "$(_ccage_handoff_price_cache_write_1h claude-sonnet-5-5)" = 4 ]
+    # 5.6, verified 2026-12-21 (changelog 2.1.354), and a 5.x not listed yet: the newest
+    # known price, never the older generation's.
+    local m
+    for m in claude-opus-5-6 'claude-opus-5-6[1m]' claude-opus-5-9; do
+        [ "$(_ccage_handoff_price_input "$m")" = 4 ]
+        [ "$(_ccage_handoff_price_output "$m")" = 20 ]
+        [ "$(_ccage_handoff_price_cache_read "$m")" = 0.2 ]
+    done
+    [ "$(_ccage_handoff_price_output claude-sonnet-5-6)" = 10 ]
+    [ "$(_ccage_handoff_price_cache_read claude-sonnet-5-6)" = 0.1 ]
+    [ "$(_ccage_handoff_price_input claude-opus-5-20260810)" = 5 ]   # a dated Opus 5
     [ "$(_ccage_handoff_price_input 'claude-fable-5-2[1m]')" = 8 ]
     [ "$(_ccage_handoff_price_output claude-fable-5-2)" = 40 ]
     [ "$(_ccage_handoff_price_input claude-fable-5-1)" = 10 ]

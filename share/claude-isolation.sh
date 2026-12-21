@@ -878,19 +878,21 @@ SIGNORE
 # about.
 #
 # Globs so a suffixed id (e.g. `claude-opus-4-8[1m]`) matches its family.
-# updated: 2026-12-20
+# updated: 2026-12-21
+# A later 5.x takes the newest price known here until its own is listed: falling to
+# the older generation below was wrong for 5.5 and again for 5.6.
 # Args: model [prompt_tokens]. Only Haiku 5.5 is priced by the size of the prompt.
 # [!0-9] after a minor version: claude-fable-5-20261101 is a dated Fable 5, not 5.2.
 _ccage_resume_price_input() {
     case "$1" in
-        claude-fable-5-2|claude-fable-5-2[!0-9]*|claude-mythos-5-2|claude-mythos-5-2[!0-9]*) echo 8 ;;
+        claude-fable-5-[2-9]|claude-fable-5-[2-9][!0-9]*|claude-mythos-5-[2-9]|claude-mythos-5-[2-9][!0-9]*) echo 8 ;;
         claude-fable-5*|claude-mythos-5*)     echo 10 ;;
-        claude-opus-5-5*)                     echo 4 ;;   # verified 2026-10-05 (changelog 2.1.289 + pricing page)
+        claude-opus-5-[5-9]*)                 echo 4 ;;   # 5.5 and 5.6 verified 2026-12-21 (changelog 2.1.354)
         claude-opus-5*|claude-opus-4-8*|claude-opus-4-7*|claude-opus-4-6*) echo 5 ;;  # opus-5 added 2026-08-10; was falling to the default
-        claude-sonnet-5-5*)                   echo 2 ;;   # verified 2026-10-05
+        claude-sonnet-5-[5-9]*)               echo 2 ;;   # 5.5 and 5.6 verified 2026-12-21
         claude-sonnet-5*)                     echo 2 ;;   # the launch price became the standard one
         claude-sonnet-4-6*|claude-sonnet-4-5*) echo 3 ;;
-        claude-haiku-5-5*)
+        claude-haiku-5-[5-9]*)
             # fact: every token of a request whose prompt is over 100,000 tokens costs 5x
             if [ "${2:-0}" -gt 100000 ]; then echo 0.5; else echo 0.1; fi ;;
         claude-haiku-4-5*)                    echo 1 ;;
@@ -902,13 +904,13 @@ _ccage_resume_price_cache_write() {
     awk -v i="$(_ccage_resume_price_input "$1" "${2:-0}")" 'BEGIN { printf "%g\n", i * 2.00 }' # fact: Anthropic bills a 1-hour cache write at 2x the input rate
 }
 
-# Cache READS are not a flat 0.1x: 0.05x on Opus 5.5 and Sonnet 5.5, 0.025x on
+# Cache READS are not a flat 0.1x: 0.05x on Opus and Sonnet 5.5 and 5.6, 0.025x on
 # Fable / Mythos 5.1 and 5.2 (pricing page, 2026-12-20). Mirrors _ccage_handoff_cache_read_mult in
 # share/ccage-handoff.sh; a test compares the two tables model by model.
 _ccage_resume_cache_read_mult() {
     case "$1" in
-        claude-fable-5-[12]|claude-fable-5-[12][!0-9]*|claude-mythos-5-[12]|claude-mythos-5-[12][!0-9]*) echo 0.025 ;;
-        claude-opus-5-5*|claude-sonnet-5-5*)  echo 0.05 ;;
+        claude-fable-5-[1-9]|claude-fable-5-[1-9][!0-9]*|claude-mythos-5-[1-9]|claude-mythos-5-[1-9][!0-9]*) echo 0.025 ;;
+        claude-opus-5-[5-9]*|claude-sonnet-5-[5-9]*) echo 0.05 ;;
         *)                                    echo 0.10 ;;
     esac
 }

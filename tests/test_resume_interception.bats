@@ -70,6 +70,8 @@ setup() {
     run _ccage_resume_price_input claude-opus-5-5;          [ "$output" = "4" ]
     run _ccage_resume_price_input "claude-opus-5-5[1m]";    [ "$output" = "4" ]
     run _ccage_resume_price_input claude-sonnet-5-5;        [ "$output" = "2" ]
+    run _ccage_resume_price_input claude-opus-5-6;          [ "$output" = "4" ]
+    run _ccage_resume_price_input claude-opus-5-20260810;   [ "$output" = "5" ]   # a dated Opus 5
     run _ccage_resume_price_cache_write claude-opus-5-5;    [ "$output" = "8" ]
     run _ccage_resume_price_cache_write claude-sonnet-5-5;  [ "$output" = "4" ]
     run _ccage_resume_price_input claude-opus-5;            [ "$output" = "5" ]
@@ -203,7 +205,8 @@ locate_in_proj() {
     # The same answers as the handoff table, so the two cannot drift silently.
     source "$BATS_TEST_DIRNAME/../share/ccage-handoff.sh"
     local m
-    for m in claude-opus-5-5 claude-opus-5 claude-opus-4-8 claude-opus-4-7 claude-opus-4-6 \
+    for m in claude-opus-5-6 claude-opus-5-9 claude-sonnet-5-6 claude-haiku-5-6 claude-fable-5-3 \
+             claude-opus-5-20260810 claude-opus-5-5 claude-opus-5 claude-opus-4-8 claude-opus-4-7 claude-opus-4-6 \
              claude-sonnet-5-5 claude-sonnet-5 claude-sonnet-4-6 claude-sonnet-4-5 \
              claude-fable-5-2 claude-fable-5-1 claude-fable-5 \
              claude-mythos-5-2 claude-mythos-5-1 claude-mythos-5 \

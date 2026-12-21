@@ -50,24 +50,26 @@ _ccage_handoff_model_family() {
         # The 5.5 / 5.2 / 5.1 generation shares a prefix with an older model it
         # is priced differently from, so each sits ABOVE that model's glob.
         # [!0-9]: claude-fable-5-20261101 is a dated Fable 5, not 5.2.
-        claude-fable-5-2|claude-fable-5-2[!0-9]*|claude-mythos-5-2|claude-mythos-5-2[!0-9]*) echo fable52 ;;
+        # [5-9], [2-9]: a later 5.x takes the newest price known here until its own
+        # is listed; falling to the older generation was wrong for 5.5 and for 5.6.
+        claude-fable-5-[2-9]|claude-fable-5-[2-9][!0-9]*|claude-mythos-5-[2-9]|claude-mythos-5-[2-9][!0-9]*) echo fable52 ;;
         claude-fable-5-1|claude-fable-5-1[!0-9]*|claude-mythos-5-1|claude-mythos-5-1[!0-9]*) echo fable51 ;;
         claude-fable-5*|claude-mythos-5*)                    echo fable ;;
-        claude-opus-5-5*)                                    echo opus55 ;;
+        claude-opus-5-[5-9]*)                                echo opus55 ;;
         # claude-opus-5 added 2026-08-10. It was matching NOTHING and falling to
         # the `unknown` default, which happens to be the Opus rate — correct only
         # by coincidence, and silently wrong the moment Opus 5 is repriced. Same
         # defect found in `tokenol` the same day; verified there that Opus 5 is
         # $5/$25, i.e. the current Opus tier, so the family is right.
         claude-opus-5*|claude-opus-4-8*|claude-opus-4-7*|claude-opus-4-6*)  echo opus ;;
-        claude-sonnet-5-5*)                                  echo sonnet55 ;;
+        claude-sonnet-5-[5-9]*)                              echo sonnet55 ;;
         # Sonnet 5's $2/$10 launch price became the standard one.
         claude-sonnet-5*)                                    echo sonnet5 ;;
         claude-sonnet-4-6*|claude-sonnet-4-5*)               echo sonnet ;;
         # Priced at its rate for prompts up to 100,000 tokens. A request over that
         # costs 5x, which the totals summed here cannot tell apart, so a session
         # with long prompts is under-stated; the agent-cost skill splits them.
-        claude-haiku-5-5*)                                   echo haiku55 ;;
+        claude-haiku-5-[5-9]*)                               echo haiku55 ;;
         claude-haiku-4-5*)                                   echo haiku ;;
         *)                                                   echo unknown ;;
     esac
@@ -105,7 +107,7 @@ _CCAGE_CW_5M_MULT=1.25
 _CCAGE_CW_1H_MULT=2.00
 _CCAGE_CR_MULT=0.10
 # Cache reads are NOT a flat 0.1x on every model (pricing page, 2026-12-20):
-# 0.05x on Opus 5.5 and Sonnet 5.5, 0.025x on Fable / Mythos 5.1 and 5.2.
+# 0.05x on Opus and Sonnet 5.5 and 5.6, 0.025x on Fable / Mythos 5.1 and 5.2.
 _ccage_handoff_cache_read_mult() {
     case "$(_ccage_handoff_model_family "$1")" in
         fable51|fable52) echo 0.025 ;;
