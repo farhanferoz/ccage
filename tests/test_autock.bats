@@ -385,8 +385,9 @@ if os.environ.get("FAKE_PRINT_READY"):
 cap = open(os.environ["FAKE_CAPTURE"], "ab", buffering=0)
 # Record the autonomous marker the proxy exports, so tests can assert the
 # launched child actually inherits it (not just that the parent set it).
-cap.write(("ENV_CCAGE_AUTONOMOUS=%s\n"
-           % os.environ.get("CCAGE_AUTONOMOUS", "unset")).encode())
+cap.write(("ENV_CCAGE_AUTONOMOUS=%s\nLAUNCH_DIR_IS_CWD=%s\n"
+           % (os.environ.get("CCAGE_AUTONOMOUS", "unset"),
+              os.path.samefile(os.environ.get("CCAGE_LAUNCH_DIR", "/"), "."))).encode())
 buf = b""
 confirmed = False
 cleared = False
@@ -1741,6 +1742,7 @@ PY
     drive hard "--soft 10 --hard 20 --poll 1"
     [ "$status" -eq 0 ]
     cap_has "b'ENV_CCAGE_AUTONOMOUS=1'"
+    cap_has "b'LAUNCH_DIR_IS_CWD=True'"
     [ -f "$SDIR/autonomous-settings.json" ]
     grep -q '"matcher": "AskUserQuestion"' "$SDIR/autonomous-settings.json"
     grep -q 'autonomous_ask_guard.sh' "$SDIR/autonomous-settings.json"

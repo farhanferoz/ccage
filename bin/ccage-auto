@@ -1052,8 +1052,8 @@ class SessionFolder:
 
     def places(self):
         """Where the session may write its RESUME.md: the launch folder, and the worktree it
-        is in. Its done marker counts in the launch folder only: another session's in the
-        worktree would close this one."""
+        is in. Its done marker counts in the launch folder only, where mark-done puts it too
+        (CCAGE_LAUNCH_DIR): another session's in the worktree would close this one."""
         return [self.launch] if self.path == self.home else [self.launch, self.cwd]
 
     def resume_mtime(self):
@@ -1624,15 +1624,14 @@ def _git_exclude(cwd, name):
     done-marker and RESUME), so the control file never shows up as untracked.
     A no-op outside a git repo or if anything fails."""
     try:
-        gd = subprocess.run(["git", "rev-parse", "--git-dir"], cwd=cwd,
+        # one file for all of a repo's worktrees: git reads no other
+        ex = subprocess.run(["git", "rev-parse", "--git-path", "info/exclude"], cwd=cwd,
                             capture_output=True, text=True, timeout=GIT_TIMEOUT_S).stdout.strip()
     except Exception:
         return
-    if not gd:
+    if not ex:
         return
-    if not os.path.isabs(gd):
-        gd = os.path.join(cwd, gd)
-    ex = os.path.join(gd, "info", "exclude")
+    ex = os.path.join(cwd, ex)
     try:
         os.makedirs(os.path.dirname(ex), exist_ok=True)
         existing = ""
@@ -4899,6 +4898,8 @@ def main():
     # this directory; this is what tells the hook apart from "some other,
     # still-running session's watcher".
     os.environ["CCAGE_AUTOCK_WATCHER_PID"] = str(os.getpid())
+    # For checkpoint-init.sh mark-done, run in a worktree the session has moved to.
+    os.environ["CCAGE_LAUNCH_DIR"] = cwd
     # A --weekly-floor flag must reach the child shell as the env var: the
     # ccage wrapper's _ccage_seed_statusline_tee keys on it to seed the sensor
     # tee, and the /checkpoint-threshold status path may read it back.

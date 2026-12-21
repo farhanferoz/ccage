@@ -4,6 +4,16 @@ All notable changes to ccage. Format follows [Keep a Changelog](https://keepacha
 
 ## [Unreleased]
 
+## [0.35.2] — 2026-12-21
+
+Patch: the two things 0.35.1 left open for sessions in a git worktree.
+
+### Fixed
+
+- **A session that finishes for good inside a worktree is closed.** `/checkpoint --final` wrote its done marker in the worktree only, where `ccage-auto` does not look, so the session stayed open. The marker now also goes to the folder `ccage-auto` was launched in (`CCAGE_LAUNCH_DIR`, set by `ccage-auto`), if that is the same repository.
+- **Messages you left unsaved in a worktree are listed at the next start.** A conversation that began in the project and ended in one of its worktrees is read too.
+- **`RESUME.md` and `ccage`'s own files no longer show up as untracked in a worktree.** Their ignore line went to a file git does not read there.
+
 ## [0.35.1] — 2026-12-21
 
 Patch: a session that works in a git worktree is still checkpointed, cleared and resumed.

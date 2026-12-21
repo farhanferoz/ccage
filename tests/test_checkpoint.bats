@@ -318,3 +318,21 @@ repo_git() { git -C "$REPO" -c user.name=t -c user.email=t@example.invalid "$@";
     [ "$status" -eq 2 ]
     [[ "$output" == *"usage:"* ]]
 }
+
+@test "mark-done in a worktree also marks the folder ccage-auto was launched in, and only that repository's" {
+    local tree="$BATS_TEST_TMPDIR/tree" other="$BATS_TEST_TMPDIR/other"
+    git -C "$REPO" init -q
+    git -C "$REPO" -c user.name=t -c user.email=t@t commit -q --allow-empty -m one
+    git -C "$REPO" worktree add -q "$tree"
+    git init -q "$other"
+    cd "$tree"
+    CCAGE_LAUNCH_DIR="$other" bash "$HELPER" mark-done
+    [ -f "$tree/.ccage-session-done" ]
+    [ ! -e "$other/.ccage-session-done" ]
+    CCAGE_LAUNCH_DIR="$REPO" bash "$HELPER" mark-done
+    [ -f "$REPO/.ccage-session-done" ]
+    [ -z "$(git -C "$REPO" status --porcelain)$(git -C "$tree" status --porcelain)" ]
+    CCAGE_LAUNCH_DIR="$REPO" bash "$HELPER" clear-done
+    [ ! -e "$REPO/.ccage-session-done" ]
+    [ ! -e "$tree/.ccage-session-done" ]
+}

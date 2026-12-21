@@ -445,10 +445,13 @@ def worker_meta(transcript: Path) -> dict:
 
 def previous_transcripts(config: str, project: str, session_id: str | None) -> Iterator[Path]:
     """The transcripts of the project's sessions that are over, newest first: not `session_id`, not one still open in
-    another terminal, not a script's `claude -p` run."""
-    current = {session_id, *_open_elsewhere(Path(config))}
-    return (p for p in _transcripts(Path(config) / "projects" / project_slug(project))
-            if p.stem not in current and not _is_scripted(p))
+    another terminal, not a script's `claude -p` run. One that ended in a worktree lies in the worktree's folder; it
+    is the project's if it began here."""
+    current, slug = {session_id, *_open_elsewhere(Path(config))}, project_slug(project)
+    folders = (Path(config) / "projects").glob(f"{slug}*")
+    here = [f for f in folders if f.name == slug or f.name.startswith(f"{slug}--claude-worktrees-")]
+    return (p for p in _transcripts(*here) if p.stem not in current and not _is_scripted(p)
+            and (p.parent.name == slug or _first_value(p, "cwd") == project))
 
 
 def _open_elsewhere(config: Path) -> set[str]:
@@ -547,15 +550,20 @@ def _ancestors(processes: dict[int, tuple[int, str]]) -> set[int]:
 
 def _is_scripted(transcript: Path) -> bool:
     """True if the first row that names its entrypoint names the SDK's ("sdk-cli": `claude -p`)."""
+    return _first_value(transcript, "entrypoint").startswith("sdk")
+
+
+def _first_value(transcript: Path, key: str) -> str:
+    """The text the first row that has `key` gives it, "" when none does or the file cannot be read."""
     try:
         with transcript.open("rb") as fh:
             for line in fh:
-                found = re.search(rb'"entrypoint":\s*"([^"]*)"', line)
+                found = re.search(rb'"%s":\s*"([^"]*)"' % key.encode(), line)
                 if found:
-                    return found.group(1).startswith(b"sdk")
+                    return found.group(1).decode("utf-8", "replace")
     except OSError:
         pass
-    return False
+    return ""
 
 
 def _transcripts(*folders: Path, name: str = "*.jsonl") -> list[Path]:

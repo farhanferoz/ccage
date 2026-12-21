@@ -59,6 +59,17 @@ def test_a_refused_save_is_no_save(unsaved):
     assert unsaved(rows + call(6, "Bash", SAVE)) == ""
 
 
+def test_a_conversation_that_ended_in_a_worktree_is_read_if_it_began_here(unsaved, tmp_path):
+    """EnterWorktree moves the file to the worktree's folder; one begun there is another session's (its own RESUME)."""
+    unsaved([])
+    tree = tmp_path / "projects" / (t.project_slug(PROJECT) + "--claude-worktrees-fix")
+    tree.mkdir()
+    for name, began in (("moved", PROJECT), ("theirs", f"{PROJECT}/.claude/worktrees/fix")):
+        (tree / f"{name}.jsonl").write_text(json.dumps({**said(1, f"rule from {name}"), "cwd": began}) + "\n")
+    out = unsaved([])
+    assert "rule from moved" in out and "rule from theirs" not in out
+
+
 def test_a_short_session_in_between_does_not_hide_the_ruling(unsaved):
     unsaved([said(1, "an older one")], name="oldest", age=30)
     unsaved([*call(2, "Bash", SAVE), said(3, "drop the third arm")], name="old", age=20)

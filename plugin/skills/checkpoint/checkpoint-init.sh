@@ -50,9 +50,21 @@ say() { printf 'checkpoint-init: %s\n' "$*" >&2; }
 exclude_add() {
     git rev-parse --git-dir >/dev/null 2>&1 || return 0
     local ex
-    ex="$(git rev-parse --git-dir)/info/exclude"
+    ex="$(git rev-parse --git-path info/exclude)"     # one for all worktrees: git reads no other
     mkdir -p "$(dirname "$ex")"
     grep -qxF "$1" "$ex" 2>/dev/null || printf '%s\n' "$1" >> "$ex"
+}
+
+# The done marker in the folder ccage-auto was launched in, when this session has since moved
+# to another worktree of the same repository: ccage-auto looks for it there only, as one in
+# the worktree may be another session's. Prints nothing when the session has not moved.
+launch_marker() {
+    local common there
+    [ -n "${CCAGE_LAUNCH_DIR:-}" ] && ! [ "$CCAGE_LAUNCH_DIR" -ef . ] || return 0
+    common="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 0
+    there="$(git -C "$CCAGE_LAUNCH_DIR" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 0
+    [ "$common" = "$there" ] && printf '%s\n' "$CCAGE_LAUNCH_DIR/$marker"
+    return 0
 }
 
 # Lazy migration of the old personal-log name. Only a CHANGELOG file that git
@@ -72,7 +84,7 @@ migrate_history() {
     else
         local ex tmp
         mv -- "$legacy_history" "$history"
-        ex="$(git rev-parse --git-dir)/info/exclude"
+        ex="$(git rev-parse --git-path info/exclude)"
         if [ -f "$ex" ]; then
             tmp="$(mktemp)"
             grep -vxF "$legacy_history" "$ex" > "$tmp"   # exit 1 when nothing is left: not an error here
@@ -235,6 +247,8 @@ EOF
         [ -n "${CHECKPOINT_AUDIT_ACCEPT:-}" ] && printf 'audit findings accepted: %s\n' "$CHECKPOINT_AUDIT_ACCEPT" >> "$marker"
         exclude_add "$marker"
         printf 'marked done: %s\n' "$marker"
+        launched="$(launch_marker)"
+        [ -z "$launched" ] || { cp -- "$marker" "$launched" && printf 'marked done: %s\n' "$launched"; }
         ;;
 
     clear-done)
@@ -242,6 +256,8 @@ EOF
         # the marker so helpers don't stand down. Idempotent; no-op if absent.
         rm -f -- "$marker"
         printf 'cleared: %s\n' "$marker"
+        launched="$(launch_marker)"
+        [ -z "$launched" ] || { rm -f -- "$launched" && printf 'cleared: %s\n' "$launched"; }
         ;;
 
     *)
