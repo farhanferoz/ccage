@@ -124,7 +124,8 @@ MACHINE_PREFIXES = ("<system-reminder>", "<teammate-message", "<cross-session-me
                     "Another Claude session sent a message", "[SYSTEM NOTIFICATION", "Stop hook feedback",
                     "[auto-checkpoint]", "[supervisor]", "[keep-warm]",
                     "[weekly-limit floor]", "[ccage circuit-breaker]", "Resume the task from RESUME.md", "[queued ",
-                    "The owner archived this session's phone card")
+                    "The owner archived this session's phone card",
+                    "Started by the session ")        # a slot's first text, typed by the session that opened it
 # A slash command's rows hold no words to quote either, but the owner is there, typing it.
 NOT_OWNER_PREFIXES = (*MACHINE_PREFIXES, "<local-command", "<command-name>")
 REVIEW_TIMEOUT_S = 900

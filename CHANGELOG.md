@@ -6,6 +6,8 @@ All notable changes to ccage. Format follows [Keep a Changelog](https://keepacha
 
 ### Fixed
 
+- **You count as away only when you are silent in every session.** A session that had asked you something half an hour ago took you to be away and decided for itself, although you were typing in another session at that moment. Now nobody may have typed in any session of the machine for `CCAGE_QUESTION_AWAY_S` (30 minutes), or for `CCAGE_LEFT_AWAY_S` (5 minutes) after you said you are leaving. Sessions on another machine are not seen.
+- **A slot's first message is no longer read as yours.** "Started by the session ..." is typed by the session that opened the slot.
 - **The Stop hook counts only real tasks as open.** The words "Task #1 created" in any output, such as a printed file, counted as a task of the session, and its stops were refused over it.
 
 ## [0.38.1] — 2026-12-22

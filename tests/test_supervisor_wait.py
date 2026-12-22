@@ -461,6 +461,19 @@ def test_no_wake_when_the_question_is(tmp_path, why, build):
     assert c.idle_tick() == 0, why
 
 
+def test_no_wake_while_the_owner_types_in_another_project(tmp_path):
+    (tmp_path / ".claude-demo").mkdir()
+    c = Conversation(tmp_path / ".claude-demo")
+    c.row(ASKED_LONG_AGO, "Shall I post it?")
+    other = tmp_path / ".claude-other/projects/slug2/x.jsonl"
+    other.parent.mkdir(parents=True)
+    c.row(120, "How far is it?", name="tmp", owner=True)
+    os.rename(c.h.transcript.with_name("tmp.jsonl"), other)
+    assert c.idle_tick() == 0
+    other.unlink()
+    assert c.idle_tick() == 1
+
+
 def test_a_question_survives_our_own_clear_and_another_sessions_message(tmp_path):
     c = Conversation(tmp_path)
     c.row(5 * 3600 + 60, "Shall I start?")                      # before this run: hides nothing

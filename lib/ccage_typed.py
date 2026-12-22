@@ -39,14 +39,17 @@ Prints the owner's messages that the project's previous sessions never saved: th
 of the RESUME file, in the newest session that made one or any after it. Nothing when there are none. CCAGE_UNSAVED_MESSAGES caps how many
 are shown (default 3, 0 = off). Exit 0, or 4 when the transcript cannot be read.
 
-`open_question()` finds the question the owner has not answered: past CCAGE_QUESTION_AWAY_S they count as away, for
-~/.claude/hooks/open_item_guard.sh and ccage-auto's supervisor. `worker_meta()` is the one lookup of a worker's name, for the Stop guard and lib/subagent_watch.py.
+`owner_away()` is the one answer to "is the owner away": silent in EVERY session of this machine, not only in this one
+(sessions on another machine are not seen). `open_question()` finds the question they have not answered, and
+`left_unanswered()` says when it has stood long enough and they are away, for ~/.claude/hooks/open_item_guard.sh and
+ccage-auto's supervisor. `owner_quote()` checks words a file quotes as theirs. `worker_meta()` is the one lookup of a worker's name, for the Stop guard and lib/subagent_watch.py.
 
 Dependencies: standard library and ccage_plan (installed beside this file, or in lib/).
 """
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
 import glob
 import itertools
@@ -58,6 +61,7 @@ import sys
 import time
 from collections.abc import Container, Iterable, Iterator
 from pathlib import Path
+from typing import NamedTuple
 
 try:
     from . import ccage_plan
@@ -73,6 +77,12 @@ QUESTION_AWAY_ENV = "CCAGE_QUESTION_AWAY_S"
 # (2026-12-21: "maybe half an hour, you should assume that I'm away"). Of a month's 3,280 questions 155 stood longer,
 # and about 40 of those were then answered directly.
 DEFAULT_QUESTION_AWAY_S = 1800.0
+LEFT_AWAY_ENV = "CCAGE_LEFT_AWAY_S"
+# Silence after "I'm off" that makes it true: 392 of 398 gaps after such words were shorter (15-22 December 2026), as the
+# owner says it in one session and goes on in another.
+DEFAULT_LEFT_AWAY_S = 300.0
+# How far back the owner's last sitting is looked for: 2 hours first, as it is mostly there, at last 5 days.
+SITTING_LOOKBACKS_S = tuple(hours * 3600.0 for hours in (2, 8, 32, 128))
 READ_CHUNK_BYTES = 256 * 1024            # I/O granularity of the backward read; changes no result
 REORDER_ENV = "CCAGE_TYPED_REORDER_S"
 # How far a row's stamp may lag rows appended before it. Rows are NOT appended in time order: across
@@ -124,6 +134,23 @@ _ADVICE = re.compile(r"\b(?:I'd|recommend|suggest|propose|you)", re.IGNORECASE)
 # The sections our own reply rules ask for below the text: what stands before the first one closes the reply as well.
 _CLOSING_SECTION = re.compile(r"^[^\w\n]*(?:open items|gap check|design check)[^\w\n]*$", re.IGNORECASE | re.MULTILINE)
 SPOKEN = re.compile(r'"[^"\n]*"|\u201c[^\u201d\n]*\u201d')  # somebody's words quoted back, the owner's own as a rule
+
+
+# The owner says they are leaving, in the forms they use (133 of 8,070 messages of Nov-Dec 2026).
+LEAVING = re.compile(
+    r"\bi(?:['\u2019]?m| am|['\u2019]?ll be| will be) (?:going (?:to be )?|about to go |to be )?(?:away|off)\b"
+    r"|\bi(?:['\u2019]?m| am) (?:leaving it|(?:about to|going to) (?:go to )?(?:sleep|bed))\b"
+    r"|\b(?:need|have|about) to go(?: away| now| shortly| in \w+ min)"
+    r"|\bi(?: won['\u2019]?t|['\u2019]?m not going to) be (?:here|around)\b(?! all)"
+    r"|\bi(?:['\u2019]?ll| will) be back\b", re.IGNORECASE)
+# Text the owner pasted: somebody else's words. The tags carry a random id.
+_PASTED = re.compile(r"<pasted_content\b[^>]*>.*?(?:</pasted_content\b[^>]*>|\Z)", re.DOTALL)
+
+# `owner, 22 December: "..."`, with `, to "<the question they answered>"` where the words are few.
+_QUOTE_LINE = re.compile(r'\bowner\b[^"\n]{0,80}:\s*"(?P<words>[^"\n]+)"(?:\s*,?\s*to:?\s*"(?P<question>[^"\n]+)")?', re.IGNORECASE)
+_GAP = re.compile(r"\.{3}|\u2026")
+_SENTENCES = re.compile(r"(?<=[.?!])\s+|\n+")
+QUOTE_ALONE_WORDS = 8                    # fewer say nothing without their question: 36 of 1,426 messages were a bare yes
 
 
 class TypedReadError(OSError):
@@ -305,14 +332,179 @@ def last_write_at(transcript: Path, target: Path, chunk_bytes: int = READ_CHUNK_
     return 0.0
 
 
+def _messages(transcript: Path, since: float) -> Iterator[tuple[float, str]]:
+    """(epoch time, text) of what the owner wrote after `since`, newest first; their commands and what
+    ccage types for them (known by its opening words, not by its time, which a ruling may share) are left out."""
+    for at, row in typed_rows(transcript, since):
+        text = typed_text(row).strip()
+        if text and "<command-name>" not in str((row.get("message") or {}).get("content")) \
+                and not _BARE_COMMAND.fullmatch(text) \
+                and not text.startswith((*ccage_plan.NOT_OWNER_PREFIXES, "<command-", *_PEER_OPENINGS)):
+            yield at, text
+
+
 def unsaved_messages(transcript: Path, saved_at: float) -> list[tuple[float, str]]:
-    """(epoch time, text) of what the owner wrote after `saved_at`, oldest first; their commands and
-    what ccage types for them (known by its opening words, not by its time, which a ruling may share) are left out."""
-    found = [(at, " ".join(typed_text(row).split())) for at, row in typed_rows(transcript, saved_at)
-             if "<command-name>" not in str((row.get("message") or {}).get("content"))]
-    return [(at, text) for at, text in reversed(found)
-            if text and not _BARE_COMMAND.fullmatch(text)
-            and not text.startswith((*ccage_plan.NOT_OWNER_PREFIXES, "<command-", *_PEER_OPENINGS))]
+    """(epoch time, text on one line) of what the owner wrote after `saved_at`, oldest first."""
+    return [(at, " ".join(text.split())) for at, text in _messages(transcript, saved_at)][::-1]
+
+
+class Typed(NamedTuple):
+    """One message of the owner's: when, its words without what they pasted, and the transcript it stands in."""
+    at: float
+    text: str
+    transcript: Path
+
+
+class Away(NamedTuple):
+    """Why the owner counts as away, in words that follow "the owner"; `said_so` when they announced it."""
+    why: str
+    said_so: bool
+
+
+def _config_dir() -> Path:
+    return Path(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude"))
+
+
+def _config_folders(config: Path) -> list[Path]:
+    """`config` and every `.claude*` folder beside it (one a project and slot). Never the home folder by name, so a run
+    with a CLAUDE_CONFIG_DIR of its own reads nothing else."""
+    config = Path(os.path.realpath(config))
+    beside = (Path(os.path.realpath(f)) for f in config.parent.glob(".claude*") if f.is_dir())
+    return list(dict.fromkeys([config, *beside]))
+
+
+def _injected_at(transcript: Path) -> list[float]:
+    """When ccage-auto last typed for this project, in each slot of the transcript's config folder."""
+    slug, state = transcript.parent.name, transcript.parent.parent.parent / "stop_guard_state"
+    found = []
+    for marker in (state / f"{slug}.injected", *state.glob(glob.escape(slug) + ".*.injected")):
+        with contextlib.suppress(OSError):
+            found.append(marker.stat().st_mtime)
+    return found
+
+
+def typed_anywhere(config: Path, since: float, *, by_marker: bool = True) -> list[Typed]:
+    """What the owner typed after `since` in any session of this machine, newest first. Left out: slash commands (no
+    mark tells who typed one), scripts' runs, other sessions' texts, and what ccage-auto typed, known by its opening
+    words and, with `by_marker`, by the time in its marker file."""
+    tolerance = non_negative_setting(INJECTION_TOLERANCE_ENV, DEFAULT_INJECTION_TOLERANCE_S)[0]
+    folders = (project for folder in _config_folders(config) for project in (folder / "projects").glob("*"))
+    found: list[Typed] = []
+    for transcript in _transcripts(*folders):
+        try:
+            if transcript.stat().st_mtime <= since:
+                break
+            messages = list(_messages(transcript, since))
+        except OSError:                          # one unreadable session hides itself, not the others
+            continue
+        if not messages or _is_scripted(transcript):
+            continue
+        ours = _injected_at(transcript) if by_marker else []
+        found += [Typed(at, _PASTED.sub(" ", text).strip(), transcript) for at, text in messages if all(abs(at - t) > tolerance for t in ours)]
+    return sorted(found, key=lambda typed: typed.at, reverse=True)
+
+
+def owner_away(config: Path | None = None, now: float | None = None) -> Away | None:
+    """Why the owner is away, None while they are here: nobody typed in any session for CCAGE_QUESTION_AWAY_S, or for
+    CCAGE_LEFT_AWAY_S after they said in the same sitting that they are leaving. (22 December 2026: a session took
+    them to be away and built two changes they had not accepted, 14 s after they had typed in another.)"""
+    now, config = time.time() if now is None else now, config or _config_dir()
+    if any(typed.at <= now for typed in typed_anywhere(config, now - non_negative_setting(LEFT_AWAY_ENV, DEFAULT_LEFT_AWAY_S)[0])):
+        return None
+    newest, leaving = _last_sitting(config, now)
+    if leaving:
+        return Away(f"said they are away ('{leaving[:120]}') and has typed in no session since", True)
+    silent_s = now - newest
+    if silent_s < question_away_s() or question_away_s() == float("inf"):
+        return None
+    return Away(f"has typed in no session for {silent_s / 60:.0f} minutes" if newest else "has typed in no session for days", False)
+
+
+def _last_sitting(config: Path, now: float) -> tuple[float, str]:
+    """(when the owner last typed, their message that they are leaving, "" for none) of the sitting before `now`: the
+    messages with no gap of the attended window between them. (0.0, "") when they typed nothing in days."""
+    gap = non_negative_setting(ATTENDED_WINDOW_ENV, DEFAULT_ATTENDED_WINDOW_S)[0]
+    newest = 0.0
+    for lookback in SITTING_LOOKBACKS_S:
+        sitting = [typed for typed in typed_anywhere(config, now - lookback) if typed.at <= now]
+        newest = sitting[0].at if sitting else 0.0
+        for typed, newer in zip(sitting, [newest, *(typed.at for typed in sitting)]):
+            if newer - typed.at > gap:
+                return newest, ""                # an earlier sitting: they were gone and came back
+            if LEAVING.search(typed.text):
+                return newest, typed.text
+    return newest, ""
+
+
+def _plain_sentences(text: str) -> list[str]:
+    """The sentences of a text in plain letters, without case, spacing or their closing marks."""
+    parts = (" ".join(_words(part)).casefold().rstrip(".?!, ") for part in _SENTENCES.split(text))
+    return [part for part in parts if part]
+
+
+def _stands_whole(quoted: str, message: str) -> bool:
+    """True if `quoted` is made of whole sentences of `message`, in its order, "..." standing for what is left out: a
+    part of a sentence could drop the "don't" before it."""
+    said, at = _plain_sentences(message), 0
+    for piece in filter(None, map(_plain_sentences, _GAP.split(quoted))):
+        starts = (i for i in range(at, len(said) - len(piece) + 1) if said[i:i + len(piece)] == piece)
+        start = next(starts, None)
+        if start is None:
+            return False
+        at = start + len(piece)
+    return at > 0
+
+
+def stands_in(quoted: str, text: str) -> bool:
+    """True if the words of `quoted` stand in `text` in that order, "..." standing for any words left out."""
+    pieces = [r"\s+".join(map(re.escape, _words(piece))) for piece in _GAP.split(quoted) if _words(piece)]
+    plain = re.sub(r"[*`]", "", text.translate(_PLAIN))
+    return bool(pieces) and re.search(r"(?<!\w)" + ".*?".join(pieces) + r"(?!\w)", plain, re.IGNORECASE | re.DOTALL) is not None
+
+
+def _reply_before(typed: Typed) -> str:
+    """The reply that had ended the turn before the owner typed this, in the same transcript."""
+    for raw in _lines_reversed(typed.transcript, READ_CHUNK_BYTES):
+        if b'"end_turn"' not in raw:
+            continue
+        row = ccage_plan.json_row(raw)
+        said = _closing_text(row) if row else ""
+        if said and (_epoch(row.get("timestamp")) or typed.at) < typed.at:
+            return said
+    return ""
+
+
+def owner_quote(line: str, config: Path, project: str, since: float) -> tuple[bool, str]:
+    """(True, question and answer) if `line` holds words the owner typed after `since`, as `owner: "<their words>"`;
+    else (False, what is wrong with it). QUOTE_ALONE_WORDS words or more: whole sentences of one message, typed in any
+    project. Fewer: a whole message typed in this one, with `, to "<question>?"` naming what it answered, which must
+    stand in the reply before it. A line may hold several quotes; one that holds is enough."""
+    quotes = [(m["words"], m["question"] or "") for m in _QUOTE_LINE.finditer(line.translate(_PLAIN))]
+    if not quotes:
+        return False, 'the line holds no words of theirs, as owner: "<what they typed>"'
+    messages = typed_anywhere(config, since, by_marker=False)     # the words are proof enough of who typed them
+    wrong = []
+    for words, question in quotes:
+        shown = f'"{words}"' + (f', to "{question}"' if question else "")
+        fault = _quote_fault(words, question, messages, project_slug(project))
+        if not fault:
+            return True, shown
+        wrong.append(f"{fault}: {shown}")
+    return False, "; ".join(wrong)
+
+
+def _quote_fault(words: str, question: str, messages: list[Typed], slug: str) -> str:
+    """Why `words` do not count as the owner's, "" when they do (see owner_quote)."""
+    if len(_words(words)) >= QUOTE_ALONE_WORDS:
+        whole = any(_stands_whole(words, typed.text) for typed in messages)
+        return "" if whole else "no message of theirs since then holds these as whole sentences"
+    if not question.endswith("?"):
+        return 'so few words need the question they answered, as , to "<question>?"'
+    answers = (typed for typed in messages if typed.transcript.parent.name == slug
+               and _plain_sentences(typed.text) == _plain_sentences(words))
+    if any(stands_in(question, _reply_before(typed)) for typed in answers):
+        return ""
+    return "no whole message of theirs in this project since then says this in answer to that question"
 
 
 def non_negative_setting(name: str, default: float, env: dict[str, str] | None = None) -> tuple[float, str | None]:
@@ -490,10 +682,12 @@ def question_away_s() -> float:
     return non_negative_setting(QUESTION_AWAY_ENV, DEFAULT_QUESTION_AWAY_S)[0] or float("inf")
 
 
-def left_unanswered(question: tuple[float, str], now: float | None = None) -> str:
-    """"question of 21:30 UTC has had no answer for 34 minutes", "" while it is younger than the setting."""
-    age = (time.time() if now is None else now) - question[0]
-    if age < question_away_s():
+def left_unanswered(question: tuple[float, str], now: float | None = None, config: Path | None = None) -> str:
+    """"question of 21:30 UTC has had no answer for 34 minutes", "" while it is younger than the setting or the owner is
+    typing in any session (`config`: this one's folder, CLAUDE_CONFIG_DIR by default)."""
+    now = time.time() if now is None else now
+    age = now - question[0]
+    if age < question_away_s() or owner_away(config, now) is None:
         return ""
     asked = time.strftime("%H:%M UTC", time.gmtime(question[0]))
     return f"question of {asked} has had no answer for {age / 60:.0f} minutes"

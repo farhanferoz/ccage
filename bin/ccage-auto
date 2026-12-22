@@ -3398,7 +3398,7 @@ class Watcher:
                 self.question_read = self.last_growth
             if self.question is None or self.question[0] <= self.question_woken:
                 return False
-            unanswered = _ccage_typed.left_unanswered(self.question)
+            unanswered = _ccage_typed.left_unanswered(self.question, config=Path(self._config_dir()))
             if not unanswered:
                 return False
         asked, sentence = self.question
