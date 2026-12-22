@@ -9,6 +9,7 @@
 #   checkpoint-init.sh bootstrap   # create RESUME/HISTORY if absent + exclude
 #   checkpoint-init.sh mark-done [--owner "<their whole message>"]   # write the .ccage-session-done marker (--final)
 #   checkpoint-init.sh clear-done  # remove it (any non-final checkpoint)
+#   checkpoint-init.sh check       # an independent check of this session; prints the line for the owner
 #
 # The .ccage-session-done marker is the "this session's work is really finished"
 # signal that outlives /clear (which wipes context, so an in-memory flag can't
@@ -265,8 +266,19 @@ EOF
         fi
         ;;
 
+    check)
+        # The last step before the closing reply. Another model reads what the session did beside its plan and
+        # what the owner agreed (lib/ccage_check.py); at most 90 s. It never stops a checkpoint.
+        here="$(dirname "$(readlink -f "$0")")"
+        for cand in "$here/../../hooks/ccage_check.py" "$here/../../../lib/ccage_check.py" \
+                    "${CCAGE_HOOKS_DIR:-$HOME/.claude/hooks}/ccage_check.py"; do
+            [ -f "$cand" ] && command -v python3 >/dev/null 2>&1 && exec python3 "$cand" run
+        done
+        say "no check: ccage_check.py is not installed here; end the reply without its line"
+        ;;
+
     *)
-        printf 'usage: checkpoint-init.sh [paths|bootstrap|mark-done|clear-done]\n' >&2
+        printf 'usage: checkpoint-init.sh [paths|bootstrap|mark-done|clear-done|check]\n' >&2
         exit 2
         ;;
 esac

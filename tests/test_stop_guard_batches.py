@@ -41,6 +41,7 @@ def cage(tmp_path, plan, began=None):
     c = new_cage(tmp_path, plan=plan, watch_out=WATCH_HEADER + watch_row("596"))
     if began:
         start(c, began)
+    c.checked()
     c.append({"type": "assistant", "message": {"content": [
         {"type": "tool_use", "name": "Bash", "input": {"command": "sed -i s/a/b/ plan.md"}}]}})
     return c

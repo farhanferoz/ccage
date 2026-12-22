@@ -415,7 +415,7 @@ The goal is a **merge**, not a rewrite, done in as few tool calls as possible.
      through `CHECKPOINT_AUDIT_ACCEPT="<why>"`. Also check what the script
      cannot see: data placed per the project's rules (NAS vs local disk), large
      items in `disk.toml`, GPU leases released. **Report the audit's
-     result in the step-9 message** — the owner should never have to ask whether
+     result in the step-10 message** — the owner should never have to ask whether
      clean-up was done (owner, 2026-10-17: "i should not have to ask you again
      and again").
    - **no `--final`** (plain, `--tidy` alone, `--merge-slots`) → run the same
@@ -423,7 +423,13 @@ The goal is a **merge**, not a rewrite, done in as few tool calls as possible.
 
    This is what makes `/keepwarm` and, where it is installed, `ccage-auto` stand
    down on `--final` and keep going otherwise. Skip gracefully if the helper is missing.
-9. **End by telling the user:** `RESUME updated — safe to /clear.` (append
+9. **Get the independent check (one Bash call, timeout 120000 ms).** After the marker, run
+   `bash "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/checkpoint/checkpoint-init.sh" check`. Another model
+   compares what this session did with its plan and with what the owner agreed, in 15 to 50 s. Copy the line it
+   prints, `> For the owner: ...`, into the closing reply **word for word**: it is the owner's, not yours to
+   soften, and an answer of yours goes in a sentence of its own below it. A departure it names that is real goes into
+   `### Next` as the first thing to put right. If it prints no line, go on without one.
+10. **End by telling the user:** `RESUME updated — safe to /clear.` (append
    `, HISTORY rolled` only if step 5 actually moved a block; append
    `, marked done` on `--final`, followed by the audit result: what was cleaned,
    what was accepted and why). **If `clear-done` printed that ccage-auto runs this

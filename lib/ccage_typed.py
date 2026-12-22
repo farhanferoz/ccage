@@ -160,7 +160,7 @@ class TypedReadError(OSError):
     """The transcript exists but could not be read; the message names the remedy."""
 
 
-def _epoch(stamp: object) -> float | None:
+def epoch(stamp: object) -> float | None:
     """Seconds since the epoch of a row's ISO-8601 `timestamp` field, None when absent or malformed."""
     try:
         return dt.datetime.fromisoformat(str(stamp).replace("Z", "+00:00")).timestamp()
@@ -193,7 +193,7 @@ def typed_row_at(row: dict) -> float | None:
         return None
     if typed_text(row).lstrip().startswith(ccage_plan.MACHINE_PREFIXES):
         return None
-    return _epoch(row.get("timestamp"))
+    return epoch(row.get("timestamp"))
 
 
 # A phone or a Mac turns straight quotes and "--" into these; the session quotes them straight.
@@ -264,7 +264,7 @@ def typed_rows(transcript: Path, since: float, *, injected_at: float | None = No
             row = ccage_plan.json_row(raw)
             if row is None:
                 continue
-            when = _epoch(row.get("timestamp"))
+            when = epoch(row.get("timestamp"))
             if when is not None and when <= stop_before:
                 return
             typed = typed_row_at(row)
@@ -336,7 +336,7 @@ def last_write_at(transcript: Path, target: Path, chunk_bytes: int = READ_CHUNK_
                 done.add(str(block.get("tool_use_id")))
             elif (block.get("type") == "tool_use" and block.get("id") in done
                   and writes_file(str(block.get("name")), block.get("input") or {}, target)):
-                return _epoch(row.get("timestamp")) or 0.0
+                return epoch(row.get("timestamp")) or 0.0
     return 0.0
 
 
@@ -476,8 +476,8 @@ def _reply_before(typed: Typed) -> str:
         if b'"end_turn"' not in raw:
             continue
         row = ccage_plan.json_row(raw)
-        said = _closing_text(row) if row else ""
-        if said and (_epoch(row.get("timestamp")) or typed.at) < typed.at:
+        said = closing_text(row) if row else ""
+        if said and (epoch(row.get("timestamp")) or typed.at) < typed.at:
             return said
     return ""
 
@@ -611,7 +611,7 @@ def question_to_owner(text: str) -> str:
     return by_words or (wanted.group(0) if wanted else closing_question(text))
 
 
-def _closing_text(row: dict) -> str:
+def closing_text(row: dict) -> str:
     """The text of an assistant row that ended a turn, else "": text between tool calls never reached the owner."""
     message = row.get("message")
     if row.get("type") != "assistant" or not isinstance(message, dict) or message.get("stop_reason") != "end_turn":
@@ -643,8 +643,8 @@ def open_question(folder: Path, asked_in: Container[Path] | None = None, since: 
             if at is not None:
                 typed = max(typed, at)
                 break
-            question = question_to_owner(_closing_text(row)) if questions else ""
-            when = _epoch(row.get("timestamp"))
+            question = question_to_owner(closing_text(row)) if questions else ""
+            when = epoch(row.get("timestamp"))
             if question and when is not None:
                 asked.append((when, question))
     return min((q for q in asked if q[0] > typed), default=None)
@@ -691,7 +691,7 @@ def ended_on(transcript: Path, token: str) -> float | None:
         if row.get("type") == "user" or ccage_plan.queued_command(row) is not None:
             return None
         if row.get("type") == "assistant":
-            return _epoch(row.get("timestamp")) if says_checkpointed(_closing_text(row), token) else None
+            return epoch(row.get("timestamp")) if says_checkpointed(closing_text(row), token) else None
     return None
 
 

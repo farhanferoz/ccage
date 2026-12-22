@@ -183,6 +183,7 @@ setup() {
     [ -f "$FAKE_HOME/.claude/hooks/ccage_plan.py" ]
     [ -f "$FAKE_HOME/.claude/hooks/ccage_typed.py" ]
     [ -f "$FAKE_HOME/.claude/hooks/ccage_batches.py" ]
+    [ -f "$FAKE_HOME/.claude/hooks/ccage_check.py" ]
     [ -f "$FAKE_HOME/.claude/hooks/ccage_local_hooks.py" ]
     [ -f "$FAKE_HOME/.local/share/ccage/prompts/review.md" ]
 }
@@ -242,6 +243,7 @@ setup() {
     [ -x "$FAKE_HOME/.claude/hooks/stop_continuation_guard.sh" ]
     [ -f "$FAKE_HOME/.claude/hooks/ccage_typed.py" ]
     [ -f "$FAKE_HOME/.claude/hooks/ccage_batches.py" ]
+    [ -f "$FAKE_HOME/.claude/hooks/ccage_check.py" ]
     [ -f "$FAKE_HOME/.claude/hooks/ccage_plan.py" ]
 }
 
@@ -261,6 +263,7 @@ setup() {
     [ ! -e "$FAKE_HOME/.claude/hooks/resume_budget_check.sh" ]
     [ ! -e "$FAKE_HOME/.claude/hooks/lib/plan_docs.sh" ]
     [ ! -e "$FAKE_HOME/.claude/hooks/ccage_batches.py" ]
+    [ ! -e "$FAKE_HOME/.claude/hooks/ccage_check.py" ]
     [ ! -e "$FAKE_HOME/.claude/hooks/ccage_local_hooks.py" ]
     [ ! -d "$FAKE_HOME/.claude/hooks/lib" ]
     [ ! -e "$FAKE_HOME/.claude/skills/checkpoint/SKILL.md" ]

@@ -455,6 +455,10 @@ TAIL_MAX_BYTES = int(_num(os.environ.get("CCAGE_AUTOCK_TAIL_MAX_BYTES"), 512 * 1
 WORK_SCAN_BYTES = int(_num(os.environ.get("CCAGE_AUTOCK_WORK_SCAN_BYTES"), 200_000))
 # Characters of a background-job output tail searched for a terminal marker.
 JOB_TAIL_CHARS = int(_num(os.environ.get("CCAGE_AUTOCK_JOB_TAIL_CHARS"), 400))
+# A Stop hook's refusal as it stands in the transcript: the session goes on, so what it said before is not its last word.
+HOOK_REFUSED = re.compile(r"\s*(?:<task-notification>\s*<summary>)?Stop hook feedback")
+# Seconds a Stop hook may take to refuse a reply; until then a checkpoint is not taken as confirmed (it took 0.2 to 5 s).
+HOOK_SETTLE_S = _num(os.environ.get("CCAGE_AUTOCK_HOOK_SETTLE_S"), 8)
 # Seconds after a nudge before a sentinel alone (no fresh RESUME) is accepted.
 CONFIRM_FALLBACK_S = _num(os.environ.get("CCAGE_AUTOCK_CONFIRM_FALLBACK_S"), 20)
 # Key-timing settles (s) beyond KEY_DELAY: after ESC, after clearing the input
@@ -3242,7 +3246,8 @@ class Watcher:
 
     def _new_text_since_nudge(self):
         """Assistant text appended to the pinned nudge-time transcript after the
-        nudge, for sentinel detection."""
+        nudge, for sentinel detection. A reply a Stop hook refused does not count:
+        the session is to go on, and a clear would cut it off."""
         if not self.nudge_path:
             return ""
         try:
@@ -3253,17 +3258,27 @@ class Watcher:
             return ""
         out = []
         for line in data.split(b"\n"):
-            if b'"assistant"' not in line:
+            if b'"assistant"' not in line and b"Stop hook" not in line:
                 continue
             obj = _json_row(line)
             if obj is None:
                 continue
+            if obj.get("type") == "user" and HOOK_REFUSED.match(str((obj.get("message") or {}).get("content"))):
+                out.clear()
+                continue
             if obj.get("type") != "assistant":
+                continue
+            if self._may_be_refused(_ccage_typed.epoch(obj.get("timestamp")) if _ccage_typed else None):
                 continue
             for blk in (obj.get("message") or {}).get("content") or []:
                 if isinstance(blk, dict) and blk.get("type") == "text":
                     out.append(blk.get("text", ""))
         return "\n".join(out)
+
+    @staticmethod
+    def _may_be_refused(at):
+        """True for a reply so new that a Stop hook may still be reading it."""
+        return at is not None and time.time() - at < HOOK_SETTLE_S
 
     def _confirmed(self):
         seen = self.cfg.sentinel in self._new_text_since_nudge() or self._said_saved()
@@ -3283,7 +3298,7 @@ class Watcher:
             at = _ccage_typed.ended_on(Path(self.nudge_path), self.cfg.sentinel)
         except OSError:
             return False
-        return at is not None and at > self.nudge_at
+        return at is not None and at > self.nudge_at and not self._may_be_refused(at)
 
     def _config_dir(self):
         """self.sdir is <config>/projects/<slug>; the config root is two up.

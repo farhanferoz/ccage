@@ -6,11 +6,14 @@ All notable changes to ccage. Format follows [Keep a Changelog](https://keepacha
 
 ### Added
 
+- **An independent check of every session at each checkpoint.** Before its closing reply, `/checkpoint` has another model read what the session did beside its plan and beside what you agreed: work out of order, things built without your yes, recommendations that change something agreed without saying so, results given before their check, questions of yours left open. Its answer stands in the closing reply as one line, `> For the owner: ...`, which the Stop hook compares with what was printed, so a session cannot soften it. It takes 15 to 50 seconds and about 16,000 tokens. Where it cannot run, the line says so and the checkpoint goes on. Needs `agentcall`; `CCAGE_CHECK_MODEL`, `CCAGE_CHECK_EFFORT` and `CCAGE_CHECK_TIMEOUT_S` set it.
 - **The order of a plan's batches is yours.** At every stop, a checkpoint's too, the Stop hook compares the `- Batch N` lines with those of the last stop. It refuses a batch that changed places with another, a new one put before older open ones, and one that vanished or is marked DROPPED. Your own words on the line let it through: `owner: "<what you typed>"`, and for a short answer also `, to "<the question>?"`; both are looked up in the transcripts. By itself a session may add a batch at the end, mark one DONE, move one down that `waits for` something, or move it to another plan. The record is kept per project for all its slots, in `~/.local/state/ccage/order/`.
 - **`- Batch 9 DROPPED ...` and `- Batch 23 (...)` are read as batch lines.**
 
 ### Fixed
 
+- **`ccage-auto` no longer clears a session whose closing reply was refused.** It took the word `CHECKPOINTED` for a saved session although a Stop hook had just sent the session back to work. It now waits until the hooks have read the reply (`CCAGE_AUTOCK_HOOK_SETTLE_S`, 8 seconds).
+- **`ccage review` says that `agentcall` is missing** instead of stopping on a file that is not there.
 - **A one-minute timer is no background job.** The Stop hook refused a turn over the bare `sleep 60` that wakes a session after it has answered you.
 - **You count as away only when you are silent in every session.** A session that had asked you something half an hour ago took you to be away and decided for itself, although you were typing in another session at that moment. Now nobody may have typed in any session of the machine for `CCAGE_QUESTION_AWAY_S` (30 minutes), or for `CCAGE_LEFT_AWAY_S` (5 minutes) after you said you are leaving. Sessions on another machine are not seen.
 - **A slot's first message is no longer read as yours.** "Started by the session ..." is typed by the session that opened the slot.

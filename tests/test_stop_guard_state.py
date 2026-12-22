@@ -104,6 +104,11 @@ class Cage:
                         "to: %s. You will be notified when it completes." % (tid, out)}]}})
         return out
 
+    def checked(self):
+        """The independent check of a checkpoint was asked for already (tests/test_check.py has that one)."""
+        os.makedirs(os.path.join(self.cfg, "stop_guard_state"), exist_ok=True)
+        open(os.path.join(self.cfg, "stop_guard_state", SESSION + ".checkasked"), "w").close()
+
     def typed(self):
         """The owner types into the session now: trigger 7 (FINAL_DUE, a stop with only jobs left and no
         --final) stands down for an owner mid-conversation, so the carrier checks below stay the subject."""
@@ -369,6 +374,7 @@ def test_agent_carrier_is_judged_from_the_worker_transcript(tmp_path):
 # ccage-auto clears and resumes from RESUME at once, so the items are carried (28 Nov ~21:05).
 def test_checkpoint_handover_is_allowed_only_with_a_fresh_resume(tmp_path):
     c = new_cage(tmp_path)
+    c.checked()
     assert c.stop("RESUME updated.\n\nCHECKPOINTED") == ""
     assert "path=checkpoint-handover" in c.last_log()
     old = 1_000_000_000
@@ -377,6 +383,7 @@ def test_checkpoint_handover_is_allowed_only_with_a_fresh_resume(tmp_path):
     os.utime(os.path.join(c.project, "RESUME.md"), None)
     assert "2.3 (d)" in c.stop("I will checkpoint later.")            # no token: judged as usual
     c = new_cage(tmp_path / "listed", plan="- [ ] 2.2 Pick the window\n  Carrier: owner\n")
+    c.checked()
     worker = [{"id": "a1", "type": "subagent", "status": "running", "description": "build"}]
     assert c.stop("For your return: 2.2.\n\nCHECKPOINTED", extra={"background_tasks": worker}) == ""
     assert "path=checkpoint-handover" in c.last_log()

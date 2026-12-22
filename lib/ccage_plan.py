@@ -1263,25 +1263,26 @@ def agentcall_python() -> str:
     """An interpreter that can `import agentcall`: $CCAGE_AGENTCALL_PYTHON, this one, or the checkout venv."""
     for cand in (os.environ.get("CCAGE_AGENTCALL_PYTHON"), sys.executable,
                  str(Path.home() / "dev/agentcall/.venv/bin/python")):
-        if cand and subprocess.run([cand, "-c", "import agentcall"], capture_output=True, check=False).returncode == 0:
+        if cand and os.access(cand, os.X_OK) and subprocess.run([cand, "-c", "import agentcall"], capture_output=True, check=False).returncode == 0:
             return cand
     raise SystemExit("agentcall is not importable: set CCAGE_AGENTCALL_PYTHON to an interpreter "
                      "with it installed (e.g. ~/dev/agentcall/.venv/bin/python)")
 
 
-def call_agentcall(prompt: str, system: str, model: str, effort: str) -> dict:
+def call_agentcall(prompt: str, system: str, model: str, effort: str, schema: dict | None = None,
+                   timeout_s: float | None = None) -> dict:
     """One schema-constrained, tools-off generation through agentcall's Python API.
 
     The Python API, not `agentcall generate`: the CLI cannot pass `json_schema` or `tools`, and
     prints only a usage line, not the provenance. Run in a subprocess so ccage itself keeps no
     dependency on agentcall being importable.
     """
-    review_timeout = _setting("CCAGE_PLAN_REVIEW_TIMEOUT_S", REVIEW_TIMEOUT_S)
+    review_timeout = _setting("CCAGE_PLAN_REVIEW_TIMEOUT_S", REVIEW_TIMEOUT_S) if timeout_s is None else timeout_s
     req = {"prompt": prompt, "system": system, "model": model, "effort": effort,
-           "schema": SCHEMA, "timeout": review_timeout}
+           "schema": schema or SCHEMA, "timeout": review_timeout}
     r = subprocess.run([agentcall_python(), "-c", _RUNNER], input=json.dumps(req),
                        capture_output=True, text=True, check=False,
-                       timeout=review_timeout + _setting("CCAGE_PLAN_REVIEW_SLACK_S", REVIEW_SLACK_S))
+                       timeout=review_timeout + (_setting("CCAGE_PLAN_REVIEW_SLACK_S", REVIEW_SLACK_S) if timeout_s is None else 0))
     if r.returncode != 0:
         raise SystemExit(f"agentcall failed:\n{r.stderr.strip()[-2000:]}")
     return json.loads(r.stdout.strip().splitlines()[-1])

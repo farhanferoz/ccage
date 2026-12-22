@@ -80,10 +80,10 @@ def _library(name):
         return None
 
 
-_LIBRARIES = ("ccage_typed", "ccage_batches")
+_LIBRARIES = ("ccage_typed", "ccage_batches", "ccage_check")
 sys.path[:0] = [d for d in ((sys.argv[2], os.path.join(sys.argv[2], "..", "..", "lib")) if len(sys.argv) > 2 else ())
                 if any(os.path.isfile(os.path.join(d, name + ".py")) for name in _LIBRARIES)][:1]
-ccage_typed, ccage_batches = map(_library, _LIBRARIES)
+ccage_typed, ccage_batches, ccage_check = map(_library, _LIBRARIES)
 
 
 def _row(line):
@@ -1417,11 +1417,41 @@ CHECKPOINT_TOKEN = os.environ.get("CCAGE_AUTOCK_SENTINEL") or "CHECKPOINTED"
 _saved = (re.search(r"(?m)^\s*" + re.escape(CHECKPOINT_TOKEN) + r"\s*$", tail[-200:])
           or ccage_typed is not None and ccage_typed.says_checkpointed(last_msg, CHECKPOINT_TOKEN))
 FINAL_MARKER = ".ccage-session-done" + SLOT_SUFFIX
+
+
+# AN INDEPENDENT CHECK AT EACH CHECKPOINT (owner, 22 Dec 2026, "Every session gets an independent check at each
+# checkpoint"): its line for the owner stands in the closing reply, as printed. The checkpoint skill's last step makes it;
+# asked for here once, where the reply came without it. A second stop goes through: a session that cannot check still saves.
+def check_refusal():
+    if not (_saved and ccage_check):
+        return ""
+    missing = ccage_check.line_missing(pathlib.Path(config), session_id, last_msg)
+    asked_file = os.path.join(state_dir, session_id + ".checkasked")
+    try:
+        asked_before = time.time() - os.path.getmtime(asked_file) <= CHECKPOINT_WINDOW_S
+    except OSError:
+        asked_before = False
+    append_log("%s %s CHECK-LINE %s%s" % (time.strftime("%Y-%m-%dT%H:%M:%S"), MODE.upper(), missing or "carried",
+                                          " (asked before, let through)" if missing and asked_before else ""))
+    if not missing or asked_before:
+        return ""
+    try:
+        os.makedirs(state_dir, exist_ok=True)
+        open(asked_file, "w").close()
+    except OSError:
+        return ""           # it could not be remembered, so it would be asked for ever
+    return ("This closing reply lacks the independent check of the session: %s.\nDO NOW: run `bash "
+            "\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/checkpoint/checkpoint-init.sh\" check` (up to 90 s), copy the line it prints "
+            "into the reply word for word, and end as before." % missing)
+
+
+CHECK = check_refusal()
 # `--final` closes the session for good, and with it every batch that is still to come. Refused while anything can be
 # worked, unless the owner is here: it may be they who asked for it.
 STOOD_DOWN = bool(WAITING and WORK_LEFT and AUTONOMOUS and not ATTENDED and os.path.exists(os.path.join(project, FINAL_MARKER)))
-if ((UNCARRIED or OWNER_LISTED or CURRENT or agents) and _saved and not STOOD_DOWN and not ORDER
-        and _resume_age is not None and _resume_age <= CHECKPOINT_WINDOW_S):
+HANDED_OVER = ((UNCARRIED or OWNER_LISTED or CURRENT or agents) and _saved and not STOOD_DOWN
+               and _resume_age is not None and _resume_age <= CHECKPOINT_WINDOW_S)
+if HANDED_OVER and not (ORDER or CHECK):
     log_decision("allow", "checkpoint-handover")
     if LEFT:            # saved: if nobody clears it (no ccage-auto), it may go on with the batch it was sent to
         ccage_batches.record_batch(state_dir, session_id, _pile)
@@ -1835,6 +1865,8 @@ if reason is None and _shapeless:           # batch rule 4
 
 if ORDER:                                   # before anything else: what comes next hangs on it
     kind, reason = "ORDER", ORDER
+elif CHECK and (HANDED_OVER or reason is None):
+    kind, reason = "CHECK_LINE", CHECK
 
 if reason is None and not asked:
     _n, _branch = unpushed_vs_ci()

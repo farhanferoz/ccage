@@ -193,9 +193,10 @@ install_file "$REPO_ROOT/lib/ccage_local_hooks.py" "${CCAGE_HOOKS_DIR:-$HOME/.cl
 
 # What the hooks of both parts below import, first, so no hook is newer than its library: the Stop guard
 # and checkpoint-init.sh mark-done read ccage_typed.py, which needs ccage_plan.py, the plan guard's logic;
-# the Stop guard, session start and the status line read a plan's batches with ccage_batches.py.
+# the Stop guard, session start and the status line read a plan's batches with ccage_batches.py; a checkpoint
+# has the session checked by ccage_check.py, which needs all three.
 if [ "$install_cli" = 1 ] || [ "$install_session_docs" = 1 ]; then
-    for lib_file in ccage_plan.py ccage_typed.py ccage_batches.py; do
+    for lib_file in ccage_plan.py ccage_typed.py ccage_batches.py ccage_check.py; do
         install_file "$REPO_ROOT/lib/$lib_file" "${CCAGE_HOOKS_DIR:-$HOME/.claude/hooks}/$lib_file" 0644
     done
 fi
