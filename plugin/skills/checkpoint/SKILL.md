@@ -401,19 +401,20 @@ The goal is a **merge**, not a rewrite, done in as few tool calls as possible.
      worktrees, branches, stashes, unpushed commits, junk-named files, a ≥ 1 GB
      folder Syncthing would copy to every machine, superseded images and stopped
      or unlabelled containers of this repo's compose projects (`FIX`), and paths
-     in RESUME/DISK/planning that no longer exist (`CHECK`). Its disk section
-     (`hooks/lib/disk_ledger.py`, also printed at every session start by
-     `hooks/disk_due_report.sh`) adds `FIX` for a DISK.md row whose
-     `[study: <folder>]` is closed while data remains and for >= 1 GB on a
-     `remote-roots:` machine with no line, and `CHECK` for a run folder with more
-     than 20 per-epoch, snapshot or rung-fit checkpoints. Research checkpoints go
-     only after one owner OK with the exact keep-set; a row that must stay gets
-     `[keep: <reason>]`. On a `FIX` it exits
-     3 and writes no marker: fix each item (delete, move, register in DISK.md,
+     in RESUME/disk.toml/planning that no longer exist (`CHECK`). Its disk section
+     (from the central report, `disk-retention audit`, also summarised at every
+     session start by `hooks/disk_due_report.sh`) adds, for a project with a
+     `disk.toml`, `FIX` for an item past its `expires` date, for >= 1 GB with no
+     item, and for a `disk.toml` that fails `disk-retention check`; and `CHECK`
+     for a project with no `disk.toml` yet, items expiring soon, remote data with
+     no item, and a run folder with more than the configured number of per-epoch,
+     snapshot or rung-fit checkpoints. Research checkpoints go only after one
+     owner OK with the exact keep-set. On a `FIX` it exits
+     3 and writes no marker: fix each item (delete, move, add a `disk.toml` item,
      update the stale note), then re-run; only an item that must stay is passed
      through `CHECKPOINT_AUDIT_ACCEPT="<why>"`. Also check what the script
      cannot see: data placed per the project's rules (NAS vs local disk), large
-     items registered in DISK.md, GPU leases released. **Report the audit's
+     items in `disk.toml`, GPU leases released. **Report the audit's
      result in the step-9 message** — the owner should never have to ask whether
      clean-up was done (owner, 2026-10-17: "i should not have to ask you again
      and again").

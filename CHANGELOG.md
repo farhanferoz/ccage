@@ -7,6 +7,7 @@ All notable changes to ccage. Format follows [Keep a Changelog](https://keepacha
 ### Fixed
 
 - **`ccage-auto` counts a session from before its launch, not from after.** On a very busy machine the session could write its first line before the watcher's clock started. That line was then taken for an earlier session's, and nothing was done until the next one.
+- **`/checkpoint` describes the disk check as it now works.** It reads each project's `disk.toml` through `disk-retention audit`; the text still named `DISK.md` and a library that is gone.
 
 ## [0.38.0] — 2026-12-22
 
