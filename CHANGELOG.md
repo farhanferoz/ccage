@@ -18,6 +18,7 @@ All notable changes to ccage. Format follows [Keep a Changelog](https://keepacha
 - **You count as away only when you are silent in every session.** A session that had asked you something half an hour ago took you to be away and decided for itself, although you were typing in another session at that moment. Now nobody may have typed in any session of the machine for `CCAGE_QUESTION_AWAY_S` (30 minutes), or for `CCAGE_LEFT_AWAY_S` (5 minutes) after you said you are leaving. Sessions on another machine are not seen.
 - **A slot's first message is no longer read as yours.** "Started by the session ..." is typed by the session that opened the slot.
 - **The Stop hook counts only real tasks as open.** The words "Task #1 created" in any output, such as a printed file, counted as a task of the session, and its stops were refused over it.
+- **A finished batch noted under "Done" is no longer taken for the current one.** Batch lines under a heading that begins with `Done`, or with `Session` and a date, are now read as a record of past work. Until now, when no plan listed batches, the Stop hook, session start and the status line read them from `RESUME.md` as the list. A new session was then sent to `/checkpoint` in the middle of its first batch.
 
 ## [0.38.1] — 2026-12-22
 

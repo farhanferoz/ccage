@@ -260,6 +260,8 @@ def test_session_start_names_the_batch_and_keeps_a_resumed_sessions_own(tmp_path
     assert ccage_batches.session_batch(os.path.join(c.cfg, "stop_guard_state"), SESSION) == (plan, "17")
     Path(c.project, "RESUME.md").write_text("### Plan\n- plan.md\n\n## State\n- Batch 4, code leftovers: step 6.\n")
     assert "CURRENT BATCH (fact, RESUME.md; 1 batches): Batch 4" in start(c, ITEMS)
+    Path(c.project, "RESUME.md").write_text("### Plan\n- plan.md\n\n### Done (do not redo)\n- Batch 7, `622881b7`: rows out.\n")
+    assert "BATCH" not in start(c, ITEMS)
 
 
 def test_documents_that_are_gone_take_no_place(tmp_path):
@@ -280,6 +282,9 @@ BOXES = "".join(f"- [{m}] {i} text\n" for m, i in [("x", "A1"), ("x", "A2"), (" 
     ("- Batch 24, wind: B1, after job 596's read (B2) and B3.\n", "24", "B1"),                                 # what it waits for
     ("- Batch 5, wrapped: the first line has no id,\n  the second B1. Validation: B2.\n", "5", "B1"),
     ("- Batch 6, near: 0.5.", "6", "0.5"),
+    ("### Done (do not redo)\n- Batch 1, x: B1.\n## Session 2026-12-22 (late)\n### Next\n- Batch 2, y: B2.\n## State\n- Batch 3, z: B3.",
+     "3", "B3"),                                                                                       # records of past work
+    ("## Done when all hold\n- Batch 1, x: B1.", "1", "B1"),
     ("- Batch 7, sign-in: 8 routes.\n- [ ] Batch 7, sign-in over the store.\n- [ ] Batch 8, live.", "7", "7"),     # its own box
 ])
 def test_reading_batch_lines(lines, name, ids):
