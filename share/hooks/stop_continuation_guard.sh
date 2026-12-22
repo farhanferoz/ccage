@@ -53,6 +53,7 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 python3 -I - "$payload" "$here" <<'PY'
 import collections
+import glob
 import importlib
 import itertools
 import json
@@ -203,6 +204,9 @@ TASK_KIND_SUBAGENT = "subagent"
 # (working_workers(), the 28 Nov ground truth) feed the shape-B trigger, so a root
 # idling beside a working teammate is caught and an idle one still blocks nothing.
 TASK_KIND_TEAMMATE = "teammate"
+# A bare `sleep 60` waits for nothing outside: it wakes the session after an answer to the owner, as
+# ~/.claude/hooks/unanswered_message_guard.sh asks. Seven stops of 22 Dec 2026 were refused over it.
+SELF_WAKE = re.compile(r"\s*sleep \d{1,3}\s*")
 
 
 def allow():
@@ -773,8 +777,8 @@ def _text(path):
         return ""
 
 
-def _plan_files():
-    """Yield (path, body) for each plan document RESUME's `### Plan` names, in order.
+def _plan_files(resume=None):
+    """Yield (path, body) for each plan document RESUME's `### Plan` names, in order (`resume`: another slot's).
 
     The ONE resolution of "the governing plan", shared by plan_open_items() (a count)
     and plan_boxes() (per-item judgement), so the two can never read different files."""
@@ -783,7 +787,7 @@ def _plan_files():
     # counts ANOTHER workstream's checkboxes: a false block on items that are
     # not yours, and a false pass while yours are open. RESUME is built from
     # SLOT, the one validated copy (see the comment beside `slug`, above).
-    lines = _text(RESUME).splitlines()
+    lines = _text(resume or RESUME).splitlines()
     refs, inplan = [], False
     for ln in lines:
         if re.match(r"^###\s+Plan\s*$", ln):
@@ -1221,7 +1225,8 @@ if isinstance(_bg, list):
     if any(isinstance(t, dict) and t.get("type") == TASK_KIND_TEAMMATE for t in _bg):
         agents += [wid for wid, _ in working_workers() if wid not in agents]
     jobs = [str(t.get("id")) for t in _running
-            if t.get("type") not in (TASK_KIND_SUBAGENT, TASK_KIND_TEAMMATE)]
+            if t.get("type") not in (TASK_KIND_SUBAGENT, TASK_KIND_TEAMMATE)
+            and not SELF_WAKE.fullmatch(str(t.get("command") or ""))]
     KINDS = ",".join("%s:%d" % kv for kv in sorted(
         collections.Counter(str(t.get("type")) for t in _running).items())) or "none"
 else:
@@ -1355,6 +1360,38 @@ if _pile and _pile.current:
             UNCARRIED = [u for u in UNCARRIED if u not in _placed]
             LATER_NOTES = [n for n in CARRIER_NOTES if any(n[1].startswith(i + ":") for i, _t in WAITING)]
             CARRIER_NOTES = [n for n in CARRIER_NOTES if n not in LATER_NOTES]
+
+
+# ------------------------------------------------ THE ORDER OF THE BATCHES
+# Owner, 22 Dec 2026 ("The order of the plan is fixed"): a session swapped two batches, and notes were shown without the
+# pictures that the first of them was to make. Asked here, before the hand-over at a checkpoint lets a stop through.
+def order_refusal():
+    """What is wrong with the order of the plan's batches since the last stop, "" when nothing is. Every change is logged."""
+    others = sorted(set(glob.glob(os.path.join(glob.escape(project), "RESUME*.md"))) - {RESUME})
+    docs = [d for d in itertools.chain(_plan_files(), [(RESUME, _text(RESUME))]) if d[1]]
+    mine = {path for path, _ in docs}
+    elsewhere = [d for r in others for d in itertools.chain(_plan_files(r), [(r, _text(r))]) if d[0] not in mine]
+    histories = [_text(f) for f in glob.glob(os.path.join(glob.escape(project), "HISTORY*.md"))] + [
+        body for path, body in docs + elsewhere if os.path.basename(path).startswith("RESUME")]
+    # Beside the config folders, as each slot has its own; not under the home folder by name, so a test keeps to its own.
+    home = pathlib.Path(os.path.realpath(config)).parent
+    order = ccage_batches.Order.load(home / ".local/state/ccage/order" / (slug + ".json"))
+    ccage_batches.check_order(
+        order, docs, elsewhere, histories, touched=lambda path: transcript_names(os.path.basename(path)),
+        quote=ccage_typed.OwnerWords(pathlib.Path(config), project).quote)
+    for word, lines in (("ORDER-PASSED", order.passed), ("ORDER-REFUSED", order.refused)):
+        for line in lines:
+            append_log("%s %s %s %s" % (time.strftime("%Y-%m-%dT%H:%M:%S"), MODE.upper(), word, line))
+    order.save()
+    return ccage_batches.order_refusal(order)
+
+
+ORDER = ""
+if ccage_batches and ccage_typed and project:
+    try:
+        ORDER = order_refusal()
+    except (OSError, ValueError, KeyError, TypeError) as exc:       # a store nobody can read or write holds nobody
+        append_log("%s %s ORDER-UNREAD %r" % (time.strftime("%Y-%m-%dT%H:%M:%S"), MODE.upper(), exc))
 # This reply lists an item for the owner, so it does not claim the plan is done, as one that asks does not.
 OWNER_LISTED = any(c.split(":", 1)[1].lower().startswith("owner") for c in CARRIED_LOG)
 
@@ -1383,7 +1420,7 @@ FINAL_MARKER = ".ccage-session-done" + SLOT_SUFFIX
 # `--final` closes the session for good, and with it every batch that is still to come. Refused while anything can be
 # worked, unless the owner is here: it may be they who asked for it.
 STOOD_DOWN = bool(WAITING and WORK_LEFT and AUTONOMOUS and not ATTENDED and os.path.exists(os.path.join(project, FINAL_MARKER)))
-if ((UNCARRIED or OWNER_LISTED or CURRENT or agents) and _saved and not STOOD_DOWN
+if ((UNCARRIED or OWNER_LISTED or CURRENT or agents) and _saved and not STOOD_DOWN and not ORDER
         and _resume_age is not None and _resume_age <= CHECKPOINT_WINDOW_S):
     log_decision("allow", "checkpoint-handover")
     if LEFT:            # saved: if nobody clears it (no ccage-auto), it may go on with the batch it was sent to
@@ -1795,6 +1832,9 @@ if _final_due:
 if reason is None and _shapeless:           # batch rule 4
     kind = "BATCH_NO_RESULT"
     reason = ccage_batches.result_missing(_shapeless)
+
+if ORDER:                                   # before anything else: what comes next hangs on it
+    kind, reason = "ORDER", ORDER
 
 if reason is None and not asked:
     _n, _branch = unpushed_vs_ci()

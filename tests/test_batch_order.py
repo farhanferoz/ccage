@@ -1,0 +1,140 @@
+"""The order of a plan's batches is the owner's: the Stop guard compares it with the last stop (lib/ccage_batches.py).
+
+22 December 2026: at 14:10 UTC a session swapped batches 12 (the figure library) and 18 (the notes), and the owner was
+shown notes without the pictures they had asked for. "Yes, both approved", they answered to: "The order of the plan is
+fixed." The lines are that plan's, shortened."""
+import datetime as dt
+import json
+import os
+from pathlib import Path
+
+import pytest
+from test_stop_guard_state import new_cage
+
+SAVED = "Saved.\n\nCHECKPOINTED"
+B12 = "- Batch 12, the figure library: the architecture part first, then the curves. Validation: a newcomer reads each."
+B18 = "- Batch 18, the note passes the owner's questions before they see it. Validation: issue 47 as posted fails."
+B11 = "- Batch 11, the edge check: baselines, stored results, a proposal with figures. Validation: a known answer."
+PLAN = [B12, B18, B11]
+ASKED = "Shall I put the notes before the figure library?"
+
+
+class Project:
+    def __init__(self, tmp_path):
+        self.c = new_cage(tmp_path, plan="")
+        self.plan = Path(self.c.project, "plan.md")
+        self.store = Path(self.c.tmp, ".local/state/ccage/order")
+        self.write(PLAN)
+        assert "The order" not in self.stop()
+
+    def write(self, lines, name="plan.md"):
+        Path(self.c.project, name).write_text("\n".join(lines) + "\n")
+        self.c.append({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "name": "Edit", "input": {"file_path": str(Path(self.c.project, name))}}]}})
+
+    def stop(self, reply=SAVED):
+        return self.c.stop(reply)
+
+    def refused(self, lines):
+        self.write(lines)
+        said = self.stop()
+        return said if said.startswith("The order of the plan's batches") else ""
+
+    def says(self, text, kind="user"):
+        now = dt.datetime.now(dt.timezone.utc).isoformat()
+        self.c.append({"type": "user", "timestamp": now, "origin": {"kind": "human"}, "message": {"content": text}} if kind == "user" else
+                      {"type": "assistant", "timestamp": now, "message": {"stop_reason": "end_turn", "content": [{"type": "text", "text": text}]}})
+
+    def log(self):
+        return Path(self.c.log).read_text()
+
+
+def test_two_batches_swapped_are_refused_until_put_back(tmp_path):
+    p = Project(tmp_path)
+    said = p.refused([B18, B12, B11])                                # at a checkpoint, which lets a stop through early
+    assert "batch 18 now stands before 12" in said and "Put a new batch at the end" in said
+    assert "ORDER-REFUSED plan.md: batch 18" in p.log() and "path=ORDER" in p.log()
+    assert p.refused([B18, B12, B11])                                # what was refused is not taken over
+    assert not p.refused(PLAN)
+
+
+def test_the_owners_words_move_a_batch_and_no_others_do(tmp_path):
+    p = Project(tmp_path)
+    p.says("Here are both notes.", "assistant")
+    p.says("That is approved. You go ahead.")
+    moved = B18.replace("Validation", '(owner: "That is approved. You go ahead.") Validation')
+    assert 'need the question they answered' in p.refused([moved, B12, B11])
+    asked = moved.replace('ahead.")', f'ahead.", to "{ASKED}")')
+    assert "in answer to that question" in p.refused([asked, B12, B11])
+    p.says(f"The library takes a day.\n\n{ASKED}", "assistant")
+    p.says("That is approved. You go ahead.")
+    assert not p.refused([asked, B12, B11])
+    assert "batch 18 by the owner's words" in p.log()
+    assert p.refused([B12, asked, B11])                              # used once: they do not open the next change
+
+
+@pytest.mark.parametrize("lines, passed", [
+    ([B18, B11, B12.replace("Validation", "Waits for job 1035. Validation")], "batch 12 waits, below 18"),
+    ([*PLAN, "- Batch 25, the curves. Validation: read."], "batch 25 is new, after the others"),
+    ([B12.replace("12,", "12 DONE,"), B18, B11], ""),
+    ([B12, B18.replace("passes", "passes all of"), B11], ""),
+    ([B12, B18.replace("Batch 18", "Batch 30"), B11], "batch 18 is now 30"),
+])
+def test_what_a_session_may_do_by_itself(tmp_path, lines, passed):
+    p = Project(tmp_path)
+    assert not p.refused(lines)
+    assert passed in p.log()
+    stored = json.loads(next(p.store.glob("*.json")).read_text())["files"]
+    assert "Batch" in str(stored) and ("DONE" not in str(stored))
+    assert next(p.store.glob("*.changes.jsonl")).read_text().count('"before"') >= 1       # read at the checkpoint
+
+
+@pytest.mark.parametrize("lines, why", [
+    ([B18, B11], "batch 12 was not finished and is gone"),
+    ([B12.replace("12,", "12 DROPPED,"), B18, B11], "batch 12 is marked DROPPED without the owner's words"),
+    ([B12, "- Batch 25 (RBC; found today), two more places. Validation: read.", B18, B11], "batch 25 is new and stands before 18, 11"),
+])
+def test_what_needs_the_owner(tmp_path, lines, why):
+    assert why in Project(tmp_path).refused(lines)
+
+
+def test_a_batch_that_left_the_list_for_another_place(tmp_path):
+    p = Project(tmp_path)
+    Path(p.c.project, "RESUME.rbc.md").write_text("# R\n\n### Plan\n- `plan_rbc.md`\n")
+    p.write([B18], "plan_rbc.md")                                    # the agreed split into plans of their own
+    Path(p.c.project, "HISTORY.md").write_text("- 2026-12-22: batch 11 of the plan is done (edge.md).\n")
+    assert not p.refused([B12])
+    assert "batch 18 is in plan_rbc.md" in p.log() and "batch 11 is done in the history" in p.log()
+
+
+def test_a_new_plan_does_not_walk_round_the_order(tmp_path):
+    p = Project(tmp_path)
+    resume = Path(p.c.project, "RESUME.md")
+    other = "- Batch 1, notes on the talk with slides and a script. Validation: read."
+    p.write([other], "plan_new.md")
+    resume.write_text("# R\n\n### Plan\n- `plan_new.md`\n- `plan.md`\n")
+    assert "plan_new.md is new and puts batch 1 before the open ones of plan.md" in p.stop()
+    resume.write_text("# R\n\n### Plan\n- `plan_new.md`\n")
+    assert "no RESUME names plan.md any more" in p.stop()
+    resume.write_text("# R\n\n### Plan\n- `plan.md`\n- `plan_new.md`\n")
+    assert "The order" not in p.stop()
+
+
+def test_a_change_of_another_session_is_not_asked_here(tmp_path):
+    p = Project(tmp_path)
+    p.plan.write_text("\n".join([B18, B12, B11]) + "\n")
+    Path(p.c.transcript).write_text(json.dumps({"type": "user", "message": {"content": "hello"}}) + "\n")
+    assert "The order" not in p.stop() and "changed by another session" in p.log()
+    p.write([B18, B12, B11])                                         # the session that names it is asked
+    assert "The order" in p.stop()
+
+
+def test_a_store_nobody_can_write_holds_nobody(tmp_path):
+    p = Project(tmp_path)
+    for path in p.store.iterdir():
+        path.write_text("{ broken")
+    os.chmod(p.store, 0o500)
+    try:
+        assert not p.refused([B18, B12, B11]) and "ORDER-UNREAD" in p.log()
+    finally:
+        os.chmod(p.store, 0o700)

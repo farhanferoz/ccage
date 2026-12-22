@@ -117,8 +117,8 @@ def test_owner_quote(tmp_path, line, holds):
                     _row(41 * MIN, "Two things are ready.\n\n**Shall I build the `locks`?** I recommend yes.", "assistant"),
                     _row(40 * MIN, "Yes, both approved."))
     _session(tmp_path, ".claude-other", _row(30 * MIN, LONG), _row(29 * MIN, PASTE), slug="-work-other")
-    assert t.owner_quote(line, here, PROJECT, NOW - 60 * MIN)[0] is holds
-    assert t.owner_quote(line, here, PROJECT, NOW - 20 * MIN)[0] is False     # typed before the order last changed
+    assert t.OwnerWords(here, PROJECT).quote(line, NOW - 60 * MIN)[0] is holds
+    assert t.OwnerWords(here, PROJECT).quote(line, NOW - 20 * MIN)[0] is False     # typed before the order last changed
 
 
 def test_few_words_count_in_their_own_project_only(tmp_path):
@@ -126,6 +126,6 @@ def test_few_words_count_in_their_own_project_only(tmp_path):
     rows = (_row(9 * MIN, "Shall I drop it?", "assistant"), _row(8 * MIN, "y"))
     here = _session(tmp_path, ".claude-demo", _row(7 * MIN, "Go on."))
     _session(tmp_path, ".claude-other", *rows, slug="-work-other")
-    assert not t.owner_quote(line, here, PROJECT, 0.0)[0]
+    assert not t.OwnerWords(here, PROJECT).quote(line, 0.0)[0]
     _session(tmp_path, ".claude-demo--slot", *rows)
-    assert t.owner_quote(line, here, PROJECT, 0.0)[0]
+    assert t.OwnerWords(here, PROJECT).quote(line, 0.0)[0]

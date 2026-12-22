@@ -4,8 +4,14 @@ All notable changes to ccage. Format follows [Keep a Changelog](https://keepacha
 
 ## [Unreleased]
 
+### Added
+
+- **The order of a plan's batches is yours.** At every stop, a checkpoint's too, the Stop hook compares the `- Batch N` lines with those of the last stop. It refuses a batch that changed places with another, a new one put before older open ones, and one that vanished or is marked DROPPED. Your own words on the line let it through: `owner: "<what you typed>"`, and for a short answer also `, to "<the question>?"`; both are looked up in the transcripts. By itself a session may add a batch at the end, mark one DONE, move one down that `waits for` something, or move it to another plan. The record is kept per project for all its slots, in `~/.local/state/ccage/order/`.
+- **`- Batch 9 DROPPED ...` and `- Batch 23 (...)` are read as batch lines.**
+
 ### Fixed
 
+- **A one-minute timer is no background job.** The Stop hook refused a turn over the bare `sleep 60` that wakes a session after it has answered you.
 - **You count as away only when you are silent in every session.** A session that had asked you something half an hour ago took you to be away and decided for itself, although you were typing in another session at that moment. Now nobody may have typed in any session of the machine for `CCAGE_QUESTION_AWAY_S` (30 minutes), or for `CCAGE_LEFT_AWAY_S` (5 minutes) after you said you are leaving. Sessions on another machine are not seen.
 - **A slot's first message is no longer read as yours.** "Started by the session ..." is typed by the session that opened the slot.
 - **The Stop hook counts only real tasks as open.** The words "Task #1 created" in any output, such as a printed file, counted as a task of the session, and its stops were refused over it.

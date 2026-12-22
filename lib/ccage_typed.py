@@ -42,7 +42,7 @@ are shown (default 3, 0 = off). Exit 0, or 4 when the transcript cannot be read.
 `owner_away()` is the one answer to "is the owner away": silent in EVERY session of this machine, not only in this one
 (sessions on another machine are not seen). `open_question()` finds the question they have not answered, and
 `left_unanswered()` says when it has stood long enough and they are away, for ~/.claude/hooks/open_item_guard.sh and
-ccage-auto's supervisor. `owner_quote()` checks words a file quotes as theirs. `worker_meta()` is the one lookup of a worker's name, for the Stop guard and lib/subagent_watch.py.
+ccage-auto's supervisor. `OwnerWords` checks words a file quotes as theirs. `worker_meta()` is the one lookup of a worker's name, for the Stop guard and lib/subagent_watch.py.
 
 Dependencies: standard library and ccage_plan (installed beside this file, or in lib/).
 """
@@ -474,27 +474,37 @@ def _reply_before(typed: Typed) -> str:
     return ""
 
 
-def owner_quote(line: str, config: Path, project: str, since: float) -> tuple[bool, str]:
-    """(True, question and answer) if `line` holds words the owner typed after `since`, as `owner: "<their words>"`;
-    else (False, what is wrong with it). QUOTE_ALONE_WORDS words or more: whole sentences of one message, typed in any
-    project. Fewer: a whole message typed in this one, with `, to "<question>?"` naming what it answered, which must
-    stand in the reply before it. A line may hold several quotes; one that holds is enough."""
-    quotes = [(m["words"], m["question"] or "") for m in _QUOTE_LINE.finditer(line.translate(_PLAIN))]
-    if not quotes:
-        return False, 'the line holds no words of theirs, as owner: "<what they typed>"'
-    messages = typed_anywhere(config, since, by_marker=False)     # the words are proof enough of who typed them
-    wrong = []
-    for words, question in quotes:
-        shown = f'"{words}"' + (f', to "{question}"' if question else "")
-        fault = _quote_fault(words, question, messages, project_slug(project))
-        if not fault:
-            return True, shown
-        wrong.append(f"{fault}: {shown}")
-    return False, "; ".join(wrong)
+class OwnerWords:
+    """Whether words a file quotes were typed by the owner. Holds what it read, as one check asks for many lines."""
+
+    def __init__(self, config: Path, project: str) -> None:
+        self._config, self._slug = config, project_slug(project)
+        self._read: dict[float, list[Typed]] = {}
+
+    def typed(self, since: float) -> list[Typed]:
+        """The owner's messages after `since`, in any session; the words are proof enough of who typed them."""
+        if since not in self._read:
+            self._read[since] = typed_anywhere(self._config, since, by_marker=False)
+        return self._read[since]
+
+    def quote(self, line: str, since: float) -> tuple[bool, str]:
+        """(True, question and answer) if `line` holds words the owner typed after `since`, as `owner: "<their words>"`;
+        else (False, what is wrong with them, "" when it quotes none). QUOTE_ALONE_WORDS words or more: whole sentences
+        of one message, typed in any project. Fewer: a whole message typed in this one, with `, to "<question>?"` naming
+        what it answered, which must stand in the reply before it. One quote that holds is enough."""
+        wrong = []
+        for found in _QUOTE_LINE.finditer(line.translate(_PLAIN)):
+            words, question = found["words"], found["question"] or ""
+            shown = f'"{words}"' + (f', to "{question}"' if question else "")
+            fault = _quote_fault(words, question, self.typed(since), self._slug)
+            if not fault:
+                return True, shown
+            wrong.append(f"{fault}: {shown}")
+        return False, "; ".join(wrong)
 
 
 def _quote_fault(words: str, question: str, messages: list[Typed], slug: str) -> str:
-    """Why `words` do not count as the owner's, "" when they do (see owner_quote)."""
+    """Why `words` do not count as the owner's, "" when they do (see OwnerWords.quote)."""
     if len(_words(words)) >= QUOTE_ALONE_WORDS:
         whole = any(_stands_whole(words, typed.text) for typed in messages)
         return "" if whole else "no message of theirs since then holds these as whole sentences"

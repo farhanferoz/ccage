@@ -436,6 +436,14 @@ def test_the_log_names_the_refusal_that_was_given(tmp_path):
     assert "NO watcher is armed" in reason and "path=UNARMED_PROMISE" in c.last_log()
 
 
+@pytest.mark.parametrize("command, held", [("sleep 60", False), ("sleep 60; curl -s host/result", True), ("sleep 7200", True)])
+def test_the_minute_that_wakes_the_session_is_no_job(tmp_path, command, held):
+    """What unanswered_message_guard.sh asks for before an answer to the owner."""
+    c = new_cage(tmp_path, plan="- [x] 1. Done\n")
+    running = [{"id": "b1", "type": "shell", "status": "running", "command": command}]
+    assert ("NO watcher is armed" in c.stop("It is at 40%.", extra={"background_tasks": running})) == held
+
+
 def test_payload_task_list_decides_waiter_liveness(tmp_path):
     plan = "- [ ] 1.1 A job\n  Carrier: job 8946070\n"
     c = new_cage(tmp_path, plan=plan, watch_out=WATCH_HEADER + watch_row("8946070"))
