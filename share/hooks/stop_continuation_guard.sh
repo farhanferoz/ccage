@@ -51,7 +51,7 @@ payload="$(cat 2>/dev/null || true)"
 # The typed-turn reader is lib/ccage_typed.py, installed beside this script (checkout: ../../lib).
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-python3 - "$payload" "$here" <<'PY'
+python3 -I - "$payload" "$here" <<'PY'
 import collections
 import json
 import os

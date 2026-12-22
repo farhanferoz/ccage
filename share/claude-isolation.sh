@@ -135,7 +135,7 @@ _ccage_patch_onboarding() {
     if ! grep -q '"hasCompletedOnboarding"' "$cj" 2>/dev/null ||
        ! grep -q '"hasCompletedClaudeInChromeOnboarding"' "$cj" 2>/dev/null; then
         command -v python3 >/dev/null 2>&1 || return 0
-        python3 - "$cj" <<'PY' 2>/dev/null || true
+        python3 -I - "$cj" <<'PY' 2>/dev/null || true
 import json, os, shutil, sys, tempfile
 p = os.path.realpath(sys.argv[1])
 with open(p, encoding="utf-8") as f: text = f.read()
@@ -298,7 +298,7 @@ _ccage_seed_session_docs_hooks() {
         [ "$need" = 0 ] && return 0
     fi
 
-    python3 - "$settings" "$hooks_dir" "$want_autoload" "$want_budget" "$chunks" "$doc_kinds" <<'PY' 2>/dev/null || true
+    python3 -I - "$settings" "$hooks_dir" "$want_autoload" "$want_budget" "$chunks" "$doc_kinds" <<'PY' 2>/dev/null || true
 import json, os, sys, tempfile
 # KEEP IN SYNC with _ccage_doctor_seed in share/ccage-doctor.sh (same merge;
 # the doctor copy adds an apply flag + a changed/unchanged stdout signal).
@@ -495,7 +495,7 @@ _ccage_seed_local_hooks() {
     # A cage IS the user's config dir when uncaged; never seed a file from itself.
     [ "$src" = "$settings" ] && return 0
 
-    python3 - "$settings" "$src" "$hooks_dir" <<'PY' 2>/dev/null || true
+    python3 -I - "$settings" "$src" "$hooks_dir" <<'PY' 2>/dev/null || true
 import json, os, sys, tempfile, time
 
 settings_path, src_path, hooks_dir = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -751,7 +751,7 @@ _ccage_seed_statusline_tee() {
         grep -q 'ccage-statusline-tee.sh' "$settings" 2>/dev/null || return 0
     fi
 
-    python3 - "$settings" "$tee" "${floor:+wrap}" <<'PY' 2>/dev/null || true
+    python3 -I - "$settings" "$tee" "${floor:+wrap}" <<'PY' 2>/dev/null || true
 import json, os, shlex, sys, tempfile
 
 settings_path, tee_path = sys.argv[1], sys.argv[2]

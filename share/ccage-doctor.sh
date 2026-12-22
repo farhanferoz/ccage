@@ -31,7 +31,7 @@ _ccage_doctor_seed() {
     # shared helper would be one refactor away from an undefined function in the
     # middle of an uninstall. KEEP IN SYNC with the declaration there.
     local doc_kinds="decisions resume"
-    python3 - "$settings" "$hooks_dir" "$apply" "$want_autoload" "$want_budget" "$chunks" "$doc_kinds" <<'PY' 2>/dev/null
+    python3 -I - "$settings" "$hooks_dir" "$apply" "$want_autoload" "$want_budget" "$chunks" "$doc_kinds" <<'PY' 2>/dev/null
 import json, os, sys, tempfile
 settings_path, hooks_dir, apply = sys.argv[1], sys.argv[2], sys.argv[3] == "1"
 want_autoload, want_budget = sys.argv[4] == "1", sys.argv[5] == "1"
@@ -163,7 +163,7 @@ PY
 # ---------------------------------------------------------------------------
 _ccage_doctor_local_hooks_status() {
     local settings="$1" src="$2" hooks_dir="$3"
-    python3 - "$settings" "$src" "$hooks_dir" <<'PY' 2>/dev/null
+    python3 -I - "$settings" "$src" "$hooks_dir" <<'PY' 2>/dev/null
 import json, os, sys
 settings_path, src_path, hooks_dir = sys.argv[1:4]
 OWNED = {"resume_autoload.sh", "session_doc_chunk.sh", "resume_budget_check.sh", "autonomous_ask_guard.sh", "plan_contract_guard.sh"}
@@ -211,7 +211,7 @@ PY
 # ---------------------------------------------------------------------------
 _ccage_doctor_unseed() {
     local settings="$1" apply="$2"
-    python3 - "$settings" "$apply" <<'PY' 2>/dev/null
+    python3 -I - "$settings" "$apply" <<'PY' 2>/dev/null
 import json, os, shlex, sys, tempfile
 settings_path, apply = sys.argv[1], sys.argv[2] == "1"
 targets = {"resume_autoload.sh", "session_doc_chunk.sh", "resume_budget_check.sh", "plan_contract_guard.sh"}

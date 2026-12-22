@@ -33,7 +33,7 @@
 # ---------------------------------------------------------------------------
 _ccage_mcp_edit() {
     local verb="$1" file="$2" name="$3" apply="$4"; shift 4
-    python3 - "$verb" "$file" "$name" "$apply" "$@" <<'PY' 2>/dev/null
+    python3 -I - "$verb" "$file" "$name" "$apply" "$@" <<'PY' 2>/dev/null
 import json, os, sys, tempfile
 verb, path, name, apply = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4] == "1"
 cmd = sys.argv[5:]

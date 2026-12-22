@@ -4,6 +4,10 @@ All notable changes to ccage. Format follows [Keep a Changelog](https://keepacha
 
 ## [Unreleased]
 
+### Fixed
+
+- **The Stop hook and `ccage`'s launcher work in any folder.** Their inline Python looked for modules in the current folder first, so a folder with a `dataclasses.py` or `json.py` of its own made them fail.
+
 ## [0.35.2] — 2026-12-21
 
 Patch: a session that has checkpointed no longer waits for you because of how it said so.
