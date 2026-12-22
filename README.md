@@ -377,7 +377,7 @@ The session raises and lowers its own effort by the kind of work: analytical at 
 
 ## Phone cards (`ccage remote`)
 
-One Remote Control card per project in the Claude app. Send a message to a card and the project starts in `ccage-auto`, in a terminal session you can also open on the computer; archive the card and the session saves a checkpoint, closes, and leaves a fresh card. Linux with systemd, and off until you turn it on:
+One Remote Control card per project in the Claude app. Send a message to a card and the project starts in `ccage-auto`, in a terminal session you can also open on the computer; archive the card and the session saves a checkpoint, closes, and leaves a fresh card. Only you open a project: what other sessions send to a closed one waits for its next start. Linux with systemd, and off until you turn it on:
 
 ```bash
 ccage remote install

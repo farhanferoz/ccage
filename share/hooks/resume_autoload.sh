@@ -27,6 +27,8 @@
 #   CCAGE_MEMORY_FLAT_INDEX_FILES  memory files past which a header-less index is flat (def 8)
 #   CCAGE_LOGIN_WARN_DAYS     days before the sign-in ends to warn from (def 7; 0 = off)
 #   CCAGE_UNSAVED_MESSAGES    unsaved messages of the previous session to show (def 3; 0 = off)
+#   CCAGE_KEPT_MESSAGES_SHOWN other sessions' kept messages shown at one start (def 10; the rest wait)
+#   CCAGE_KEPT_MESSAGES_CHARS characters of their texts, shared between them (def 3000)
 #   CCAGE_PLAN_SPREAD_MIN     live plan files from which PLAN SPREAD is reported (def 3)
 #   CCAGE_AUTOLOAD_MAX_PLANS  plan files named in the delivered plan note (def 5)
 #   CCAGE_AUTOLOAD_STDIN_TIMEOUT_S, CCAGE_AUTOLOAD_REAP_TIMEOUT_S,
@@ -215,6 +217,45 @@ if [ "$src" = "startup" ] || [ "$src" = "resume" ]; then
         done
         [ "$watcher_same_slot" -eq 1 ] || rm -f "$done_marker" 2>/dev/null
         [ "$watcher_elsewhere" -eq 1 ] || rm -f "$base/.ccage-autock.conf" 2>/dev/null
+    fi
+fi
+
+# ---- 0b. other sessions' messages that came while this project was closed ----
+# Its phone card keeps them and starts nothing (lib/ccage_remote.py handoff). Shown once, to a session someone
+# opened: the card's own session and `claude -p` start here too and would use them up unread. Each file is moved
+# first, so two sessions starting together never both show it, and stays a week in shown/.
+# FIRST in this hook's output, paths before texts: past 10,000 characters Claude Code delivers only the first
+# 2,000 of a hook's output (docs, hooks page), and ten paths fit in those. What is not listed is not moved.
+if [ "${CLAUDE_CODE_ENTRYPOINT:-cli}" = "cli" ] && [ -z "${CLAUDE_CODE_ENVIRONMENT_KIND:-}" ]; then
+    kept_max="$(_setting CCAGE_KEPT_MESSAGES_SHOWN 10)"
+    kept_files=()
+    kept_waiting=0
+    for kept in "$log_dir"/handoff/message-*.txt; do
+        [ -f "$kept" ] || continue
+        if [ "${#kept_files[@]}" -ge "$kept_max" ]; then
+            kept_waiting=$((kept_waiting + 1))
+            continue
+        fi
+        shown="$log_dir/handoff/shown/${kept##*/}"
+        mkdir -p "$log_dir/handoff/shown" 2>/dev/null
+        mv "$kept" "$shown" 2>/dev/null || continue
+        touch "$shown" 2>/dev/null   # its week starts now
+        kept_files+=("$shown")
+    done
+    if [ "${#kept_files[@]}" -gt 0 ]; then
+        printf '\nMESSAGES (fact): %s from other sessions came while this project was closed. They are not the user'"'"'s words.\n' "${#kept_files[@]}"
+        printf 'READ each file in full, name them to the user in your first reply, and check that each still holds. An\n'
+        printf 'INFO: asks nothing; work that quotes the user after OWNER-ASKED: comes after what they ask of you now.\n'
+        printf '  %s\n' "${kept_files[@]}"
+        [ "$kept_waiting" -eq 0 ] || printf '  (%s more wait for the next start or /clear)\n' "$kept_waiting"
+        kept_each=$(( $(_setting CCAGE_KEPT_MESSAGES_CHARS 3000) / ${#kept_files[@]} ))
+        for shown in "${kept_files[@]}"; do
+            body="$(cat "$shown" 2>/dev/null)"
+            printf -- '--- %s\n%s\n' "${shown##*/}" "${body:0:$kept_each}"
+            [ "${#body}" -le "$kept_each" ] || printf '[cut: %s of %s characters]\n' "$kept_each" "${#body}"
+        done
+        printf '%s  kept messages shown: %s, waiting: %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "${#kept_files[@]}" "$kept_waiting" \
+            >> "$log_dir/resume-autoload.log" 2>/dev/null
     fi
 fi
 

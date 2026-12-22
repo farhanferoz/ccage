@@ -120,13 +120,16 @@ GUARD_BUDGET_S = 480
 # Some carry origin "human": what ccage-auto types, and another session's message that STARTS a session, its first
 # prompt (12 in 517 transcripts, 2026-12-21). ccage_typed counts nobody as present for one of these.
 # Read by name from outside this repository: a hook of the owner's (~/.claude/hooks/explanation_contract.sh) imports
-# this tuple, and goes quiet if it is renamed.
-MACHINE_PREFIXES = ("<system-reminder>", "<teammate-message", "<cross-session-message",
-                    "Another Claude session sent a message", "[SYSTEM NOTIFICATION", "Stop hook feedback",
+# MACHINE_PREFIXES, and goes quiet if it is renamed.
+PEER_PREFIXES = ("<cross-session-message", "Another Claude session sent a message",
+                 "A peer session sent a message")   # lib/ccage_remote.py opens no session for one of these
+STARTED_BY = "Started by the session "        # the first text of a session that another one opened (`ccage remote open`)
+MACHINE_PREFIXES = ("<system-reminder>", "<teammate-message", *PEER_PREFIXES,
+                    "[SYSTEM NOTIFICATION", "Stop hook feedback",
                     "[auto-checkpoint]", "[supervisor]", "[keep-warm]",
                     "[weekly-limit floor]", "[ccage circuit-breaker]", "Resume the task from RESUME.md", "[queued ",
                     "The owner archived this session's phone card",
-                    "Started by the session ")        # a slot's first text, typed by the session that opened it
+                    STARTED_BY)
 # A slash command's rows hold no words to quote either, but the owner is there, typing it.
 NOT_OWNER_PREFIXES = (*MACHINE_PREFIXES, "<local-command", "<command-name>")
 REVIEW_TIMEOUT_S = 900

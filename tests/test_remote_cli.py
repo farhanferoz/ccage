@@ -5,6 +5,7 @@ import os
 import signal
 import subprocess
 import sys
+import time
 import urllib.error
 from pathlib import Path
 
@@ -67,6 +68,73 @@ def test_installed_units_watch_the_cages_sessions_with_the_users_environment(hom
         assert "StartLimitIntervalSec=0" in (units / name).read_text()  # else a burst ends the watching
     hook = json.loads(cli.session_settings_path(remote.Settings.load()).read_text())
     assert hook["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"] == "/opt/ccage remote handoff"
+    assert hook["crossSessionInbound"] == "accept"  # else a message is dropped before the hook can keep it
+
+
+@pytest.fixture
+def asked(home, monkeypatch):
+    """`asked(words, typed, age_s)`: another session runs `open` with `words`; the owner typed `typed` that long ago."""
+    home_dir, _ = home
+    sender = home_dir / ".claude-other"
+    talk = sender / "projects/x/talk.jsonl"
+    talk.parent.mkdir(parents=True)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(sender))
+    started = []
+
+    class Terminal:
+        def occupant(self, name):
+            return None
+
+        def start(self, name, cwd, shell_line):
+            started.append((name, cwd))
+            return ""
+
+    monkeypatch.setattr(remote, "terminal_backend", lambda kind: Terminal())
+
+    def run(words, typed, age_s=60):
+        row = {"type": "user", "entrypoint": "cli", "origin": {"kind": "human"}, "message": {"role": "user", "content": typed}}
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - age_s))
+        talk.write_text(json.dumps({**row, "timestamp": stamp}) + "\n")
+        return cli.main(["open", "proj", "the brief", "--owner", words]), started
+
+    return run
+
+
+REQUEST = "Can you start a session in proj and give it the brief?"
+
+
+@pytest.mark.parametrize(
+    "typed",
+    [REQUEST, 'Can you start a session in "proj" and give it\nthe whole brief please?', "Open a session in proj."],
+)
+def test_session_opens_a_project_with_words_the_owner_typed(home, asked, typed):
+    code, started = asked(typed, typed)
+    assert (code, started) == (0, [("proj", home[0] / "work")])
+    (first,) = (home[0] / ".claude-proj/handoff").glob("prompt-*.txt")
+    text = first.read_text()
+    assert text.lstrip().startswith("Started by the session box:other, because the owner asked:")
+    assert "session in" in text and text.endswith("the brief")
+
+
+@pytest.mark.parametrize(
+    ("words", "typed", "age_s"),
+    [
+        ("Start a session in every project you like, now", REQUEST, 60),
+        ("start a session in proj and give it the brief?", "Do not " + REQUEST[8:], 60),
+        ("yes, do it", "yes, do it", 60),
+        (REQUEST, REQUEST, 2 * 86400),
+    ],
+    ids=["not theirs", "their don't left out", "bare yes", "days old"],
+)
+def test_nothing_opens_without_the_owners_words(asked, capsys, words, typed, age_s):
+    assert asked(words, typed, age_s) == (1, [])
+    assert "ask them" in capsys.readouterr().err
+
+
+def test_open_leaves_a_running_project_alone(asked, monkeypatch, capsys):
+    monkeypatch.setattr(remote, "live_terminal_session", lambda cage: True)
+    assert asked(REQUEST, REQUEST) == (1, [])
+    assert "already running" in capsys.readouterr().err
 
 
 def test_yield_names_the_card_only_for_a_project_that_is_on(home, capsys, monkeypatch):

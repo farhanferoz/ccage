@@ -4,6 +4,19 @@ All notable changes to ccage. Format follows [Keep a Changelog](https://keepacha
 
 ## [Unreleased]
 
+## [0.40.0] — 2026-12-22
+
+Minor: only you open a project; what other sessions send to a closed one waits for you.
+
+### Added
+
+- **`ccage remote open <project> "<message>" --owner "<your words>"`** opens a closed project's session when you asked a session to do that. It looks your words up in what you typed in the last day and opens nothing without them.
+
+### Fixed
+
+- **A message from another session no longer opens a project.** The phone card of a closed project took any message for yours and started a full session with it: on one day 18 of the 24 sessions opened through cards, 10 of them for a message that asked nothing. Such a message is now kept, and the next session you open there is shown it. `ccage remote` lists how many wait.
+- **Such a message is no longer lost, or shown on your phone for approval.** One from a session in another permission mode was held at the card for five minutes and then dropped. This part needs the new listener settings: after the update run `ccage remote install`, then `ccage remote restart <project>` for each project that waits for a message.
+
 ## [0.39.0] — 2026-12-22
 
 Minor: the order of your plan is yours, every checkpoint is checked by another model, and you are away only when silent everywhere.

@@ -17,13 +17,16 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+import ccage_plan
 import ccage_remote as remote
 import ccage_remote_listener as listener_side
+import ccage_typed
 from ccage_remote import Settings
 
 UNITS = ("ccage-remote@.service", "ccage-remote@.path", "ccage-remote-check@.service",
          "ccage-remote-check-all.service", "ccage-remote-check-all.timer")
 NOT_LOGGED_IN = 3  # the service's RestartPreventExitStatus: a person has to act first
+WHOLE_REQUEST_WORDS = 4  # fewer may be a bare "yes, do it", which says nothing without its question
 CONSENT_FLAGS = ("hasCompletedOnboarding", "remoteDialogSeen", "hasUsedRemoteControl")
 
 
@@ -244,6 +247,52 @@ def cmd_handoff(_settings: Settings, _args: argparse.Namespace) -> int:
     return remote.handoff_hook()
 
 
+def _asked_by_owner(words: str, within_s: float) -> tuple[bool, str]:
+    """(True, the words) if the owner typed `words` in the last `within_s` seconds, else (False, what is wrong).
+
+    As on a plan's `owner:` line: whole sentences of one message, or a short answer with its question
+    (`"yes", to "Shall I open a session in X?"`); also a short message that is the request itself. What
+    they mean is the session's to judge, as with every instruction; the log keeps them.
+    """
+    plain = re.sub(r'["\u201c\u201d]', "", words)  # a quotation inside them would end the quoted text early
+    quoted = words if words.lstrip().startswith('"') else '"' + " ... ".join(filter(None, map(str.strip, plain.splitlines()))) + '"'
+    config = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+    typed = ccage_typed.OwnerWords(config, ccage_typed.session_project(config))
+    since = time.time() - within_s
+    asked, why = typed.quote(f"owner: {quoted}", since)
+    if not asked and len(words.split()) >= WHOLE_REQUEST_WORDS and any(
+        " ".join(message.text.split()).casefold() == " ".join(words.split()).casefold() for message in typed.typed(since)
+    ):
+        return True, quoted
+    return asked, why
+
+
+def cmd_open(settings: Settings, args: argparse.Namespace) -> int:
+    """Open a closed project's session for another session, on the owner's word only."""
+    target = project(settings, args.project)
+    asked, why = _asked_by_owner(args.owner, settings.asked_within_s)
+    if not asked:
+        remote.log(settings, "open-refused", f"slug={target.slug} {why}")
+        raise ValueError(
+            f"{target.slug} was not opened: {why or 'these words could not be read as a quotation'}. Only the owner has a session "
+            "opened: ask them, or leave the message for when they open it (`ccage-auto --say` in its folder)."
+        )
+    terminal = remote.terminal_backend(settings.terminal)
+    name = remote.free_terminal(settings, target.slug, target.cage, terminal)
+    if name is None:
+        raise ValueError(f"{target.slug} is already running or starting: send the message to that session")
+    sender = Path(os.environ.get("CLAUDE_CONFIG_DIR", "")).name.removeprefix(settings.cage_prefix) or "unknown"
+    first = f"{ccage_plan.STARTED_BY}{settings.card_name(sender)}, because the owner asked: {why}\n\n{args.message}"
+    if len(first.encode()) > remote.MAX_ARGUMENT_BYTES:
+        raise ValueError(f"the message is over {remote.MAX_ARGUMENT_BYTES} bytes: put it in a file and name the file")
+    error = remote.launch(settings, target.slug, target.cage, target.path, first, name, terminal)
+    if error:
+        raise RuntimeError(f"{target.slug} did not start: {error}")
+    remote.log(settings, "opened", f"slug={target.slug} terminal={name} by={sender} owner: {why}")
+    print(f"opened {settings.card_name(target.slug)} in terminal '{name}'")
+    return 0
+
+
 def cmd_enable(settings: Settings, args: argparse.Namespace) -> int:
     if not (systemd_dir() / UNITS[0]).exists():
         raise ValueError("the units are not installed: run `ccage remote install` first")
@@ -310,6 +359,8 @@ def cmd_status(settings: Settings, _args: argparse.Namespace) -> int:
             state = "terminal session starting; if it stays so, a start-up screen is waiting for a key"
         else:
             state = "waiting for a message" if listener.active(slug) else "NO CARD: see `ccage remote logs`"
+        if kept := remote.kept_messages(settings.cage_dir(slug)):
+            state += f"; {len(kept)} from other sessions, shown at its next start"
         print(f"{slug:{width}}  {state}")
     print(f"decisions: {settings.state_dir / 'remote.log'}")
     return 0
@@ -345,7 +396,10 @@ def service_environment(settings: Settings) -> str:
 
 
 def write_files(settings: Settings, ccage: str, templates: Path) -> None:
-    """The units, and the settings file that gives the listener's sessions the hand-over hook."""
+    """The units, and the settings file of the listener's sessions: the hand-over hook, and `accept` for other
+    sessions' messages, so that each reaches the hook, which keeps it and shows Claude nothing. Without it a
+    message from another permission mode is held, shown on the phone and dropped after five minutes; `refuse`
+    would drop it too, and a sender over Remote Control is told of neither (2026-12-22)."""
     target = systemd_dir()
     target.mkdir(parents=True, exist_ok=True)
     for name in UNITS:
@@ -355,7 +409,8 @@ def write_files(settings: Settings, ccage: str, templates: Path) -> None:
         (target / name).write_text(text, encoding="utf-8")
     hook = {"type": "command", "command": f"{ccage} remote handoff", "timeout": 30}
     settings.config_dir.mkdir(parents=True, exist_ok=True)
-    content = json.dumps({"hooks": {"UserPromptSubmit": [{"hooks": [hook]}]}}, indent=2) + "\n"
+    content = json.dumps(
+        {"crossSessionInbound": "accept", "hooks": {"UserPromptSubmit": [{"hooks": [hook]}]}}, indent=2) + "\n"
     session_settings_path(settings).write_text(content, encoding="utf-8")
 
 
@@ -413,6 +468,10 @@ def parser() -> argparse.ArgumentParser:
     add("disable", cmd_disable, "Turn projects off.").add_argument("projects", nargs="+")
     add("login", cmd_login, "Log a project in.").add_argument("project")
     add("restart", cmd_restart, "Restart a project's listener.").add_argument("projects", nargs="+")
+    opened = add("open", cmd_open, "Open a closed project's session with a first message, because the owner asked for it.")
+    opened.add_argument("project")
+    opened.add_argument("message")
+    opened.add_argument("--owner", required=True, metavar="WORDS", help="the owner's own words that ask for it, as typed")
     logs = add("logs", cmd_logs, "A project's listener log.")
     logs.add_argument("project")
     logs.add_argument("-n", "--lines", type=int, default=40)

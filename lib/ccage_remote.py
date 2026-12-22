@@ -30,12 +30,16 @@ from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Callable, Protocol
 
+from ccage_plan import PEER_PREFIXES
+
 API_BASE = "https://api.anthropic.com"
 # Facts of the session service, which is undocumented: the headers Claude Code itself sends.
 API_HEADERS = {"anthropic-version": "2023-06-01", "anthropic-beta": "ccr-byoc-2025-07-29"}
 LISTENER_WORD = "remote-control"  # fact: the listener's own argv word
 MAX_ARGUMENT_BYTES = 100_000  # fact: Linux refuses a single argument of 128 KiB or more
 KEEP_PROMPT_S = 7 * 86400
+PROMPT = "prompt"  # <cage>/handoff/prompt-*: the first message of a session being launched
+KEPT = "message"  # <cage>/handoff/message-*: read by share/hooks/resume_autoload.sh, which moves it to shown/
 NOT_FOUND = 404  # fact: HTTP status; the service no longer knows the card
 SHELLS = frozenset({"bash", "dash", "fish", "ksh", "sh", "zsh"})
 MAX_HOOK_DEPTH = 6  # fact: hook <- shell <- claude <- listener, with two to spare
@@ -62,6 +66,7 @@ class Settings:
     api_timeout_s: float
     retry_delay_s: float  # between two looks at something in flight
     check_attempts: int  # how many looks one event gets
+    asked_within_s: float  # how old the owner's words may be that have a session opened
     settle_s: float  # a card lost sooner than this after a start is not replaced at once
     stop_timeout_s: float  # a listener that has not ended by then is killed
     cage_root: Path
@@ -107,6 +112,7 @@ class Settings:
             api_timeout_s=number("API_TIMEOUT_S", 6),
             retry_delay_s=number("RETRY_DELAY_S", 10),
             check_attempts=max(1, int(number("CHECK_ATTEMPTS", 6))),
+            asked_within_s=number("ASKED_WITHIN_S", 86400),
             settle_s=number("SETTLE_S", 30),
             stop_timeout_s=number("STOP_TIMEOUT_S", 15),
             cage_root=Path(values.get("CCAGE_ROOT") or home),
@@ -141,7 +147,7 @@ def log(settings: Settings, decision: str, detail: str) -> None:
     """One line per decision, the ones that do nothing included, so "did it run?" has an answer."""
     settings.state_dir.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    with (settings.state_dir / "remote.log").open("a", encoding="utf-8") as fh:
+    with (settings.state_dir / "remote.log").open("a", encoding="utf-8", errors="replace") as fh:
         fh.write(f"{stamp} pid={os.getpid()} {decision} {detail}\n")
 
 
@@ -585,6 +591,22 @@ def free_terminal(settings: Settings, slug: str, cage_dir: Path, terminal: Termi
     return name
 
 
+def launch(
+    settings: Settings, slug: str, cage_dir: Path, cwd: Path, prompt: str, name: str, terminal: TerminalBackend
+) -> str:
+    """Start the project's session in terminal `name` with `prompt` as its first message; '' or the error."""
+    prompt_file = _write_private(cage_dir, PROMPT, as_argument(prompt)) if prompt.strip() else None
+    error = terminal.start(name, cwd, launch_line(settings, slot_of(slug, cwd), prompt_file))
+    if error and prompt_file is not None:
+        prompt_file.unlink(missing_ok=True)
+    return error
+
+
+def _from_peer(payload: object) -> bool:
+    """Is this hook input another session's message, not something the owner typed?"""
+    return isinstance(payload, dict) and str(payload.get("prompt") or "").lstrip().startswith(PEER_PREFIXES)
+
+
 def handoff(
     settings: Settings,
     payload: object,
@@ -604,6 +626,12 @@ def handoff(
         log(settings, "allow", f"no cage in CLAUDE_CONFIG_DIR={config_dir}")
         return None
     slug = config_dir.name[len(settings.cage_prefix) :]
+    prompt = str(payload.get("prompt") or "")
+    if _from_peer(payload):
+        # On 2026-12-22 other sessions' messages opened 18 sessions, 10 of them for an "INFO:".
+        kept = _write_private(config_dir, KEPT, prompt.strip() + "\n")
+        log(settings, "block-peer-kept", f"slug={slug} file={kept.name} {' '.join(prompt.split())[:200]}")
+        return f"Another session's message, kept for '{slug}': it is shown when you next open the project. Nothing was started."
     name = free_terminal(settings, slug, config_dir, terminal)
     if name is None:
         log(settings, "block-busy", f"slug={slug}")
@@ -612,15 +640,11 @@ def handoff(
             f"message was not delivered: open '{settings.card_name(slug)}' again in a few seconds and resend it."
         )
     cwd = Path(str(payload.get("cwd") or Path.cwd()))
-    prompt = str(payload.get("prompt") or "")
     if len(prompt.encode()) > MAX_ARGUMENT_BYTES:
         log(settings, "allow-too-long", f"slug={slug}")
         return None
-    prompt_file = _write_prompt(config_dir, as_argument(prompt)) if prompt.strip() else None
-    error = terminal.start(name, cwd, launch_line(settings, slot_of(slug, cwd), prompt_file))
+    error = launch(settings, slug, config_dir, cwd, prompt, name, terminal)
     if error:
-        if prompt_file is not None:
-            prompt_file.unlink(missing_ok=True)
         log(settings, "allow-launch-failed", f"slug={slug} {error[:200]}")
         return None  # the phone's session keeps the message rather than losing it
     log(settings, "block-handed-over", f"slug={slug} terminal={name} cwd={cwd}")
@@ -631,33 +655,47 @@ def handoff(
     )
 
 
-def _write_prompt(config_dir: Path, prompt: str) -> Path:
-    """The message in a file only its owner can read. Files of launches that failed go after a week."""
+def kept_messages(config_dir: Path) -> list[Path]:
+    """Other sessions' messages that no session has been shown yet, oldest first."""
+    return sorted((config_dir / "handoff").glob(f"{KEPT}-*.txt"))
+
+
+def _write_private(config_dir: Path, kind: str, prompt: str) -> Path:
+    """The message in a file only its owner can read. What was delivered, or belongs to a launch that
+    failed, goes after a week; a kept message stays until a session has been shown it."""
     folder = config_dir / "handoff"
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    for old in folder.glob("prompt-*.txt"):
+    for old in (*folder.glob(f"{PROMPT}-*.txt"), *folder.glob(f"shown/{KEPT}-*.txt")):
         if time.time() - old.stat().st_mtime > KEEP_PROMPT_S:
             old.unlink(missing_ok=True)
-    path = folder / f"prompt-{time.time_ns()}.txt"
-    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as fh:
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) if kind == KEPT else ""
+    path = folder / f"{kind}-{stamp}{'-' if stamp else ''}{time.time_ns()}.txt"
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8", errors="replace") as fh:
         fh.write(prompt)
     return path
 
 
 def handoff_hook() -> int:
     """The UserPromptSubmit hook: hook input on stdin, a block decision (or nothing) on stdout."""
-    settings = Settings.load()
     try:
         payload: object = json.load(sys.stdin)
     except ValueError:
         payload = None
-    reason = handoff(
-        settings,
-        payload,
-        Path(os.environ.get("CLAUDE_CONFIG_DIR", "")),
-        terminal_backend(settings.terminal),
-        spawned_by_listener(os.getppid()),
-    )
+    try:
+        settings = Settings.load()
+        reason = handoff(
+            settings,
+            payload,
+            Path(os.environ.get("CLAUDE_CONFIG_DIR", "")),
+            terminal_backend(settings.terminal),
+            spawned_by_listener(os.getppid()),
+        )
+    except Exception as exc:
+        # A hook that fails lets the prompt through, and the listener's Claude would act on it unasked.
+        if not _from_peer(payload):
+            raise
+        print(f"ccage remote: another session's message was not kept: {exc!r}", file=sys.stderr)
+        reason = f"Another session's message could not be kept and is lost ({type(exc).__name__}: {exc}). Nothing was started."
     if reason is not None:
         print(json.dumps({"decision": "block", "reason": reason}))
     return 0

@@ -1041,3 +1041,44 @@ EOF
         grep -q 'unsaved messages: not checked (exit 4)' "$CAGE/resume-autoload.log"
     fi
 }
+
+# The card of a closed project keeps other sessions' messages (lib/ccage_remote.py): they must reach the next
+# session the owner opens, once, and never the card's own session, which nobody reads.
+@test "kept messages: shown once to an opened session, whole on disk, never to the card's own" {
+    mkdir -p "$CAGE/handoff"
+    printf 'INFO: first note\n' > "$CAGE/handoff/message-20261222T193040Z-1.txt"
+    { printf 'OWNER-ASKED: second '; printf 'x%.0s' $(seq 1500); printf ' THE-END\n'; } > "$CAGE/handoff/message-20261222T205850Z-2.txt"
+    export CLAUDE_CODE_ENTRYPOINT=sdk-cli
+    run run_hook_src startup
+    [ -z "$output" ]
+    export CLAUDE_CODE_ENTRYPOINT=cli
+    CLAUDE_CODE_ENVIRONMENT_KIND=bridge run run_hook_src startup
+    [ -z "$output" ]
+    run run_hook_src startup
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"MESSAGES (fact): 2 from other sessions"*"INFO: first note"*"OWNER-ASKED: second"*"[cut: 1500 of 15"* ]]
+    [[ "$output" == *"$CAGE/handoff/shown/message-20261222T205850Z-2.txt"* ]]
+    grep -q 'THE-END' "$CAGE/handoff/shown/message-20261222T205850Z-2.txt"
+    run run_hook_src clear
+    [ -z "$output" ]
+}
+
+# Claude Code delivers only the first 2,000 characters of a hook output that passes 10,000: a message counted as
+# shown but standing behind them would be seen by nobody.
+@test "kept messages: a pile stays short and first, and what is not listed goes on waiting" {
+    mkdir -p "$CAGE/handoff"
+    printf '# Resume\n\n### Plan\n- none\n' > "$REPO/RESUME.md"
+    for n in $(seq 10 40); do
+        { printf 'INFO: note %s ' "$n"; printf 'y%.0s' $(seq 1500); } > "$CAGE/handoff/message-20261222T1930${n}Z-1.txt"
+    done
+    export CLAUDE_CODE_ENTRYPOINT=cli
+    run run_hook_src startup
+    [[ "$output" == *"MESSAGES (fact): 10 from"*"21 more wait"*"PLAN STATE"* ]]
+    messages="${output%%PLAN STATE*}"
+    [ "${#messages}" -lt 6500 ]
+    listed="${output%%--- message-*}"
+    [ "$(grep -c 'handoff/shown/message-' <<<"$listed")" -eq 10 ]
+    [ "$(find "$CAGE/handoff" -maxdepth 1 -name 'message-*' | wc -l)" -eq 21 ]
+    run run_hook_src clear
+    [[ "$output" == *"MESSAGES (fact): 10 from"*"note 20"*"11 more wait"* || "$output" == *"11 more wait"*"note 20"* ]]
+}

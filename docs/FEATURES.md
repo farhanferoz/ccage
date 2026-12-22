@@ -919,6 +919,20 @@ One Remote Control card per project in the Claude app, whether or not anything i
 
 On the computer, open the same session by the project's name: `shpool attach <project>` or `tmux attach -t <project>` (tmux shows a dot in the name as `_`). While another program is open in that terminal, the phone's session is called `<project>-2` (or the next free number) instead, and the program is left alone; a program opened less than `CCAGE_REMOTE_SETTLE_S` ago is taken for a Claude session starting, and the message is refused; the phone card keeps its name. A session you start there with `claude` or `ccage-auto` takes the card, and closing it gives the card back. Only a session under `ccage-auto` can be closed by archiving; a plain `claude` just loses its card.
 
+### Messages from other sessions
+
+Only you open a project. A message that another Claude session sends to the card of a closed project (`SendMessage`) starts nothing and asks you nothing: it is kept in `handoff/` of the project's config folder, and the next session you open there is shown it, once. `ccage remote` lists how many wait. A kept message has no time limit; one that was shown stays in `handoff/shown/` for a week. An open session gets such messages as before.
+
+When you ask a session to open another project's session, it runs:
+
+```bash
+ccage remote open my-project "<first message>" --owner "<your words that asked for it>"
+```
+
+The words are looked up in what you typed in the last day (`CCAGE_REMOTE_ASKED_WITHIN_S`), and nothing opens without them. They are whole sentences of yours, or a whole short message of four words or more. A shorter answer needs its question: `--owner '"yes", to "Shall I open a session in my-project?"'`. ccage checks that you typed them, not what they mean; `remote.log` keeps them.
+
+The session-start hook (`CCAGE_SESSION_DOCS=1`) shows the kept messages: up to `CCAGE_KEPT_MESSAGES_SHOWN` (10) at one start, by path and with the beginning of each text, `CCAGE_KEPT_MESSAGES_CHARS` (3000) characters in all. The rest wait for the next start.
+
 ### Set-up
 
 ```bash
@@ -943,6 +957,7 @@ In `~/.config/ccage/remote.env` as `KEY=value` lines; an environment variable wi
 | `CCAGE_REMOTE_TERM` | `xterm-256color` | `TERM` in the terminal session. |
 | `CCAGE_REMOTE_RETRY_DELAY_S` | `10` | Wait before looking again at something in flight, or retrying a refused listener. |
 | `CCAGE_REMOTE_CHECK_ATTEMPTS` | `6` | Looks one event gets. |
+| `CCAGE_REMOTE_ASKED_WITHIN_S` | `86400` | How old your words may be with which a session opens a project (`ccage remote open`). |
 | `CCAGE_REMOTE_SETTLE_S` | `30` | A card lost sooner than this after a start is replaced only after this wait. A terminal newer than this counts as a session starting. |
 | `CCAGE_REMOTE_STOP_TIMEOUT_S` | `15` | A listener that has not stopped by then is killed. |
 | `CCAGE_REMOTE_API_TIMEOUT_S` | `6` | Limit on one request to Claude's session service. |
@@ -955,6 +970,8 @@ A systemd path unit watches each project's `sessions` folder. Claude writes ther
 
 - An archive is recognised from a field of Claude's session service that is not documented. If it changes, archiving stops closing terminal sessions; nothing else is affected. A dropped network is never taken for an archive.
 - Every decision is logged in `~/.local/state/ccage/remote/remote.log`.
+- The listener's sessions run with `crossSessionInbound: accept`, so that every message from another session reaches the hook that keeps it. Claude's own default would hold one from another permission mode, show it on your phone, and drop it after five minutes.
+- A message that arrives in the seconds in which a session starts is shown at that session's next `/clear`, or at the next start.
 
 - `enable` sets `remoteControlAtStartup` in the project's settings, because a terminal session has no card without it.
 - Every start of a terminal session archives the listener's card, so they collect in the app's archived list.

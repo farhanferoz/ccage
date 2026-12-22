@@ -164,7 +164,7 @@ Commands:
                 [--effort high]: independent model review of one plan item, saved to
                 <git root>/reviews/. Exit 0 PASS, 1 NEEDS_WORK, 2 error.
   remote        One phone card per project (Remote Control): status, install, enable,
-                disable, login, restart, logs. Linux with systemd.
+                disable, login, restart, logs, open. Linux with systemd.
 
 Env:
   CCAGE_LIB           Override library directory (default: \$(dirname \$0)/../share).

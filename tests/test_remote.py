@@ -4,6 +4,7 @@ Each test names the behaviour whose loss the owner would notice. Claude's phone 
 systemd and the terminal programs are not started here; a fake stands in at the interface.
 """
 
+import json
 import os
 import shutil
 import subprocess
@@ -63,6 +64,49 @@ def test_only_a_listeners_session_is_handed_over(settings, cage):
     assert terminal.started == []
     assert "box:proj" in hand_over(settings, cage, terminal)
     assert [name for name, _, _ in terminal.started] == ["proj"]
+
+
+@pytest.mark.parametrize("opening", ['<cross-session-message from="bridge:x" from-name="box:other">', "Another Claude session sent a message:", "A peer session sent a message while you were working:"])
+def test_another_sessions_message_opens_nothing_and_is_kept(settings, cage, opening):
+    """18 sessions were opened this way on 2026-12-22, 10 of them for a message that asked nothing."""
+    terminal = FakeTerminal()
+    for number in (1, 2):  # a second message neither replaces nor hides the first
+        message = {"prompt": f" {opening}\nINFO: note {number}", "cwd": "/tmp"}
+        assert "kept for 'proj'" in hand_over(settings, cage, terminal, payload=message)
+    assert terminal.started == []
+    kept = remote.kept_messages(cage)
+    assert [path.read_text() for path in kept] == [f"{opening}\nINFO: note {number}\n" for number in (1, 2)]
+    assert all(path.stat().st_mode & 0o077 == 0 for path in kept)
+
+
+@pytest.mark.parametrize("fault", ["folder", "settings", "none"])
+def test_message_that_cannot_be_kept_is_blocked_all_the_same(tmp_path, cage, fault):
+    """A hook that fails lets the prompt through, to a Claude that asks for no permission."""
+    env = {**os.environ, "HOME": str(tmp_path), "CLAUDE_CONFIG_DIR": str(cage), "CCAGE_REMOTE_TERMINAL": "shpool"}
+    if fault == "folder":
+        (cage / "handoff").write_text("a file where the folder should be")
+    if fault == "settings":
+        env["CCAGE_REMOTE_TERMINAL"] = "no such program"
+    # the hook's process stands below a listener: `remote-control` is the word it is known by
+    code = "import sys; sys.path.insert(0, sys.argv[2]); import ccage_remote as r; r.spawned_by_listener = lambda pid: True; r.handoff_hook()"
+    text = '{"prompt": "<cross-session-message from=\\"x\\">half a sign \\ud83d</cross-session-message>", "cwd": "/tmp"}'
+    lib = str(Path(remote.__file__).parent)
+    res = subprocess.run([sys.executable, "-c", code, "x", lib], input=text, env=env, capture_output=True, text=True, check=False)
+    decision = json.loads(res.stdout)
+    assert decision["decision"] == "block"
+    assert ("is lost" in decision["reason"]) == (fault != "none")
+    assert len(remote.kept_messages(cage)) == (fault == "none")
+
+
+def test_kept_message_outlives_the_week_after_which_a_shown_one_goes(settings, cage):
+    shown = cage / "handoff/shown/message-1.txt"
+    waiting = cage / "handoff/message-2.txt"
+    shown.parent.mkdir(parents=True)
+    for path in (shown, waiting):
+        path.write_text("x")
+        os.utime(path, (0, 0))
+    hand_over(settings, cage, FakeTerminal())
+    assert (shown.exists(), waiting.exists()) == (False, True)
 
 
 def test_listener_is_recognised_from_its_process(tmp_path):
