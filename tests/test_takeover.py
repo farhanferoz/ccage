@@ -47,11 +47,17 @@ class Terminal:
 
     def __init__(self, command: list[str], cwd: Path, env: dict[str, str]) -> None:
         self.master, self.slave = pty.openpty()
-        self.settings = termios.tcgetattr(self.slave)
+        self.settings = self.settings_now()
         self.shown = b""
         self.process = subprocess.Popen(command, cwd=cwd, env=env, stdin=self.slave, stdout=self.slave,
                                         stderr=self.slave, start_new_session=True)
         threading.Thread(target=self._read, daemon=True).start()
+
+    def settings_now(self) -> list:
+        """Without PENDIN, which is no setting: a Mac's kernel raises it when a terminal leaves raw mode."""
+        now = termios.tcgetattr(self.slave)
+        now[3] &= ~termios.PENDIN
+        return now
 
     def _read(self) -> None:
         while True:
@@ -169,7 +175,7 @@ def test_a_session_goes_on_under_the_new_version_and_never_under_a_broken_one(in
     screen = [int(n) for n in re.findall(rb"<(\d+)>", terminal.shown)]
     assert screen == list(range(len(screen))) and len(screen) > 500  # nothing it showed was lost
     assert log.read_text().count("soft threshold hit") == 1
-    assert termios.tcgetattr(terminal.slave) == terminal.settings
+    assert terminal.settings_now() == terminal.settings
     assert not [p.name for p in (tmp_path / "repo").iterdir() if p.name.startswith(".ccage")]
 
 
