@@ -7,6 +7,7 @@ All notable changes to ccage. Format follows [Keep a Changelog](https://keepacha
 ### Fixed
 
 - **The Stop hook counts only real tasks as open.** The words "Task #1 created" in any output, such as a printed file, counted as a task of the session, and its stops were refused over it.
+- **A finished batch noted under "Done" is no longer taken for the current one.** Batch lines under a heading that begins with `Done`, or with `Session` and a date, are now read as a record of past work. Until now, when no plan listed batches, the Stop hook, session start and the status line read them from `RESUME.md` as the list. A new session was then sent to `/checkpoint` in the middle of its first batch.
 
 ## [0.38.1] — 2026-12-22
 

@@ -71,6 +71,11 @@ _BRACKETS = re.compile(r"\([^()]*\)")
 _DEPENDS = re.compile(r"\b(?:after|needs?)\b.*?(?=[,;]\s|\.\s|$)", re.I)       # what it waits for is not what it holds
 _ITEMS = re.compile(rf"({ITEM_NUM.pattern})(?:\s*(?:-|\u2013|to)\s*({ITEM_NUM.pattern}))?")      # `0.132`, `A1-A3`, `D1 to D4`
 _HEAD_END = re.compile(r":(?:\s|$)")
+_HEADING = re.compile(r"^(#{1,6})\s")
+# What is under such a heading is a record of past work, not the list: `### Done (do not redo)`, `## Session 2026-12-22`.
+# A finished batch moved there from RESUME's Next was read as the current one (tracecraft, 22 Dec 2026: a new session's
+# batch 1 was stopped, "This session's was batch 7"). `Done when` heads the checks of work still to do.
+_RECORD = re.compile(r"^#{1,6}\W+(?:Done\b(?!\W+when\b)|Session\s+\d{4}-\d{2}-\d{2}\b)", re.I)
 LINE_SHOWN_CHARS = 240                    # of a batch's line at session start; the plan has the rest
 
 
@@ -179,11 +184,14 @@ def _within(item: str, first: str, last: str) -> bool:
 
 
 def pile_of(path: str, body: str) -> Pile | None:
-    """The batches a document lists, or None when it lists none."""
+    """The batches a document lists, or None when it lists none. Those under a _RECORD heading are not listed."""
     texts: list[str] = []
     wraps = False
+    record = 0                                  # level of the _RECORD heading this line is under, 0 for none
     for line in body.splitlines():
-        if BATCH_LINE.match(line):
+        if (heading := _HEADING.match(line)) and not 0 < record < len(heading[1]):
+            record = len(heading[1]) if _RECORD.match(line) else 0
+        if BATCH_LINE.match(line) and not record:
             texts.append(line)
             wraps = True
         elif wraps and re.match(r"\s+[^\s-]", line):
