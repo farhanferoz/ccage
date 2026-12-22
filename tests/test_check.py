@@ -39,7 +39,8 @@ def test_a_check_hidden_by_another_refusal_is_still_asked_for(tmp_path):
     c = new_cage(tmp_path, plan="\n".join(plan))
     c.tool_call()
     c.stop("Working.")
-    c.append({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Edit", "input": {"file_path": "plan.md"}}]}})
+    c.append({"type": "assistant", "timestamp": _stamp(5), "message": {"content": [{"type": "tool_use", "id": "w", "name": "Edit", "input": {"file_path": f"{c.project}/plan.md"}}]}})
+    c.append({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "w", "content": "ok"}]}})
     Path(c.project, "plan.md").write_text("\n".join(plan[::-1]))
     assert "The order of the plan" in c.stop("Saved.\n\nCHECKPOINTED")
     Path(c.project, "plan.md").write_text("\n".join(plan))
@@ -61,8 +62,8 @@ def test_the_line_stands_in_the_reply_as_it_was_printed(tmp_path, reply, ago, he
 
 @pytest.mark.parametrize("answer, line", [
     ({"departures": [], "for_the_owner": "All fine?"}, check.OPENING + check.NOTHING),
-    ({"departures": [{"what": "x"}], "for_the_owner": "It wrote /home/me/dev/a.py.\nWas that agreed? No.  It was not. A fifth."},
-     check.OPENING + "The independent check: It wrote a.py. Was that agreed. No."),
+    ({"departures": [{"what": "x"}], "for_the_owner": "It wrote /home/me/dev/a.py, e.g. twice.\nWas that agreed? No.  It was not. A fifth."},
+     check.OPENING + "The independent check: It wrote a.py, e.g. twice. Was that agreed. No."),
     ({"departures": [{"what": "It built the cache."}], "for_the_owner": ""}, check.OPENING + "The independent check: It built the cache."),
 ])
 def test_the_line_for_the_owner(answer, line):
@@ -89,7 +90,7 @@ def test_what_the_checker_reads(tmp_path):
     c.append({"type": "assistant", "timestamp": _stamp(200), "message": {"stop_reason": "end_turn", "content": [{"type": "text", "text": "The cache is on disk."}]}})
     read = check.gather(Path(c.cfg), Path(c.project), Path(c.transcript), None, time.time() - 3600)
     for part in ("O1. [", "this session] Go on with the cache.", "another session of the project] But not on disk.", "No cache on disk", "CURRENT: Batch 2",
-                 "finished: Batch 1", "] The cache is on disk.", "wrote /p/cache.py", "git commit", "sent a worker: build it", "notion-update-page"):
+                 "finished: batch 1", "] The cache is on disk.", "wrote /p/cache.py", "git commit", "sent a worker: build it", "notion-update-page"):
         assert part in read, part
     for part in ("An old message", "An earlier reply", "2020-01-01", "between calls", "notion-fetch", "ls"):
         assert f" {part}" not in read.split("=== QUESTIONS")[0], part

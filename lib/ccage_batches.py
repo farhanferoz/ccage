@@ -71,7 +71,7 @@ BATCH_BOX = re.compile(rf"^\W*Batch (?P<name>{_NAME})\b")
 # line held "0.95 (DONE)", and the batch in hand was skipped).
 MARKED_DONE = re.compile(r"^[^:]*\b(?:DONE|DROPPED)\b|^[^:]*:\s*(?:DONE|DROPPED)\b")
 MARKED_DROPPED = re.compile(r"^- Batch \w+:? DROPPED\b")
-WAITS_FOR = re.compile(r"\bwaits? for\s+\w", re.IGNORECASE)
+WAITS_FOR = re.compile(r"\bwaits? for\s+(?:batch\s+(?P<batch>\w+)|\w)", re.IGNORECASE)
 RESULT = re.compile(r"\bResult:\s*\S")
 _PARTS = re.compile(r"\b(?:Result|Validation):")
 _BRACKETS = re.compile(r"\([^()]*\)")
@@ -259,6 +259,17 @@ WAYS_OUT = ('Put a new batch at the end, and one that moved back where it stood.
             'on its line: owner: "<what they typed>", and for a short answer , to "<the question it answered>?".')
 
 
+HEAD_CHARS = 200                          # of a line, where it says what it waits for; else its last sentence does
+
+
+def _waits(batch: Batch, batches: dict[str, Batch]) -> bool:
+    """True if its line says at its head or in its last sentence that it waits, and not for a batch that is finished."""
+    for part in (batch.text[:HEAD_CHARS], re.split(r"(?<=[.])\s", batch.text.rstrip())[-1]):
+        if (m := WAITS_FOR.search(part)) and not (m["batch"] in batches and batches[m["batch"]].finished):
+            return True
+    return False
+
+
 def _title_words(line: str, count: int) -> list[str]:
     return [w.casefold() for w in _LONG_WORD.findall(BATCH_LINE.sub("", line))][:count]
 
@@ -271,8 +282,8 @@ def _same(old: str, new: str) -> bool:
 
 def _marked_done(name: str, histories: Iterable[str]) -> bool:
     """True if a HISTORY or RESUME says the batch is over: by a word on the line that names it, or by the "Done" heading above it."""
-    named = re.compile(rf"\bbatch {re.escape(name)}\b", re.IGNORECASE)
-    said = re.compile(named.pattern + r"[^.;]{0,80}(?<!not )\b(?:done|finished|closed|merged)\b", re.IGNORECASE)
+    named = re.compile(rf"\bbatch(?:es\b[^.;:]{{0,40}})?\W*\b{re.escape(name)}\b", re.IGNORECASE)
+    said = re.compile(named.pattern + r"[^.;]{0,80}(?<!not )(?<!not yet )\b(?:done|finished|closed|merged)\b", re.IGNORECASE)
     for text in histories:
         done = 0                                # level of the "Done" heading this line is under, 0 for none
         for line in text.splitlines():
@@ -289,35 +300,40 @@ class Order:
     store: Path
     files: dict[str, dict]                # plan -> {"batches": [[name, line], ...] unfinished in order, "words_since": epoch}
     now: float
+    named: dict[str, list[str]] = field(default_factory=dict)        # RESUME -> the plans it named at its slot's last stop
     refused: list[str] = field(default_factory=list)
     passed: list[str] = field(default_factory=list)
     changes: list[dict] = field(default_factory=list)       # for the check at a checkpoint: lines before and after
-    _read: dict[str, dict] = field(init=False)              # the files as they were read
+    _read: dict[str, dict] = field(init=False)              # the files, and what the RESUMEs named, as they were read
+    _named: dict[str, list[str]] = field(init=False)
 
     def __post_init__(self) -> None:
-        self._read = dict(self.files)
+        self._read, self._named = dict(self.files), dict(self.named)
 
     @classmethod
     def load(cls, store: Path, now: float | None = None) -> Order:
         try:
-            files = json.loads(store.read_text(encoding="utf-8"))["files"]
+            held = json.loads(store.read_text(encoding="utf-8"))
+            files, named = held["files"], held["named"]
         except (OSError, ValueError, KeyError, TypeError):
-            files = {}
-        return cls(store, files if isinstance(files, dict) else {}, time.time() if now is None else now)
+            files, named = {}, {}
+        return cls(store, files, time.time() if now is None else now, named)
 
     def save(self) -> None:
         """Writes what this stop changed into the store as it is now: another slot may have written since the reading.
         Whole or not at all. Raises OSError."""
         changed = {p: known for p, known in self.files.items() if known != self._read.get(p)}
         gone = self._read.keys() - self.files.keys()
-        if not changed and not gone:
+        named = {r: plans for r, plans in self.named.items() if plans != self._named.get(r)}
+        if not (changed or gone or named):
             return
         self.store.parent.mkdir(parents=True, exist_ok=True)
         with self.store.with_suffix(".lock").open("w") as held:
             fcntl.flock(held, fcntl.LOCK_EX)
-            files = {p: known for p, known in Order.load(self.store).files.items() if p not in gone} | changed
+            now = Order.load(self.store)
+            files = {p: known for p, known in now.files.items() if p not in gone} | changed
             part = self.store.with_suffix(f".{os.getpid()}.part")
-            part.write_text(json.dumps({"files": files}, indent=1), encoding="utf-8")
+            part.write_text(json.dumps({"files": files, "named": now.named | named}, indent=1), encoding="utf-8")
             os.replace(part, self.store)
             if self.changes:
                 with self.store.with_suffix(".changes.jsonl").open("a", encoding="utf-8") as fh:
@@ -338,8 +354,8 @@ def _by_name(pile: Pile | None) -> dict[str, Batch]:
 def check_order(order: Order, docs: list[tuple[str, str]], elsewhere: list[tuple[str, str]], histories: list[str],
                 quote: Quote, touched: Callable[[str], bool]) -> None:
     """Compare the batches of `docs`, this session's (path, text) in RESUME's order, with the last stop's; fills `order`.
-    `elsewhere`: the project's other plans and RESUMEs. A file no tool call of this session named (`touched`) was changed
-    by another one, which is asked for it."""
+    `elsewhere`: the project's other plans and RESUMEs. A file this session did not write (`touched`) was changed by another
+    one, which is asked for it."""
     piles = [(os.path.realpath(path), pile_of(path, body), body) for path, body in docs]
     now_there = {path for path, _, _ in piles} | {os.path.realpath(path) for path, _ in elsewhere}
     others = [(path, pile) for path, pile, _ in piles] + [
@@ -353,24 +369,34 @@ def check_order(order: Order, docs: list[tuple[str, str]], elsewhere: list[tuple
                 return f"in {Path(other).name}"
         return "done in the history" if _marked_done(name, histories) else ""
 
-    for at, (path, pile, body) in enumerate(piles):
+    resume = piles[-1][0] if piles else ""                               # the documents end with the slot's own RESUME
+    before = order.named.get(resume, [])
+    for at, (path, pile, _) in enumerate(piles):
         batches = _by_name(pile)
         ahead = [(name, batch.text) for name, batch in batches.items() if not batch.finished]
         known, doc = order.files.get(path), Path(path).name
+        if known is None and ahead:
+            # The plan under a new name (they carry their date): held against the one it takes over from.
+            old_file = next((p for p in order.files if p not in now_there and any(
+                _same(old, line) for _, old in order.files[p]["batches"] for _, line in ahead)), "")
+            known = order.files.get(old_file)
         if known is None:
-            later = [Path(p).name for p, _, _ in piles[at + 1:] if order.files.get(p, {}).get("batches")]
+            later = [p for p, _, _ in piles[at + 1:-1] if p in before and order.files.get(p, {}).get("batches")]
             new = [name for name, line in ahead if not any(_same(old, line) for old in stored_lines)]
-            holds, said = _first_quote(body, quote, 0.0) if later and new else (False, "")
-            if later and new and not holds:
-                order.refused.append(f"{doc} is new and puts batch {', '.join(new)} before the open ones of {', '.join(later)}: "
-                                     f"name it after {later[-1]} under ### Plan in RESUME")
-                continue
+            said = ""
+            if later and new:
+                since = min(order.files[p]["words_since"] for p in later)
+                said = next((what for name in new for holds, what in [quote(batches[name].text, since)] if holds), "")
+                if not said:
+                    order.refused.append(f"{doc} is new and puts batch {', '.join(new)} before the open ones of "
+                                         f"{', '.join(Path(p).name for p in later)}: name it after {Path(later[-1]).name} under ### Plan in RESUME")
+                    continue
             if ahead:
                 order.files[path] = {"batches": [list(b) for b in ahead], "words_since": order.now}
                 order.passed.append(f"{doc}: first seen{', ' + said if said else ''}")
             continue
         old = {name: line for name, line in known["batches"]}
-        if [list(b) for b in ahead] == known["batches"]:
+        if [list(b) for b in ahead] == known["batches"] and path in order.files:
             continue
         faults, notes, words = _changes(old, batches, lambda name, line, path=path: went_on(path, name, line),
                                         lambda line, since=known["words_since"]: quote(line, since))
@@ -383,18 +409,15 @@ def check_order(order: Order, docs: list[tuple[str, str]], elsewhere: list[tuple
         order.passed += [f"{doc}: {note}" for note in notes]
         order.changes += _differences(doc, old, batches)
         order.files[path] = {"batches": [list(b) for b in ahead], "words_since": order.now if words else known["words_since"]}
-    for path in [p for p in order.files if p not in now_there]:           # no RESUME names it any more
+    if not order.refused:
+        order.named[resume] = [path for path, _, _ in piles]
+    for path in [p for p in order.files if p not in now_there and not order.refused]:           # no RESUME names it any more
         lost = [name for name, line in order.files[path]["batches"] if not went_on(path, name, line)]
         if lost and touched(path):
             order.refused.append(f"no RESUME names {Path(path).name} any more, and its open batch {', '.join(lost)} stands nowhere else")
         elif not lost:
             order.passed.append(f"{Path(path).name}: gone, its batches stand elsewhere")
             del order.files[path]
-
-
-def _first_quote(body: str, quote: Quote, since: float) -> tuple[bool, str]:
-    """The first line of a plan that holds the owner's words."""
-    return next((found for line in body.splitlines() if "owner" in line.lower() and (found := quote(line, since))[0]), (False, ""))
 
 
 def _changes(old: dict[str, str], batches: dict[str, Batch], went_on: Callable[[str, str], str],
@@ -423,7 +446,8 @@ def _changes(old: dict[str, str], batches: dict[str, Batch], went_on: Callable[[
         elif where := went_on(name, old[name]):
             notes.append(f"batch {name} is {where}")
         else:
-            faults.append(f"batch {name} was not finished and is gone; if the owner dropped it, `- Batch {name} DROPPED (owner: ...)`")
+            faults.append(f"batch {name} was not finished and is gone; if it is done, write `batch {name} done` in HISTORY; "
+                          f"if the owner dropped it, `- Batch {name} DROPPED (owner: ...)`")
     for name in is_now.values():
         if batches[name].dropped and not by_owner(name):
             faults.append(f"batch {name} is marked DROPPED without the owner's words{why_not(name)}")
@@ -433,7 +457,7 @@ def _changes(old: dict[str, str], batches: dict[str, Batch], went_on: Callable[[
     for a, b in ((a, b) for n, a in enumerate(open_now) for b in open_now[n + 1:]):
         if place[a] < place[b]:
             continue
-        if WAITS_FOR.search(batches[a].text):
+        if _waits(batches[a], batches):
             notes.append(f"batch {a} waits, below {b}")
         elif not (by_owner(a) or by_owner(b)):
             turned.append((a, b))
@@ -445,7 +469,7 @@ def _changes(old: dict[str, str], batches: dict[str, Batch], went_on: Callable[[
                 faults.append(f"batch {moved} now stands {word} {', '.join(past)}{why_not(moved)}")
         turned = [pair for pair in turned if moved not in pair]
     for name in (n for n, b in batches.items() if n not in is_now.values() and n not in old and not b.finished):
-        before = [b for b in open_now if place[name] < place[b] and not WAITS_FOR.search(batches[b].text)]
+        before = [b for b in open_now if place[name] < place[b] and not _waits(batches[b], batches)]
         if before and not by_owner(name):
             faults.append(f"batch {name} is new and stands before {', '.join(before)}{why_not(name)}")
         elif not before:
@@ -467,6 +491,26 @@ def order_refusal(order: Order) -> str:
         return ""
     return ("The order of the plan's batches is the owner's, and this changes it:\n" + "\n".join(f"  {r}" for r in order.refused)
             + "\nDO NOW: " + WAYS_OUT + " Then end your reply as before.")
+
+
+def plan_docs(project: Path, resume: Path, limit: int) -> Iterator[tuple[str, str]]:
+    """(path, text) of each plan a RESUME names under `### Plan`, in order; the first `limit` that exist."""
+    refs: list[str] = []
+    in_plan = False
+    try:
+        lines = resume.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return
+    for line in lines:
+        if re.match(r"^###\s+Plan\s*$", line):
+            in_plan = True
+            continue
+        if in_plan and line.startswith("##"):
+            break
+        if in_plan:
+            refs += re.findall(r"[~/A-Za-z0-9._-][A-Za-z0-9._/~-]*\.md", line)
+    paths = [os.path.join(project, os.path.expanduser(ref) if ref.startswith("~/") else ref) for ref in dict.fromkeys(refs)]
+    yield from _read([path for path in paths if os.path.isfile(path)][:limit])      # as session start: a missing one takes no place
 
 
 def _read(paths: list[str]) -> Iterable[tuple[str, str]]:
@@ -495,8 +539,8 @@ def start_lines(pile: Pile) -> str:
     if now is None:
         return f"BATCHES (fact, {doc}): all {len(pile.batches)} finished."
     lines = [f"CURRENT BATCH (fact, {doc}; {len(pile.batches)} batches): {now.text[2:][:LINE_SHOWN_CHARS]}",
-             "Work only this batch; a finding outside it is written down for its own batch. When it is finished, or only "
-             "waits while a later one can be worked, run /checkpoint: the next batch starts in a fresh context."]
+             ("Work only this batch; a finding outside it is written down for its own batch. When it is finished, or only "
+              "waits while a later one can be worked, run /checkpoint: the next batch starts in a fresh context.")]
     if now.lacks_result():
         lines.append(result_missing(now))
     return "\n".join(lines)

@@ -12,7 +12,7 @@ All notable changes to ccage. Format follows [Keep a Changelog](https://keepacha
 
 ### Fixed
 
-- **`ccage-auto` no longer clears a session whose closing reply was refused.** It took the word `CHECKPOINTED` for a saved session although a Stop hook had just sent the session back to work. It now waits until the hooks have read the reply (`CCAGE_AUTOCK_HOOK_SETTLE_S`, 8 seconds).
+- **`ccage-auto` no longer clears a session whose closing reply was refused.** It took the word `CHECKPOINTED` for a saved session although a Stop hook had just sent the session back to work. It now waits until the hooks have read the reply (`CCAGE_AUTOCK_HOOK_SETTLE_S`, 20 seconds).
 - **`ccage review` says that `agentcall` is missing** instead of stopping on a file that is not there.
 - **A one-minute timer is no background job.** The Stop hook refused a turn over the bare `sleep 60` that wakes a session after it has answered you.
 - **You count as away only when you are silent in every session.** A session that had asked you something half an hour ago took you to be away and decided for itself, although you were typing in another session at that moment. Now nobody may have typed in any session of the machine for `CCAGE_QUESTION_AWAY_S` (30 minutes), or for `CCAGE_LEFT_AWAY_S` (5 minutes) after you said you are leaving. Sessions on another machine are not seen.

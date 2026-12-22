@@ -780,30 +780,12 @@ def _text(path):
 def _plan_files(resume=None):
     """Yield (path, body) for each plan document RESUME's `### Plan` names, in order (`resume`: another slot's).
 
-    The ONE resolution of "the governing plan", shared by plan_open_items() (a count)
-    and plan_boxes() (per-item judgement), so the two can never read different files."""
-    # SLOT-AWARE, or the contract in the comment above is a lie. A slotted
-    # session (CCAGE_SLOT) owns RESUME.<slot>.md, so reading the plain file
-    # counts ANOTHER workstream's checkboxes: a false block on items that are
-    # not yours, and a false pass while yours are open. RESUME is built from
-    # SLOT, the one validated copy (see the comment beside `slug`, above).
-    lines = _text(resume or RESUME).splitlines()
-    refs, inplan = [], False
-    for ln in lines:
-        if re.match(r"^###\s+Plan\s*$", ln):
-            inplan = True
-            continue
-        if inplan and ln.startswith("##"):
-            break
-        if inplan:
-            refs += re.findall(r"[~/A-Za-z0-9._-][A-Za-z0-9._/~-]*\.md", ln)
-    paths = [os.path.join(project, os.path.expanduser(r) if r.startswith("~/") else r) for r in dict.fromkeys(refs)]
-    for path in [p for p in paths if os.path.isfile(p)][:MAX_PLAN_REFS]:      # as session start: a missing one takes no place
-        try:
-            with open(path, errors="replace") as f:
-                yield path, f.read()
-        except OSError:
-            continue
+    The ONE resolution of "the governing plan" (ccage_batches.plan_docs), shared by plan_open_items() (a count) and
+    plan_boxes() (per-item judgement), so the two can never read different files. SLOT-AWARE: a slotted session
+    (CCAGE_SLOT) owns RESUME.<slot>.md, and the plain file is another workstream's."""
+    if not ccage_batches or not (resume or RESUME):
+        return iter(())
+    return ccage_batches.plan_docs(pathlib.Path(project), pathlib.Path(resume or RESUME), MAX_PLAN_REFS)
 
 
 def plan_open_items():
@@ -1365,6 +1347,20 @@ if _pile and _pile.current:
 # ------------------------------------------------ THE ORDER OF THE BATCHES
 # Owner, 22 Dec 2026 ("The order of the plan is fixed"): a session swapped two batches, and notes were shown without the
 # pictures that the first of them was to make. Asked here, before the hand-over at a checkpoint lets a stop through.
+def wrote(path):
+    """True if this session wrote the file, or named it to a worker: one that only read it is not asked for another's change."""
+    name = os.path.basename(path)
+    try:
+        if ccage_typed.last_write_at(pathlib.Path(TRANSCRIPT), pathlib.Path(path)):
+            return True
+        with open(TRANSCRIPT, errors="replace") as f:
+            rows = [_row(line) or {} for line in f if '"tool_use"' in line and name in line]
+    except OSError:
+        return False
+    return any(isinstance(b, dict) and b.get("name") in ("Agent", "Task", "SendMessage") and name in json.dumps(b.get("input"))
+               for row in rows for b in ((row.get("message") or {}).get("content") or []))
+
+
 def order_refusal():
     """What is wrong with the order of the plan's batches since the last stop, "" when nothing is. Every change is logged."""
     others = sorted(set(glob.glob(os.path.join(glob.escape(project), "RESUME*.md"))) - {RESUME})
@@ -1377,7 +1373,7 @@ def order_refusal():
     home = pathlib.Path(os.path.realpath(config)).parent
     order = ccage_batches.Order.load(home / ".local/state/ccage/order" / (slug + ".json"))
     ccage_batches.check_order(
-        order, docs, elsewhere, histories, touched=lambda path: transcript_names(os.path.basename(path)),
+        order, docs, elsewhere, histories, touched=wrote,
         quote=ccage_typed.OwnerWords(pathlib.Path(config), project).quote)
     for word, lines in (("ORDER-PASSED", order.passed), ("ORDER-REFUSED", order.refused)):
         for line in lines:
@@ -1461,7 +1457,7 @@ def place_strays():
     """What to do with the open items no batch holds; "" when there are none."""
     if not STRAYS:
         return ""
-    return ("%s in no open batch: write each into one, after the current one unless the owner put it first (it then "
+    return ("%s in no open batch: write each into one, a new batch at the end of the list unless the owner put it first (it then "
             "waits its turn). " % (", ".join(STRAYS[:MAX_UNCARRIED_SHOWN]) + (" is" if len(STRAYS) == 1 else " are")))
 
 
@@ -1826,7 +1822,7 @@ if (_own_left and WAITING and not (MOVED or UNCARRIED or agents or AGENTS_AT_WOR
         kind = "BATCH_WAITS"
         reason = (
             "Batch %s, this session's, only waits (%s), and a later batch has work: %s.\n"
-            "DO NOW: move its line below the batches that can be worked, saying there what it waits for (or mark it DONE "
+            "DO NOW: move its line below the batches that can be worked, with `waits for <job, date, person or batch>` at its head (or mark it DONE "
             "and give the waiting part a line of its own there). Write into RESUME ### Next what to read when the wait "
             "ends, and run /checkpoint: the next batch starts in a fresh context, not here. Anything you said you would "
             "still do for batch %s itself, do first."
@@ -1840,7 +1836,7 @@ if reason is None and OWN and not _own_left and WAITING and not (MOVED or agents
     reason = (
         "Batch %s, this session's, is not marked finished, and its line names no open item of the plan.\nDO NOW: go on with "
         "it. If it is finished, write DONE before the first colon of its line; if it only waits, move its line below the "
-        "batches that can be worked. Then run /checkpoint: the next batch starts in a fresh context." % OWN_NAME)
+        "batches that can be worked, with `waits for <job, date, person or batch>` at its head. Then run /checkpoint: the next batch starts in a fresh context." % OWN_NAME)
 
 if _final_due:
     kind = "FINAL_DUE"

@@ -14,7 +14,7 @@ AUTO = load_ccage_auto("ccage_auto_moves")
 
 
 def _reply(path: Path, text: str) -> None:
-    row = {"type": "assistant", "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(time.time() - 30)),
+    row = {"type": "assistant", "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(time.time() - 60)),
            "message": {"role": "assistant", "stop_reason": "end_turn", "content": [{"type": "text", "text": text}]}}
     with path.open("a") as fh:
         fh.write(json.dumps(row) + "\n")

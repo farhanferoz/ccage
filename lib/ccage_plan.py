@@ -60,6 +60,7 @@ CHECK_TIMEOUT_S = 270
 TAIL_LINES = 20
 MIN_QUOTE_CHARS = 20
 GIT_TIMEOUT_S = 10         # `git show` of the committed plan, `git rev-parse` of its root
+CHECK_SLACK_S = 5          # the same for a call with a limit of its own: agentcall ends its own child first
 DIFF_TIMEOUT_S = 60        # `git diff` gathered for a review
 REVIEW_SLACK_S = 60        # the review subprocess may outlive agentcall's own timeout by this
 HEADING_PROGRESS = re.compile(r"^##\s+Progress\s*$", re.MULTILINE)
@@ -1282,7 +1283,7 @@ def call_agentcall(prompt: str, system: str, model: str, effort: str, schema: di
            "schema": schema or SCHEMA, "timeout": review_timeout}
     r = subprocess.run([agentcall_python(), "-c", _RUNNER], input=json.dumps(req),
                        capture_output=True, text=True, check=False,
-                       timeout=review_timeout + (_setting("CCAGE_PLAN_REVIEW_SLACK_S", REVIEW_SLACK_S) if timeout_s is None else 0))
+                       timeout=review_timeout + (_setting("CCAGE_PLAN_REVIEW_SLACK_S", REVIEW_SLACK_S) if timeout_s is None else CHECK_SLACK_S))
     if r.returncode != 0:
         raise SystemExit(f"agentcall failed:\n{r.stderr.strip()[-2000:]}")
     return json.loads(r.stdout.strip().splitlines()[-1])

@@ -457,8 +457,8 @@ WORK_SCAN_BYTES = int(_num(os.environ.get("CCAGE_AUTOCK_WORK_SCAN_BYTES"), 200_0
 JOB_TAIL_CHARS = int(_num(os.environ.get("CCAGE_AUTOCK_JOB_TAIL_CHARS"), 400))
 # A Stop hook's refusal as it stands in the transcript: the session goes on, so what it said before is not its last word.
 HOOK_REFUSED = re.compile(r"\s*(?:<task-notification>\s*<summary>)?Stop hook feedback")
-# Seconds a Stop hook may take to refuse a reply; until then a checkpoint is not taken as confirmed (it took 0.2 to 5 s).
-HOOK_SETTLE_S = _num(os.environ.get("CCAGE_AUTOCK_HOOK_SETTLE_S"), 8)
+# Seconds a Stop hook may take to refuse a reply; until then a checkpoint is not taken as confirmed (it took 0.2 to 11 s).
+HOOK_SETTLE_S = _num(os.environ.get("CCAGE_AUTOCK_HOOK_SETTLE_S"), 20)
 # Seconds after a nudge before a sentinel alone (no fresh RESUME) is accepted.
 CONFIRM_FALLBACK_S = _num(os.environ.get("CCAGE_AUTOCK_CONFIRM_FALLBACK_S"), 20)
 # Key-timing settles (s) beyond KEY_DELAY: after ESC, after clearing the input

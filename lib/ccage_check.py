@@ -42,6 +42,8 @@ DEFAULT_MODEL, DEFAULT_EFFORT, DEFAULT_TIMEOUT_S = "opus", "medium", 90.0       
 FIRST_LOOKBACK_S = 24 * 3600.0           # where no check was made before
 LINE_FRESH_S = 1800.0                    # a line older than this belongs to an earlier checkpoint
 MAX_SENTENCES = 3
+MAX_PLANS = 5                            # as session start and the Stop guard read them
+MAX_BATCHES = 10                         # open ones, the current one first
 # Characters of one row and of one section: together under 25,000 tokens.
 ROW_CHARS = {"owner": 1200, "reply": 3500, "did": 220, "plan": 700, "change": 600, "ruling": 480, "note": 250}
 SECTION_CHARS = {"owner": 22_000, "reply": 28_000, "did": 12_000, "plan": 9_000, "change": 6_000, "ruling": 25_000, "note": 2_000}
@@ -163,14 +165,6 @@ def _session_rows(transcript: Path, since: float) -> Iterator[tuple[float, str, 
                     yield at, "did", did
 
 
-def _plans(project: Path, resume: Path) -> list[tuple[str, str]]:
-    """The plans a RESUME names under `### Plan`, then the RESUME."""
-    text = ccage_plan.read_text(resume)
-    named = re.findall(r"[~/A-Za-z0-9._-][A-Za-z0-9._/~-]*\.md", "\n".join(ccage_plan.plan_section(text)))
-    paths = [project / os.path.expanduser(name) for name in dict.fromkeys(named)]
-    return [(str(p), ccage_plan.read_text(p)) for p in paths if p.is_file()] + [(str(resume), text)]
-
-
 def _rulings(project: Path, since: float) -> list[str]:
     """The entries of DECISIONS.md that carry a day since the last check, or the day before it, in either way of writing it."""
     first = dt.datetime.fromtimestamp(since, dt.timezone.utc).date() - dt.timedelta(days=1)
@@ -186,8 +180,11 @@ def gather(config: Path, project: Path, transcript: Path, slot: str | None, sinc
     typed = [t for t in reversed(ccage_typed.typed_anywhere(config, since)) if t.transcript.parent.name == slug]
     owner = [f"[{_clock(t.at)} UTC, {'this session' if t.transcript.stem == transcript.stem else 'another session of the project'}] {_squeezed(t.text)}" for t in typed]
     rows = list(_session_rows(transcript, since))
-    pile = ccage_batches.governing(_plans(project, project / f"RESUME{ccage_typed.slot_suffix(slot)}.md"))
-    plan = [f"{'finished' if b.finished else 'CURRENT' if pile and b is pile.current else 'open'}: {b.text[2:]}" for b in (pile.batches if pile else ())]
+    resume = project / f"RESUME{ccage_typed.slot_suffix(slot)}.md"
+    pile = ccage_batches.governing([*ccage_batches.plan_docs(project, resume, MAX_PLANS), (str(resume), ccage_plan.read_text(resume))])
+    plan = [f"{'CURRENT' if pile and b is pile.current else 'open'}: {b.text[2:]}" for b in (pile.batches if pile else ()) if not b.finished]
+    finished = ", ".join(b.name for b in pile.batches if b.finished) if pile else ""
+    plan = [f"finished: batch {finished}"] * bool(finished) + plan[:MAX_BATCHES] + [f"({len(plan) - MAX_BATCHES} later ones left out)"] * (len(plan) > MAX_BATCHES)
     changes = []
     for line in ccage_plan.read_text(state_folder(config, str(project)).parent.parent / "order" / f"{slug}.changes.jsonl").splitlines():
         change = json.loads(line)
@@ -212,7 +209,7 @@ def owner_line(answer: dict) -> str:
         return OPENING + NOTHING
     said = _squeezed(answer["for_the_owner"]) or "; ".join(_squeezed(d["what"]) for d in answer["departures"])
     said = re.sub(r"(?<![\w.])[~.]?/?(?:[\w.-]+/)+([\w.-]+)", r"\1", said).replace("?", ".")
-    sentences = re.split(r"(?<=[.!])\s+", said)
+    sentences = re.split(r"(?<!e\.g\.)(?<!i\.e\.)(?<=[.!])\s+", said)
     return OPENING + "The independent check: " + " ".join(sentences[:MAX_SENTENCES])
 
 
@@ -267,7 +264,7 @@ def main(argv: list[str]) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     one = sub.add_parser("run")
     one.add_argument("--config", default=os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude"))
-    one.add_argument("--project", default=os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
+    one.add_argument("--project", default=ccage_typed.session_project())
     one.add_argument("--session", default=os.environ.get("CLAUDE_CODE_SESSION_ID"))
     one.add_argument("--slot", default=os.environ.get("CCAGE_SLOT"))
     one.add_argument("--timeout", type=float, default=ccage_typed.non_negative_setting(TIMEOUT_ENV, DEFAULT_TIMEOUT_S)[0])

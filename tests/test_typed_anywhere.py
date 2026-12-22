@@ -121,6 +121,19 @@ def test_owner_quote(tmp_path, line, holds):
     assert t.OwnerWords(here, PROJECT).quote(line, NOW - 20 * MIN)[0] is False     # typed before the order last changed
 
 
+def test_a_message_with_quotation_marks_can_be_quoted(tmp_path):
+    here = _session(tmp_path, ".claude-demo", _row(MIN, 'The note says "ready" on top, and that\'s wrong for this page. Take it off.'))
+    assert t.OwnerWords(here, PROJECT).quote('owner: "The note says ready on top, and that\'s wrong for this page."', 0.0)[0]
+
+
+def test_the_project_of_a_command_that_changed_folder(tmp_path, monkeypatch):
+    here = _session(tmp_path, ".claude-demo", json.dumps({"cwd": PROJECT, "type": "user"}))
+    monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "claude-demo-1")
+    monkeypatch.chdir(tmp_path)
+    assert t.session_project(here) == PROJECT
+
+
 def test_few_words_count_in_their_own_project_only(tmp_path):
     line = 'owner: "y", to "Shall I drop it?"'
     rows = (_row(9 * MIN, "Shall I drop it?", "assistant"), _row(8 * MIN, "y"))

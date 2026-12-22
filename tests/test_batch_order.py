@@ -31,8 +31,9 @@ class Project:
 
     def write(self, lines, name="plan.md"):
         Path(self.c.project, name).write_text("\n".join(lines) + "\n")
-        self.c.append({"type": "assistant", "message": {"content": [
-            {"type": "tool_use", "name": "Edit", "input": {"file_path": str(Path(self.c.project, name))}}]}})
+        self.c.append({"type": "assistant", "timestamp": dt.datetime.now(dt.timezone.utc).isoformat(), "message": {"content": [
+            {"type": "tool_use", "id": "w1", "name": "Edit", "input": {"file_path": str(Path(self.c.project, name))}}]}})
+        self.c.append({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "w1", "content": "ok"}]}})
 
     def stop(self, reply=SAVED):
         return self.c.stop(reply)
@@ -119,6 +120,13 @@ def test_a_batch_noted_under_done_is_done(tmp_path, line):
     assert "batch 18 was not finished and is gone" in p.stop()        # under "Next" it is not
 
 
+@pytest.mark.parametrize("line, done", [("Batches 24r and 11 done, evidence in edge.md.", True), ("Batch 11 is not yet done.", False)])
+def test_what_a_history_says(tmp_path, line, done):
+    p = Project(tmp_path)
+    p.write([line], "HISTORY.md")
+    assert bool(p.refused([B12, B18])) is not done
+
+
 def test_a_long_line_is_not_another_batch(tmp_path):
     """Our lines run to 2,000 characters and share "owner", "December", "validation": each passed for each other."""
     more = " (owner, 22 December: \"the figure library and the note\"; the validation reads stored results, the edge check and the baselines first)"
@@ -143,12 +151,45 @@ def test_a_new_plan_does_not_walk_round_the_order(tmp_path):
     assert "The order" not in p.stop()
 
 
+def test_the_plan_under_a_new_date_is_held_against_the_old_one(tmp_path):
+    p = Project(tmp_path)
+    resume = Path(p.c.project, "RESUME.md")
+    resume.write_text("# R\n\n### Plan\n- `plan_2.md`\n\n### Next\n" + B12 + "\n")            # RESUME repeats a batch
+    p.write([B18, B12, B11], "plan_2.md")
+    assert "batch 18 now stands before 12" in p.stop()
+    p.write([*PLAN, "- Batch 25, the curves. Validation: read."], "plan_2.md")
+    assert "The order" not in p.stop() and "The order" not in p.stop()
+    stored = json.loads(next(p.store.glob("*.json")).read_text())
+    assert [Path(f).name for f in sorted(stored["files"])] == ["RESUME.md", "plan_2.md"]
+
+
+def test_an_index_that_this_resume_did_not_name_before_comes_after(tmp_path):
+    """A slot's plan, new to it, may stand before the main plan it names as its index."""
+    p = Project(tmp_path)
+    Path(p.c.project, "slot.md").write_text("- Batch 1, notes on the talk with slides and a script. Validation: read.\n")
+    order = Order.load(next(p.store.glob("*.json")))
+    slot = [(str(Path(p.c.project, name)), Path(p.c.project, name).read_text()) for name in ("slot.md", "plan.md")]
+    check_order(order, [*slot, (str(Path(p.c.project, "RESUME.slot.md")), "")], [], [], lambda *_: (False, ""), lambda _: True)
+    assert order.refused == []
+
+
+@pytest.mark.parametrize("wait, free", [("WAITS for batch 12 part A", False), ("waits for batch 11", True), ("waits for job 1035", True)])
+def test_a_wait_for_a_finished_batch_is_over(tmp_path, wait, free):
+    p = Project(tmp_path)
+    done, waiting = B12.replace("12,", "12 DONE,"), B18.replace("18,", f"18, {wait},")
+    p.write([done, waiting, B11])
+    p.stop()
+    assert bool(p.refused([done, B11, waiting])) is not free
+
+
 def test_a_change_of_another_session_is_not_asked_here(tmp_path):
     p = Project(tmp_path)
     p.plan.write_text("\n".join([B18, B12, B11]) + "\n")
     Path(p.c.transcript).write_text(json.dumps({"type": "user", "message": {"content": "hello"}}) + "\n")
     assert "The order" not in p.stop() and "changed by another session" in p.log()
-    p.write([B18, B12, B11])                                         # the session that names it is asked
+    p.c.append({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {"command": f"cat {p.plan}"}}]}})
+    assert "The order" not in p.stop()                               # reading it is not changing it
+    p.write([B18, B12, B11])                                         # the session that wrote it is asked
     assert "The order" in p.stop()
 
 

@@ -204,6 +204,11 @@ def _words(text: str) -> list[str]:
     return text.translate(_PLAIN).split()
 
 
+def _unquoted(text: str) -> str:
+    """Without quotation marks: a line that quotes the owner cannot hold theirs. An apostrophe stays."""
+    return re.sub(r"\"|(?<!\w)'|'(?!\w)", "", text.translate(_PLAIN))
+
+
 def typed_text(row: dict) -> str:
     """What the owner wrote in a typed row: the string, or its text blocks joined; a `/checkpoint` command as they typed it."""
     queued = ccage_plan.queued_command(row)   # sent while the session was working: its text is the attachment's
@@ -373,6 +378,13 @@ def _config_dir() -> Path:
     return Path(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude"))
 
 
+def session_project(config: Path | None = None) -> str:
+    """The folder of the project this process works for. A command in the shell may have changed folder, and Claude Code
+    names the project to hooks only: the session's transcript does."""
+    transcript = transcript_by_id(config or _config_dir(), os.environ.get("CLAUDE_CODE_SESSION_ID") or "")
+    return os.environ.get("CLAUDE_PROJECT_DIR") or (transcript and _first_value(transcript, "cwd")) or os.getcwd()
+
+
 def _config_folders(config: Path) -> list[Path]:
     """`config` and every `.claude*` folder beside it (one a project and slot). Never the home folder by name, so a run
     with a CLAUDE_CONFIG_DIR of its own reads nothing else."""
@@ -446,7 +458,7 @@ def _last_sitting(config: Path, now: float) -> tuple[float, str]:
 
 def _plain_sentences(text: str) -> list[str]:
     """The sentences of a text in plain letters, without case, spacing or their closing marks."""
-    parts = (" ".join(_words(part)).casefold().rstrip(".?!, ") for part in _SENTENCES.split(text))
+    parts = (" ".join(_words(part)).casefold().rstrip(".?!, ") for part in _SENTENCES.split(_unquoted(text)))
     return [part for part in parts if part]
 
 
@@ -465,8 +477,8 @@ def _stands_whole(quoted: str, message: str) -> bool:
 
 def stands_in(quoted: str, text: str) -> bool:
     """True if the words of `quoted` stand in `text` in that order, "..." standing for any words left out."""
-    pieces = [r"\s+".join(map(re.escape, _words(piece))) for piece in _GAP.split(quoted) if _words(piece)]
-    plain = re.sub(r"[*`]", "", text.translate(_PLAIN))
+    pieces = [r"\s+".join(map(re.escape, _words(piece))) for piece in _GAP.split(_unquoted(quoted)) if _words(piece)]
+    plain = re.sub(r"[*`]", "", _unquoted(text))
     return bool(pieces) and re.search(r"(?<!\w)" + ".*?".join(pieces) + r"(?!\w)", plain, re.IGNORECASE | re.DOTALL) is not None
 
 
@@ -488,6 +500,8 @@ class OwnerWords:
     def __init__(self, config: Path, project: str) -> None:
         self._config, self._slug = config, project_slug(project)
         self._read: dict[float, list[Typed]] = {}
+        # Looked through first: the words are mostly new, and all sessions of weeks take seconds to read.
+        self._yesterday = time.time() - 86400
 
     def typed(self, since: float) -> list[Typed]:
         """The owner's messages after `since`, in any session; the words are proof enough of who typed them."""
@@ -504,7 +518,10 @@ class OwnerWords:
         for found in _QUOTE_LINE.finditer(line.translate(_PLAIN)):
             words, question = found["words"], found["question"] or ""
             shown = f'"{words}"' + (f', to "{question}"' if question else "")
-            fault = _quote_fault(words, question, self.typed(since), self._slug)
+            recent = max(since, self._yesterday)
+            fault = _quote_fault(words, question, self.typed(recent), self._slug)
+            if fault and since < recent:
+                fault = _quote_fault(words, question, self.typed(since), self._slug)
             if not fault:
                 return True, shown
             wrong.append(f"{fault}: {shown}")
