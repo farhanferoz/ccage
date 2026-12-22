@@ -196,7 +196,12 @@ def test_what_a_waiting_batch_does_not_hide(tmp_path):
     assert "1.1: Form" in c.stop("Built.", extra={"background_tasks": [idle]})                 # it carries nothing any more
     Path(c.project, "plan.md").write_text(plan % "job 596")
     assert "Batch 1, this session's, only waits" in c.stop("Next, I'll start the demo.", extra=WAITS)
-    c.append({"type": "user", "message": {"content": [{"type": "tool_result", "content": "Task #1 created"}]}})
+    made = {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "content": "Task #1 created"}]}}
+    c.append(made)                                              # those words in another tool's output are no task
+    c.tool_call()
+    assert "still open" not in c.stop("The form is filled in.", extra=WAITS)
+    c.append({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t1", "name": "TaskCreate", "input": {}}]}})
+    c.append(made)
     c.tool_call()
     assert "1 task(s) still open" in c.stop("The form is filled in.", extra=WAITS)
 

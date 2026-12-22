@@ -1165,9 +1165,10 @@ def detached_logs():
 # Tasks still open. The task list is NOT persisted anywhere readable (the
 # tasks/ dirs are empty), so reconstruct it from this session's own transcript:
 # TaskCreate results carry "Task #N created", TaskUpdate inputs carry the status
-# changes. Last status wins; anything never updated is still pending.
+# changes. Last status wins; anything never updated is still pending. Only a TaskCreate's own result counts: a test
+# file printed with those words in it was one open task (22 Dec 2026).
 def open_task_count():
-    created, status = set(), {}
+    created, status, creators = set(), {}, set()
     try:
         with open(TRANSCRIPT, errors="replace") as f:
             for line in f:
@@ -1179,11 +1180,13 @@ def open_task_count():
                 for c in content:
                     if not isinstance(c, dict):
                         continue
-                    if c.get("type") == "tool_use" and c.get("name") == "TaskUpdate":
+                    if c.get("type") == "tool_use" and c.get("name") == "TaskCreate":
+                        creators.add(c.get("id"))
+                    elif c.get("type") == "tool_use" and c.get("name") == "TaskUpdate":
                         inp = c.get("input") or {}
                         if inp.get("taskId") and inp.get("status"):
                             status[str(inp["taskId"])] = str(inp["status"])
-                    elif c.get("type") == "tool_result":
+                    elif c.get("type") == "tool_result" and c.get("tool_use_id") in creators:
                         for m in re.finditer(r"Task #(\d+) created",
                                              json.dumps(c.get("content"))):
                             created.add(m.group(1))
