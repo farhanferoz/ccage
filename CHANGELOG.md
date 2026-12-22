@@ -4,6 +4,26 @@ All notable changes to ccage. Format follows [Keep a Changelog](https://keepacha
 
 ## [Unreleased]
 
+## [0.38.0] — 2026-12-22
+
+Minor: a new project starts with all of your own hooks, and with the settings you name.
+
+### Added
+
+- **`CCAGE_SEED_SETTINGS` brings settings of yours into every project.** A project reads only its own `settings.json`, so a setting made once in `~/.claude/settings.json` was missing from each new one. Name the ones every project should have, for example `CCAGE_SEED_SETTINGS="attribution skillOverrides"`: each is taken over at every launch, and a named setting that your file does not hold is deleted from the project. None is taken by default.
+
+### Changed
+
+- **A hook you changed is replaced in every project at its next launch.** With `CCAGE_SEED_LOCAL_HOOKS=1`, a new matcher, timeout or other setting in your `~/.claude/settings.json` now reaches your projects. A project can no longer keep a variant of its own of a hook that your file registers; put such a variant in the project's `.claude/settings.json`. Each replacement is a line in `ccage-seed-hooks.log`.
+
+### Fixed
+
+- **A new project gets every hook you registered.** A hook was looked for by its script's name, so a script registered for several tools reached a new project for the first of them only: 57 of 61 registrations on the machine this was found on. `ccage doctor` counted the same way and reported none missing. A hook written as `$HOME/.claude/hooks/…` was skipped altogether.
+- **The launch says when your hooks could not be brought in**, for example because a `settings.json` is not valid JSON. It used to go on without a word.
+- **The Stop hook gives the reason for every `Carrier:` line it refuses.** A job without a watcher, a worker that has finished, an item that is already ticked or a decision of yours that the reply does not name were sent back without one.
+- **The Stop hook's log names the refusal that was given.** A stop refused for a job without a watcher was logged as idle workers.
+- **One odd line in a conversation file no longer ends a hook or `ccage-auto`'s watcher.** A line nested too deeply to read, or whose sender, message or token count has an unknown form, is passed over.
+
 ## [0.37.0] — 2026-12-22
 
 Minor: an update reaches the sessions that are already open.

@@ -84,6 +84,18 @@ sys.path[:0] = [d for d in ((sys.argv[2], os.path.join(sys.argv[2], "..", "..", 
                 if any(os.path.isfile(os.path.join(d, name + ".py")) for name in _LIBRARIES)][:1]
 ccage_typed, ccage_batches = map(_library, _LIBRARIES)
 
+
+def _row(line):
+    """One transcript line as a dict, None when it is not one: ccage_plan.json_row, or a plain reading without it."""
+    if ccage_typed is not None:
+        return ccage_typed.ccage_plan.json_row(line)
+    try:
+        row = json.loads(line)
+    except ValueError:
+        return None
+    return row if isinstance(row, dict) else None
+
+
 # Every window, cap and limit below is read from CCAGE_STOPGUARD_<NAME> (docs/FEATURES.md
 # lists them); the two rules shared with bin/ccage-auto read ITS variable, so the pair
 # cannot drift. A value that is not a non-negative number is ignored: the default is used
@@ -329,10 +341,7 @@ def tool_call_since_last_block():
     for line in tail_lines:
         if "tool_use" not in line:
             continue
-        try:
-            row = json.loads(line)
-        except ValueError:
-            continue
+        row = _row(line) or {}
         content = (row.get("message") or {}).get("content")
         if row.get("type") == "assistant" and isinstance(content, list) and any(
                 isinstance(c, dict) and c.get("type") == "tool_use" for c in content):
@@ -433,11 +442,8 @@ def bg_launches():
             for line in f:
                 if '"run_in_background"' not in line and "running in background with ID" not in line:
                     continue
-                try:
-                    row = json.loads(line)
-                except ValueError:
-                    continue
-                if row.get("type") not in ("assistant", "user"):
+                row = _row(line)
+                if row is None or row.get("type") not in ("assistant", "user"):
                     continue
                 content = (row.get("message") or {}).get("content")
                 for c in content if isinstance(content, list) else []:
@@ -547,11 +553,8 @@ def _last_row(path):
         raw = raw.strip()
         if not raw:
             continue
-        try:
-            row = json.loads(raw)
-        except ValueError:
-            continue
-        if isinstance(row, dict):
+        row = _row(raw)
+        if row is not None:
             return row
     return None
 
@@ -842,6 +845,17 @@ def plan_open_items():
 # a dependency the guard can trust.
 CARRIER_LINE = re.compile(r"^[ \t]*Carrier:[ \t]*(.+?)[ \t]*$", re.I | re.M)
 TOKEN_FORM = re.compile(r"^(job|agent|after)\s+(.+)$|^(owner)(?:\s+\(.*)?$", re.I)   # `owner (paused 5 Dec)` too
+STATED_END = re.compile(r"\bends\s+(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?Z)")       # when a carried job ends
+
+
+def _carrier_tokens(block):
+    """(token, is it the rest of a bracket) of each `Carrier:` line in the block: `owner (paused, see chat)` is cut at its
+    comma, and its second part names no carrier."""
+    for line in CARRIER_LINE.findall(block):
+        depth = 0
+        for tok in line.split(","):
+            yield tok.strip(), depth > 0
+            depth += tok.count("(") - tok.count(")")
 
 
 def _norm_id(text):
@@ -930,8 +944,9 @@ def _id_named(text, bid):
 def judge_plan(boxes, *, running_names, message):
     """([(id, text)] uncarried, ["id:token", ...] carried, [note, ...]) for the open boxes.
 
-    A note says why a carrier that looks live is refused (a watched job no waiter names, an
-    `after` the item never states), so the refusal names the remedy, not just the item."""
+    Every carrier that is written and refused has a note saying why, so the refusal names the remedy and not just
+    the item: without one, `job 618` with no watcher and an owner's item named by its content alone were sent back
+    with nothing to act on (22 Dec 2026)."""
     by_id = {_norm_id(b["id"]): b for b in boxes}
     conds, watch_ok = armed_watch_conditions()
     waiters, wait_ok = in_session_waiters()
@@ -939,10 +954,15 @@ def judge_plan(boxes, *, running_names, message):
     cache = {}
     notes = []
 
-    def live_token(box, tok, visiting):
-        m = TOKEN_FORM.match(tok.strip())
-        if not m:
+    def live_token(box, tok, bracketed, visiting):
+        def refuse(code, why):
+            notes.append((box["id"], code, "%s: %s" % (box["id"], why)))
             return False
+
+        m = TOKEN_FORM.match(tok)
+        if not m:
+            return not (bracketed or STATED_END.match(tok)) and refuse(
+                "form:" + tok.replace(" ", "_"), "`%s` is none of the forms below" % tok)
         kind = (m.group(1) or m.group(3)).lower()
         arg = (m.group(2) or "").strip()
         # The name or id is the first word; what follows is a note (`agent disk-b2 (dispatched today)`). An `after`
@@ -950,30 +970,37 @@ def judge_plan(boxes, *, running_names, message):
         nested = re.match(r"\S+(?:\s+\([A-Za-z0-9]+\))?", arg) if kind == "after" else None
         arg = nested.group(0) if nested else (arg.split() or [""])[0]
         if kind == "job":
+            # Both are looked at, so one refusal names all that is missing.
+            live = True
             if watch_ok and not any(_names_job(c, arg) for c in conds):
-                return False
+                live = refuse("nowatcher:" + arg, "job %s has no armed watcher naming it (`ccage-watch arm --cond "
+                              "'<a command that names %s and exits 0 when it is done>'`)" % (arg, arg))
             if wait_ok and not any(_names_job(w, arg) for w in waiters):
-                notes.append((box["id"], "nowaiter:" + arg,
-                              "%s: job %s has no live in-session waiter naming it (nothing "
-                              "wakes this session when it ends)" % (box["id"], arg)))
-                return False
-            return True
+                live = refuse("nowaiter:" + arg, "job %s has no live in-session waiter naming it (nothing "
+                              "wakes this session when it ends)" % arg)
+            return live
         if kind == "agent":
-            return _norm_id(arg) in names
+            return _norm_id(arg) in names or refuse(
+                "notrunning:" + arg, "no worker named %s is at work (finished, stopped, or known by another name)" % arg)
         if kind == "after":
             target = by_id.get(_norm_id(arg))
-            if not (target and target["open"]):
-                return False
+            pair = "%s>%s" % (box["id"], target["id"] if target else arg)
+            if not target:
+                return refuse("noitem:" + pair, "'after %s' names no item of the plan" % arg)
+            if not target["open"]:
+                return refuse("closed:" + pair, "'after %s' waits for an item that is ticked, so it can be worked now"
+                              % target["id"])
             # (A parent naming its own nested box needs no exemption: the parent's block holds
             # that box's Carrier lines, so it is carried whenever the nested box is.)
             if not _id_named(CARRIER_LINE.sub("", box["block"]), target["id"]):
-                notes.append((box["id"], "unstated:%s>%s" % (box["id"], target["id"]),
-                              "%s: 'after %s' is not stated anywhere in the item's own text"
-                              % (box["id"], target["id"])))
-                return False
-            return bool(carried(target, visiting))
+                return refuse("unstated:" + pair, "'after %s' is not stated anywhere in the item's own text" % target["id"])
+            return bool(carried(target, visiting)) or refuse(
+                "uncarried:" + pair, "'after %s' waits for an item that nothing carries itself" % target["id"])
         bid = box["id"].lower()                                         # owner
-        return _id_named(message.lower(), "item " + bid if bid.isdigit() else bid)
+        name = "item " + bid if bid.isdigit() else bid
+        return _id_named(message.lower(), name) or refuse(
+            "unnamed:" + box["id"], "carried by the owner, and this message does not name it to them: write `%s` on its "
+            "line" % (name if bid.isdigit() else box["id"]))
 
     def carried(box, visiting=()):
         key = _norm_id(box["id"])
@@ -981,14 +1008,8 @@ def judge_plan(boxes, *, running_names, message):
             return None                                                 # cycle: uncarried
         if key in cache:
             return cache[key]
-        live = None
-        for line in CARRIER_LINE.findall(box["block"]):
-            for tok in line.split(","):
-                if live_token(box, tok, visiting + (key,)):
-                    live = tok.strip()
-                    break
-            if live:
-                break
+        live = next((tok for tok, bracketed in _carrier_tokens(box["block"])
+                     if live_token(box, tok, bracketed, visiting + (key,))), None)
         if not visiting:
             cache[key] = live
         return live
@@ -1007,7 +1028,8 @@ def judge_plan(boxes, *, running_names, message):
     open_ids = {_norm_id(i) for i, _t in uncarried}
     kept = [(code, text) for bid, code, text in notes
             if _norm_id(bid) in open_ids]
-    return uncarried, carried_ok, list(dict.fromkeys(kept))
+    # What merely follows from another item comes last: the refusal shows only the first few.
+    return uncarried, carried_ok, sorted(dict.fromkeys(kept), key=lambda n: n[0].startswith("uncarried:"))
 
 
 # ------------------------------------------------------- trigger 3 (issue 5)
@@ -1136,11 +1158,7 @@ def open_task_count():
             for line in f:
                 if "Task" not in line:
                     continue
-                try:
-                    row = json.loads(line)
-                except ValueError:
-                    continue
-                content = row.get("message", {}).get("content")
+                content = ((_row(line) or {}).get("message") or {}).get("content")
                 if not isinstance(content, list):
                     continue
                 for c in content:
@@ -1344,7 +1362,7 @@ if ((UNCARRIED or OWNER_LISTED or CURRENT or agents) and _saved and not STOOD_DO
         ccage_batches.record_batch(state_dir, session_id, _pile)
     allow()
 open_tasks = 0
-kind = ""               # set beside the reason; those that leave it empty are told apart below
+kind = ""               # the log's word for the reason, always set beside it
 
 
 def place_strays():
@@ -1371,6 +1389,7 @@ elif LEFT and not agents:       # with a worker still running, its result is rea
         % (OWN_NAME, "and another now stands before it" if OWN else "which is finished", CURRENT.name, CURRENT.name,
            place_strays(), CURRENT.name))
 elif UNCARRIED:
+    kind = "PLAN_ITEM_UNCARRIED"
     _shown = "\n".join(
         "  %s: %s" % (i, t[len(i):].lstrip()[:UNCARRIED_TEXT_CHARS] if t.startswith(i)
                       else t[:UNCARRIED_TEXT_CHARS])
@@ -1433,6 +1452,7 @@ elif open_items:
 # done work empty: 5 blocks in a row on 2026-12-14 and more on 2026-12-15, each
 # on a reply that said exactly what the message asked for.
 elif agents and not asked and not serial_gate_active():
+    kind = "AGENTS_IDLE"
     reason = (
         "You are ending this turn with %d subagent(s) still running (%s).\n"
         "Their completion will re-invoke you, so this is not a deadlock — it is a "
@@ -1449,6 +1469,7 @@ elif agents and not asked and not serial_gate_active():
     )
 elif ((PROMISED_LATER.search(tail) or jobs)
         and not watcher_armed() and ccage_watch_available()):
+    kind = "UNARMED_PROMISE"
     # Issue 5 is inert without this: a watcher that survives the session is
     # useless if the session never arms one, and arming is exactly the kind of
     # judgment call that has failed every time it was left to judgment.
@@ -1507,6 +1528,7 @@ elif committed:
 if reason is None:
     open_tasks = open_task_count()
     if open_tasks and not asked:
+        kind = "OPEN_WORK_UNDECLARED"
         reason = (
             "You are ending the turn with %d task(s) still open, and nothing in "
             "your final message matched a question or a phrase naming what you are "
@@ -1598,7 +1620,6 @@ _JOB_END_BESIDE = os.path.join(sys.argv[2], "job_end_times.py") if len(sys.argv)
 JOB_END_CMD = (os.environ.get("CCAGE_STOPGUARD_JOB_END_CMD", "").split()
                or ([sys.executable, _JOB_END_BESIDE] if _JOB_END_BESIDE and os.path.isfile(_JOB_END_BESIDE) else []))
 JOB_END_TIMEOUT_S = _setting("CCAGE_STOPGUARD_JOB_END_TIMEOUT_S", 60)
-STATED_END = re.compile(r"\bends\s+(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?Z)")
 JOB_END_FIELDS = 2  # "<id> <ISO UTC>": the format CCAGE_STOPGUARD_JOB_END_CMD must print
 CARRIED_JOB = re.compile(r"^job_(\d+(?:_\d+)?)")
 
@@ -1721,6 +1742,7 @@ if reason is None and OWN and not _own_left and WAITING and not (MOVED or agents
         "batches that can be worked. Then run /checkpoint: the next batch starts in a fresh context." % OWN_NAME)
 
 if _final_due:
+    kind = "FINAL_DUE"
     reason = (
         "Nothing is workable now: every open item of %s waits on a job (%s). The drill says "
         "/checkpoint --final here, so the session stands down instead of looping while the jobs run "
@@ -1740,6 +1762,7 @@ if reason is None and _shapeless:           # batch rule 4
 if reason is None and not asked:
     _n, _branch = unpushed_vs_ci()
     if _n >= int(os.environ.get("CCLAUDE_UNPUSHED_MAX", "10")):
+        kind = "UNPUSHED"
         reason = (
             "%d commits on `%s` have never been pushed, so CI has never run on any "
             "of them.\n"
@@ -1774,21 +1797,8 @@ if count >= MAX_BLOCKS:
     allow()
 
 try:
-    stamp = time.strftime("%Y-%m-%dT%H:%M:%S")
-    if kind:
-        pass
-    elif _final_due:
-        kind = "FINAL_DUE"
-    elif UNCARRIED:
-        kind = "PLAN_ITEM_UNCARRIED"
-    elif open_tasks:
-        kind = "OPEN_WORK_UNDECLARED"
-    elif agents:
-        kind = "AGENTS_IDLE"
-    else:
-        kind = "UNARMED_PROMISE"
     line = "%s %s %s n=%d agents=%d: %s" % (
-        stamp, MODE.upper(), kind, count + 1, len(agents),
+        time.strftime("%Y-%m-%dT%H:%M:%S"), MODE.upper(), kind, count + 1, len(agents),
         tail[-160:].replace("\n", " "))
     append_log(line)
 except OSError:

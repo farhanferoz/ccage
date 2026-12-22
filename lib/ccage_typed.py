@@ -226,11 +226,8 @@ def typed_rows(transcript: Path, since: float, *, injected_at: float | None = No
     stop_before = since - reorder_s
     try:
         for raw in _lines_reversed(transcript, chunk_bytes):
-            try:
-                row = json.loads(raw)
-            except ValueError:
-                continue
-            if not isinstance(row, dict):
+            row = ccage_plan.json_row(raw)
+            if row is None:
                 continue
             when = _epoch(row.get("timestamp"))
             if when is not None and when <= stop_before:
@@ -294,11 +291,8 @@ def last_write_at(transcript: Path, target: Path, chunk_bytes: int = READ_CHUNK_
     for raw in _lines_reversed(transcript, chunk_bytes):
         if b'"tool_result"' not in raw and b'"tool_use"' not in raw:
             continue
-        try:
-            row = json.loads(raw)
-        except ValueError:
-            continue
-        content = (row.get("message") or {}).get("content") if isinstance(row, dict) else None
+        row = ccage_plan.json_row(raw)
+        content = (row.get("message") or {}).get("content") if row else None
         for block in content if isinstance(content, list) else []:
             if not isinstance(block, dict):
                 continue
@@ -432,11 +426,8 @@ def open_question(folder: Path, asked_in: Container[Path] | None = None, since: 
         for raw in _lines_reversed(session, READ_CHUNK_BYTES):
             if b'"human"' not in raw and not (questions and b'"end_turn"' in raw):
                 continue
-            try:
-                row = json.loads(raw)
-            except ValueError:
-                continue
-            if not isinstance(row, dict):
+            row = ccage_plan.json_row(raw)
+            if row is None:
                 continue
             at = typed_row_at(row)
             if at is not None:
@@ -482,11 +473,8 @@ def ended_on(transcript: Path, token: str) -> float | None:
     has followed it: no message, no refusal by a hook, no command but a plugin's. (Those hid 14 checkpoints in four
     days, each left waiting.) None otherwise. Raises OSError."""
     for raw in _lines_reversed(transcript, READ_CHUNK_BYTES):
-        try:
-            row = json.loads(raw)
-        except ValueError:
-            continue
-        if not isinstance(row, dict):
+        row = ccage_plan.json_row(raw)
+        if row is None:
             continue
         if row.get("type") == "user" and _is_plugin_command(row):
             continue

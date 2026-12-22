@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
+from lib.ccage_plan import json_row
 from lib.ccage_typed import worker_meta
 from lib.ccb_types import ActionKind, AgentPhase, AgentRecord, CCBConfig, EventKind, TaskStatus, Tier, tier_allows
 
@@ -92,10 +93,7 @@ def _is_assistant_line(text: str) -> bool:
     from real input at that layer -- so compliance markers must be scoped to
     the model's own authored turns, never the CB's own injected instruction
     text. Conservative on any parse failure: unparseable is not assistant."""
-    try:
-        return json.loads(text).get("type") == "assistant"
-    except (ValueError, AttributeError):
-        return False
+    return (json_row(text) or {}).get("type") == "assistant"
 
 
 @dataclass
@@ -198,9 +196,8 @@ def elapsed_seconds(path: Path, now_iso: str) -> int | None:
     if not first_line.strip():
         return None
     try:
-        first = json.loads(first_line)
-        first_ts = _parse_iso(first["timestamp"])
-    except (json.JSONDecodeError, KeyError, ValueError):
+        first_ts = _parse_iso((json_row(first_line) or {})["timestamp"])
+    except (KeyError, ValueError):
         return None
     now = _parse_iso(now_iso)
     return int((now - first_ts).total_seconds())

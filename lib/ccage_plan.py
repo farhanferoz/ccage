@@ -118,6 +118,8 @@ GUARD_BUDGET_S = 480
 # the MOVE log line names the command for that audit.
 # Some carry origin "human": what ccage-auto types, and another session's message that STARTS a session, its first
 # prompt (12 in 517 transcripts, 2026-12-21). ccage_typed counts nobody as present for one of these.
+# Read by name from outside this repository: a hook of the owner's (~/.claude/hooks/explanation_contract.sh) imports
+# this tuple, and goes quiet if it is renamed.
 MACHINE_PREFIXES = ("<system-reminder>", "<teammate-message", "<cross-session-message",
                     "Another Claude session sent a message", "[SYSTEM NOTIFICATION", "Stop hook feedback",
                     "[auto-checkpoint]", "[supervisor]", "[keep-warm]",
@@ -523,6 +525,23 @@ def annotation_verdict(item: Item, plan: Path, project: Project) -> Verdict:
 
 # ---- guard ----------------------------------------------------------------
 
+def json_row(line: str | bytes) -> dict | None:
+    """One line of a transcript as a dict, None when it is not one: broken, half written, of another type, or nested
+    deeper than Python reads (RecursionError). A `message` that is plain text is read as its content; any other
+    `message`, `origin` or `attachment` of an unknown shape as none. The one place a transcript line is parsed, so that
+    no reader ends on a row it does not know."""
+    try:
+        row = json.loads(line)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(row, dict):
+        return None
+    if isinstance(row.get("message"), str):
+        row["message"] = {"content": row["message"]}
+    row.update({key: None for key in ("message", "origin", "attachment") if not isinstance(row.get(key, {}), dict)})
+    return row
+
+
 def queued_command(row: dict) -> dict | None:
     """The attachment of a queued-command row (a message sent while the session was working:
     the owner's own, a task notification, a --say), else None. The one place the row shape is read.
@@ -533,9 +552,15 @@ def queued_command(row: dict) -> dict | None:
     return att if isinstance(att, dict) and att.get("type") == "queued_command" else None
 
 
+def origin_kind(entry: dict) -> object:
+    """The `kind` of an entry's origin; None when it has none, or an origin of another shape than {"kind": ...}."""
+    origin = entry.get("origin")
+    return origin.get("kind") if isinstance(origin, dict) else None
+
+
 def human_origin(entry: dict) -> bool:
     """True when a transcript row or queued-command attachment carries origin kind "human"."""
-    return (entry.get("origin") or {}).get("kind") == "human"
+    return origin_kind(entry) == "human"
 
 
 def user_texts(transcript: Path) -> list[str] | None:
@@ -548,9 +573,8 @@ def user_texts(transcript: Path) -> list[str] | None:
         return None
     texts: list[str] = []
     for line in raw.splitlines():
-        try:
-            d = json.loads(line)
-        except ValueError:
+        d = json_row(line)
+        if d is None:
             continue
         att = queued_command(d)
         if att is not None:
@@ -561,7 +585,7 @@ def user_texts(transcript: Path) -> list[str] | None:
                     if isinstance(b, dict) and b.get("type") == "text"]
             continue
         if (d.get("type") != "user" or d.get("isMeta") or d.get("isCompactSummary")
-                or (d.get("origin") or {}).get("kind") not in (None, "human")):
+                or origin_kind(d) not in (None, "human")):
             continue
         content = (d.get("message") or {}).get("content")
         if isinstance(content, str):

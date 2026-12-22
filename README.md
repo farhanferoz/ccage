@@ -102,6 +102,7 @@ Every setting is an environment variable with the default shown. Set them before
 | `CCAGE_NO_BUDGET_HOOK=1` | off | Skip the RESUME budget guard |
 | `CCAGE_NO_PLAN_GUARD=1` | off | Skip the plan-contract guard |
 | `CCAGE_SEED_LOCAL_HOOKS=1` | off (opt in) | Seed your own hooks from `~/.claude/settings.json` into each cage. See [docs/SEED-LOCAL-HOOKS.md](docs/SEED-LOCAL-HOOKS.md) |
+| `CCAGE_SEED_SETTINGS="KEY ..."` | none | Take these top-level settings (for example `attribution skillOverrides`) from `~/.claude/settings.json` into each cage |
 | `CCAGE_HOOKS_DIR` | `~/.claude/hooks` | Where the hook scripts are installed and referenced |
 | `CCAGE_RESUME_BUDGET_BYTES` | `14000` | Byte budget for `RESUME.md` |
 | `CCAGE_RESUME_BUDGET_BLOCKS` | `3` | Most `## Session` blocks `RESUME.md` may hold |

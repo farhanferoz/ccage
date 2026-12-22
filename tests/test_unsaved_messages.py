@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from conftest import load_ccage_auto
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 import ccage_typed as t  # noqa: E402
@@ -45,6 +46,22 @@ def unsaved(tmp_path, capsys):
                        "--session", "new"]) == 0
         return capsys.readouterr().out
     return run
+
+
+def test_a_row_of_an_unknown_shape_ends_no_reader(tmp_path):
+    """An `origin` that is text raised in every reader of what the owner typed, as did a line nested past Python's limit."""
+    odd = [{"type": "user", "origin": "human", "message": {"content": "x"}}, {"type": "user", "message": 7, **HUMAN},
+           {"type": "attachment", "attachment": {"type": "queued_command", "prompt": "x", "origin": "human"}},
+           {"type": "attachment", "attachment": "text"}, {"type": "assistant", "message": "text"},
+           {"type": "assistant", "message": {"usage": 7}}, ["assistant", "human"], "assistant"]
+    lines = [json.dumps(row) for row in odd] + ['{"type": "assistant", "human": ' + "[" * 200_000 + "]" * 200_000 + "}", '{"type": "assist']
+    used = {"type": "assistant", "message": {"model": "m", "usage": {"input_tokens": 7}, "content": []}}
+    path = tmp_path / "s.jsonl"
+    path.write_text("\n".join([json.dumps(said(1, "go on")), json.dumps(used), *lines]) + "\n")
+    assert t.ccage_plan.user_texts(path)[0] == "go on"
+    assert [t.typed_text(row) for _, row in t.typed_rows(path, 0.0) if t.typed_text(row)] == ["go on"]
+    assert t.last_write_at(path, Path("RESUME.md")) == 0.0
+    assert load_ccage_auto("ccage_auto_odd_rows").latest_usage(str(path))[0] == 7
 
 
 def test_a_refused_save_is_no_save(unsaved):

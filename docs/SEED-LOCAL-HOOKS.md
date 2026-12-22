@@ -82,12 +82,13 @@ CLAUDE.md"*: ccage still decides nothing about what the policy says.
 | Flag | Meaning |
 |---|---|
 | `CCAGE_SEED_LOCAL_HOOKS=1` | **opt-in.** Off by default — it changes hook behaviour in every cage. |
+| `CCAGE_SEED_SETTINGS` | top-level settings to take over from the source as well, by name (default none; since v0.38.0). One the source does not hold is deleted from the cage. |
 | `CCAGE_LOCAL_HOOKS_SRC` | source settings (default `$HOME/.claude/settings.json`). |
 | `CCAGE_HOOKS_DIR` | which dir counts as "the user's hooks" (default `$HOME/.claude/hooks`). |
 
 ### Safety properties (each has a test)
 
-- **idempotent** — dedups on script basename, same as the session-docs seeder;
+- **idempotent** — compares whole registrations, so a second run changes nothing;
 - **never clobbers** a present-but-unparseable `settings.json` (Claude Code rejects it too —
   leave it for the user);
 - **preserves** every unrelated key and every pre-existing hook;
@@ -122,15 +123,24 @@ multi-hook matcher group is seeded, not just the first` · `a second hook is see
 first is already present` · `a group mixing a ccage-owned hook with a user hook seeds the user's
 half` — all three proven to FAIL before the fix.
 
-⚠️ **The same bug existed independently in `~/.claude/scripts/sync_cage_hooks.py`**, which is
-the user's backfill tool for existing cages. Two implementations of one idea, one shared blind
-spot. If you change entry-identification here, check there too.
+**3 — a registration told by its script's name alone (2026-12-22).** The seeder and `ccage doctor`
+looked for a hook by event and script name. A guard registered on `Bash` was taken for the same
+guard on `Write|Edit`, so a new cage got 57 of the author's 61 registrations, and `ccage doctor`
+counted none missing. A changed matcher or timeout reached no cage at launch. The author's own
+script had the same fault in three other forms (2026-08-13, 2026-12-19, 2026-12-22). A
+registration is now compared whole: event, matcher, command and the hook's other settings.
+Regression test: `a new cage ends with the user's registrations, whole`.
+
+**One rule, one file.** Bugs 2 and 3 each existed several times, because the rule was written
+out in the seeder, in `ccage doctor` and in `~/.claude/scripts/sync_cage_hooks.py`, the author's
+backfill for existing cages, and a correction reached one copy at a time. All three now use
+`lib/ccage_local_hooks.py` (installed as `~/.claude/hooks/ccage_local_hooks.py`).
 
 ---
 
 ## Tests
 
-`tests/test_seed_local_hooks.bats` — 10 tests, all green:
+`tests/test_seed_local_hooks.bats` — the first 10 of them:
 
 ```
 ok 1 opt-out (unset): no-op, settings.json not created

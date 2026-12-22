@@ -560,7 +560,11 @@ Ownership line: **ccage owns cage wiring, the policy content is the user's.** Re
 
 **Retired hooks are removed.** A cage registration whose script is under the hooks dir but is no longer registered anywhere in the user's own `settings.json` (the user deleted or renamed it) is removed from the cage, so a withdrawn policy stops firing. ccage-owned hooks and anything outside the hooks dir are never removed, and when the source registers no hook from the hooks dir at all (emptied or half-written) nothing is removed. Each removal, and each removal held back by that check, is one line in `<cage>/ccage-seed-hooks.log` (`REMOVED` / `WITHHELD`, with the event and command); the seeder's stderr is discarded, so that log is the only record.
 
-Idempotent (dedups on script basename), preserves every unrelated key and every hook the user still registers, tilde-form (`bash ~/.claude/hooks/x.sh`) and absolute-form registrations are treated as the same hook, atomic write (`mkstemp` + `os.replace`, mode preserved), and never clobbers a present-but-unparseable `settings.json`.
+**A registration is compared whole**: event, matcher, command and the hook's other settings (`timeout`, `async`, …). One script under three matchers is three registrations. One that you changed in your own file is replaced in the cage at its next launch, a `REPLACED` line in the same log. So a cage cannot hold a variant of a hook that your own file registers: put a project's own variant in the project's `.claude/settings.json`, or its script outside the hooks dir.
+
+**Settings beside the hooks (`CCAGE_SEED_SETTINGS`).** A cage reads only its own `settings.json`, so a setting you made once in `~/.claude/settings.json` (no attribution line in commits, a skill switched off) is not there either. Name the top-level settings that every cage should take from your file, for example `CCAGE_SEED_SETTINGS="attribution skillOverrides"`. Each is taken over whole at every launch, and a value a cage had of its own is overwritten. A named setting that your file does not hold is deleted from the cage, whether you deleted it or never had it, so name only settings that your file decides. None is taken by default, and `hooks` cannot be named.
+
+Preserves every other key and every hook you still register; `~/.claude/hooks/x.sh`, `$HOME/.claude/hooks/x.sh` and the whole path are one command; the file is replaced in one step with its mode kept. A `settings.json` that is there but cannot be read is never touched, and the launch says so in one line. The rule is `lib/ccage_local_hooks.py`; `ccage doctor` counts with the same one, and a script of your own that updates all cages at once can import it.
 
 ### Opt-in
 - `CCAGE_SEED_LOCAL_HOOKS=1` — off by default, mirroring `CCAGE_SESSION_DOCS`: it changes hook behavior in every cage, so it stays opt-in.
@@ -570,10 +574,11 @@ Idempotent (dedups on script basename), preserves every unrelated key and every 
 | Var | Default | Effect |
 |---|---|---|
 | `CCAGE_SEED_LOCAL_HOOKS` | unset | Master opt-in. Seed the user's local policy hooks into a cage's `settings.json` on bootstrap. |
-| `CCAGE_LOCAL_HOOKS_SRC` | `~/.claude/settings.json` | Source settings file to read hook registrations from. |
+| `CCAGE_SEED_SETTINGS` | none | Space-separated top-level settings to take over from the same file, whole. Works with or without `CCAGE_SEED_LOCAL_HOOKS`. |
+| `CCAGE_LOCAL_HOOKS_SRC` | `~/.claude/settings.json` | Source settings file to read hook registrations and settings from. |
 | `CCAGE_HOOKS_DIR` | `~/.claude/hooks` | Which dir counts as "the user's hooks" (shared with the session-docs seeder above). |
 
-Full design rationale, the two bugs found while building it (tilde-form registrations silently skipped; only the first hook in a matcher group seeded), and the field evidence for why "derive the list, never hardcode it" is load-bearing: [`docs/SEED-LOCAL-HOOKS.md`](SEED-LOCAL-HOOKS.md).
+Full design rationale, the bugs found since (tilde-form registrations silently skipped; only the first hook in a matcher group seeded; a second matcher or a changed setting lost), and the field evidence for why "derive the list, never hardcode it" is load-bearing: [`docs/SEED-LOCAL-HOOKS.md`](SEED-LOCAL-HOOKS.md).
 
 ---
 
@@ -1095,6 +1100,8 @@ Every duration, window, cap and count the tools use is a variable with today's v
 A batch line that names no item is held to the second rule, and to being finished: the guard asks the session to go on with it while other batches have work. A plan without batch lines is held to none of this. Every decision line in the log carries `batch=<this session's>/<the plan's current>` and `later=<items waiting for another batch>`. One reader, `lib/ccage_batches.py`, serves the guard, session start and the status line.
 
 `share/hooks/stop_continuation_guard.sh`. A value that is not a non-negative number is ignored, the default is used and one `SETTING-IGNORED` line goes to `stop_continuation_guard.log`. (`CCLAUDE_STOPGUARD_MODE` and `CCLAUDE_STOPGUARD_MAX` are older and unchanged.) The hook also reads `CCAGE_AUTOCK_INJECTION_TOLERANCE_S` and `CCAGE_AUTOCK_JOB_TAIL_CHARS` above.
+
+**A refused `Carrier:` line says why**, in the refusal and as `refused=<code>:<what>` in the log: `nowatcher` and `nowaiter` (a job no `ccage-watch` watcher, or no background task of this session, names), `notrunning` (no such worker at work), `noitem`, `closed`, `unstated` and `uncarried` (an `after <item>` whose item is not in the plan, is ticked, is not mentioned in the text, or is itself carried by nothing), `unnamed` (yours to decide, and the reply does not name the item to you), `form` (none of the four forms; what stands in brackets, and `ends <time>`, is not judged). An item with no `Carrier:` line is simply work to do.
 
 "Did the owner type" is one reader, `lib/ccage_typed.py`, used by this hook (is the session attended), by `ccage-auto` (did the owner answer a hold) and by `checkpoint-init.sh mark-done` (which refuses the `--final` marker while the owner typed within `CCAGE_STOPGUARD_ATTENDED_WINDOW_S`, unless they asked for it: their own `/checkpoint final`, or any message of theirs that the session quotes whole with `mark-done --owner`, and logs every decision to `checkpoint_mark_done.log` in the config directory). It reads the transcript backwards, in chunks, until a row older than the window by more than `CCAGE_TYPED_REORDER_S` (rows are not appended in time order: a compaction summary is stamped up to 72 minutes early, so stopping at the first older row hid an owner who had typed 11 minutes before): there is no byte cap (the old `CCAGE_AUTOCK_TYPED_SCAN_BYTES` is retired and ignored). A user turn and a message typed while the session was working both count; a row within `CCAGE_AUTOCK_INJECTION_TOLERANCE_S` of `ccage-auto`'s own newest injection is skipped and the scan goes on to earlier rows. If the reader is missing or the transcript unreadable, the session counts as attended and one line goes to the guard log.
 

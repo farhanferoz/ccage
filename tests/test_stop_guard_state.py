@@ -409,6 +409,33 @@ def test_job_carrier_needs_a_live_in_session_waiter(tmp_path):
     assert "1.1: " in c.stop("Waiting.")
 
 
+# (12b) 22 Dec 2026: `Carrier: job 618` and an owner's item named by its content alone were refused without a word why.
+@pytest.mark.parametrize(("carrier", "reply", "codes", "why"), [
+    ("job 618", "Waiting.", "nowatcher:618;nowaiter:618", ("job 618 has no armed watcher", "job 618 has no live in-session waiter")),
+    ("agent disk-b2 (sent today)", "Waiting.", "notrunning:disk-b2", ("no worker named disk-b2 is at work",)),
+    ("owner", "[owner] The sign-in page: which of the two?", "unnamed:2", ("write `item 2` on its line",)),
+    ("after 1", "Waiting.", "closed:2>1", ("'after 1' waits for an item that is ticked",)),
+    ("after 9", "Waiting.", "noitem:2>9", ("'after 9' names no item of the plan",)),
+    ("after 3", "Waiting.", "uncarried:2>3", ("'after 3' waits for an item that nothing carries itself",)),
+    ("slurm 618, after 9", "Waiting.", "form:slurm_618;noitem:2>9", ("`slurm 618` is none of the forms", "'after 9' names no")),
+    ("owner (paused, see chat)", "Waiting.", "unnamed:2", ("write `item 2`",)),
+])
+def test_a_refused_carrier_says_why(tmp_path, carrier, reply, codes, why):
+    plan = "- [x] 1. The base\n- [ ] 2. The sign-in page, on 1, 3 and 9\n  Carrier: %s\n- [ ] 3. The rest\n" % carrier
+    c = new_cage(tmp_path, plan=plan)
+    reason = c.stop(reply, extra={"background_tasks": []})
+    assert [w for w in why if "  2: " not in reason or w not in reason] == []
+    assert "refused=%s " % codes in c.last_log()
+
+
+def test_the_log_names_the_refusal_that_was_given(tmp_path):
+    """22 Dec 2026 03:27:51: a reply that waited for its worker was refused for a job without a watcher, logged as AGENTS_IDLE."""
+    c = new_cage(tmp_path, plan="- [x] 1. Done\n")
+    running = [{"id": "a1", "type": "subagent", "status": "running"}, {"id": "b1", "type": "shell", "status": "running"}]
+    reason = c.stop("Waiting on the reader, which must return its verdict.", extra={"background_tasks": running})
+    assert "NO watcher is armed" in reason and "path=UNARMED_PROMISE" in c.last_log()
+
+
 def test_payload_task_list_decides_waiter_liveness(tmp_path):
     plan = "- [ ] 1.1 A job\n  Carrier: job 8946070\n"
     c = new_cage(tmp_path, plan=plan, watch_out=WATCH_HEADER + watch_row("8946070"))
