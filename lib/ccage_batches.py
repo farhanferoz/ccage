@@ -82,7 +82,8 @@ _HEADING = re.compile(r"^(#{1,6})\s")
 # What is under such a heading is a record of past work, not the list: `### Done (do not redo)`, `## Session 2026-12-22`.
 # A finished batch moved there from RESUME's Next was read as the current one (tracecraft, 22 Dec 2026: a new session's
 # batch 1 was stopped, "This session's was batch 7"). `Done when` heads the checks of work still to do.
-_RECORD = re.compile(r"^#{1,6}\W+(?:Done\b(?!\W+when\b)|Session\s+\d{4}-\d{2}-\d{2}\b)", re.I)
+_DONE = re.compile(r"^#{1,6}\W+Done\b(?!\W+when\b)", re.IGNORECASE)
+_RECORD = re.compile(_DONE.pattern + r"|^#{1,6}\W+Session\s+\d{4}-\d{2}-\d{2}\b", re.IGNORECASE)
 LINE_SHOWN_CHARS = 240                    # of a batch's line at session start; the plan has the rest
 
 
@@ -194,15 +195,21 @@ def _within(item: str, first: str, last: str) -> bool:
     return stem == low_stem == high_stem and low <= n <= high
 
 
+def _lines_under(body: str, heading: re.Pattern[str]) -> Iterator[tuple[str, bool]]:
+    """Each line, and whether it is such a heading or stands under one, sub-headings included."""
+    level = 0                                   # of the heading this line is under, 0 for none
+    for line in body.splitlines():
+        if (found := _HEADING.match(line)) and not 0 < level < len(found[1]):
+            level = len(found[1]) if heading.match(line) else 0
+        yield line, level > 0
+
+
 def pile_of(path: str, body: str) -> Pile | None:
     """The batches a document lists, or None when it lists none. Those under a _RECORD heading are not listed."""
     texts: list[str] = []
     wraps = False
-    record = 0                                  # level of the _RECORD heading this line is under, 0 for none
-    for line in body.splitlines():
-        if (heading := _HEADING.match(line)) and not 0 < record < len(heading[1]):
-            record = len(heading[1]) if _RECORD.match(line) else 0
-        if BATCH_LINE.match(line) and not record:
+    for line, recorded in _lines_under(body, _RECORD):
+        if BATCH_LINE.match(line) and not recorded:
             texts.append(line)
             wraps = True
         elif wraps and re.match(r"\s+[^\s-]", line):
@@ -252,7 +259,6 @@ Quote = Callable[[str, float], "tuple[bool, str]"]
 # To know a batch again under another name or in another file: of the words its line began with, how many stand near the
 # start of the other line. Anywhere in it was no test: lines of 2,000 characters hold each other's common words.
 SAME_WORDS, SAME_WITHIN, SAME_SHARE = 12, 24, 0.6
-_DONE_HEADING = re.compile(r"^#{1,6}\W+Done\b(?!\W+when\b)", re.IGNORECASE)
 _LONG_WORD = re.compile(r"[^\W\d_]{3,}")
 WAYS_OUT = ('Put a new batch at the end, and one that moved back where it stood. One that only waits may move down if its '
             'line says `waits for <job, date, person or batch>`. If the owner gave the place or dropped it, their words go '
@@ -281,17 +287,10 @@ def _same(old: str, new: str) -> bool:
 
 
 def _marked_done(name: str, histories: Iterable[str]) -> bool:
-    """True if a HISTORY or RESUME says the batch is over: by a word on the line that names it, or by the "Done" heading above it."""
+    """True if a HISTORY or RESUME says the batch is over: by a word on the line that names it, a heading too, or by the "Done" heading above it."""
     named = re.compile(rf"\bbatch(?:es\b[^.;:]{{0,40}})?\W*\b{re.escape(name)}\b", re.IGNORECASE)
     said = re.compile(named.pattern + r"[^.;]{0,80}(?<!not )(?<!not yet )\b(?:done|finished|closed|merged)\b", re.IGNORECASE)
-    for text in histories:
-        done = 0                                # level of the "Done" heading this line is under, 0 for none
-        for line in text.splitlines():
-            if (heading := _HEADING.match(line)) and not 0 < done < len(heading[1]):
-                done = len(heading[1]) if _DONE_HEADING.match(line) else 0
-            elif (named if done else said).search(line):
-                return True
-    return False
+    return any((named if done else said).search(line) for text in histories for line, done in _lines_under(text, _DONE))
 
 
 @dataclass

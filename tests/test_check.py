@@ -78,6 +78,9 @@ def test_what_the_checker_reads(tmp_path):
     c = new_cage(tmp_path, plan="- Batch 1 DONE, the loader.\n- Batch 2, the cache: 2.1.\n- [ ] 2.1 Cache\n")
     day = f"{dt.datetime.now(dt.timezone.utc):%Y-%m-%d}"
     Path(c.project, "DECISIONS.md").write_text(f"# D\n- **No cache on disk (owner, {day}).** Why.\n- **Old (owner, 2020-01-01).** x\n")
+    memory = Path(c.transcript).parent / "memory/MEMORY.md"
+    memory.parent.mkdir()
+    memory.write_text("# Index\n- [Push without asking](push.md) — other sessions' commits too\n")
     other = Path(c.cfg, "projects", check.ccage_typed.project_slug(c.project), "other.jsonl")
     for path, ago, text in ((c.transcript, 7200, "An old message."), (c.transcript, 600, "Go on with the cache."), (other, 500, "But not on disk.")):
         with open(path, "a") as fh:
@@ -89,7 +92,7 @@ def test_what_the_checker_reads(tmp_path):
         {"type": "text", "text": "between calls"}, *({"type": "tool_use", "name": n, "input": i} for n, i in calls)]}})
     c.append({"type": "assistant", "timestamp": _stamp(200), "message": {"stop_reason": "end_turn", "content": [{"type": "text", "text": "The cache is on disk."}]}})
     read = check.gather(Path(c.cfg), Path(c.project), Path(c.transcript), None, time.time() - 3600)
-    for part in ("O1. [", "this session] Go on with the cache.", "another session of the project] But not on disk.", "No cache on disk", "CURRENT: Batch 2",
+    for part in ("O1. [", "this session] Go on with the cache.", "another session of the project] But not on disk.", "No cache on disk", "M1. [Push without asking]", "CURRENT: Batch 2",
                  "finished: batch 1", "] The cache is on disk.", "wrote /p/cache.py", "git commit", "sent a worker: build it", "notion-update-page"):
         assert part in read, part
     for part in ("An old message", "An earlier reply", "2020-01-01", "between calls", "notion-fetch", "ls"):

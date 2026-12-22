@@ -120,7 +120,10 @@ def test_a_batch_noted_under_done_is_done(tmp_path, line):
     assert "batch 18 was not finished and is gone" in p.stop()        # under "Next" it is not
 
 
-@pytest.mark.parametrize("line, done", [("Batches 24r and 11 done, evidence in edge.md.", True), ("Batch 11 is not yet done.", False)])
+@pytest.mark.parametrize("line, done", [
+    ("Batches 24r and 11 done, evidence in edge.md.", True), ("Batch 11 is not yet done.", False),
+    ("## 2026-12-22 batch 11 (moved from RESUME, Done)\n- the edge check", True),                # said by a heading alone
+])
 def test_what_a_history_says(tmp_path, line, done):
     p = Project(tmp_path)
     p.write([line], "HISTORY.md")
