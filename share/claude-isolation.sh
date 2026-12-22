@@ -19,6 +19,9 @@
 #   CCAGE_PREFIX                 — dir name prefix (default: .claude-)
 #   CCAGE_PLUGINS_FROM           — folder of plugin dirs to load into every cage
 #                                  via --plugin-dir (opt-in; default: unset)
+#   CCAGE_SEED_LOCAL_HOOKS=1     — bring your own hooks from ~/.claude/settings.json
+#                                  into every cage (default: unset)
+#   CCAGE_SEED_SETTINGS="KEY ..." — and these top-level settings (default: none)
 #   CCAGE_EFFORT_RULES=1         — load ccage's effort-rules plugin: the session sets
 #                                  its own effort by the kind of work (default: unset)
 #
@@ -43,6 +46,11 @@
 #   use the default ~/.bashrc.d/ loader, alphabetical order means a file named
 #   `claude-overrides.sh` loads after `claude-isolation.sh` and can safely
 #   redefine the stubs. An example template ships as claude-overrides.sh.example.
+
+# ---- this file's own path — for the library beside it in a checkout ----
+# zsh has no BASH_SOURCE; its own form is a syntax error to bash, hence the eval.
+if [ -n "${ZSH_VERSION:-}" ]; then eval '_CCAGE_SELF="${(%):-%x}"'; else _CCAGE_SELF="${BASH_SOURCE[0]:-}"; fi
+case "$_CCAGE_SELF" in /*) ;; *) _CCAGE_SELF="$PWD/$_CCAGE_SELF" ;; esac
 
 # ---- sha1 tool — resolved once at source time ----
 if command -v sha1sum >/dev/null 2>&1; then
@@ -451,262 +459,42 @@ if changed:
 PY
 }
 
-# ---- seed the USER's own local hooks into a cage's settings.json (opt-in) ---
-# Gated by CCAGE_SEED_LOCAL_HOOKS. Idempotently merges the hook registrations
-# the user already has in their real ~/.claude/settings.json into this cage's
-# settings.json, so a policy they maintain globally actually applies inside
-# every cage.
+# ---- seed the USER's own hooks and named settings into a cage (opt-in) ------
+# CCAGE_SEED_LOCAL_HOOKS=1: every hook the user registers in their real
+# ~/.claude/settings.json for a script under ~/.claude/hooks, compared whole
+# (event, matcher, command, settings); one they changed or withdrew there is
+# replaced or removed here. CCAGE_SEED_SETTINGS="KEY ...": the top-level settings
+# they name (attribution, skillOverrides, ...), taken over whole. A cage reads
+# only its own settings.json, so without this a policy the user maintains
+# globally reaches a cage only by hand.
 #
-# WHY THIS EXISTS. A hook script under ~/.claude/hooks is inert until some
-# settings.json REGISTERS it, and every cage has its OWN settings.json. ccage
-# seeds only its own session-docs hooks, so a user's local policy hooks reached
-# a cage only if someone hand-edited that cage. Measured on one machine
-# (2026-07-15): the user's per-turn orchestration gate was registered in 34 of
-# 71 cages, 8 cages used within the last month had it nowhere, and EVERY NEW
-# CAGE WAS BORN WITHOUT IT — while the policy file itself claimed it "fires on
-# every turn" in "every single project". The claim was false and nothing could
-# have noticed.
+# ccage owns cage WIRING; the policy CONTENT is the user's: no hook name and no
+# setting is written down here. ccage's own hooks are left to
+# _ccage_seed_session_docs_hooks, which has their opt-outs.
 #
-# OWNERSHIP: ccage owns cage WIRING; the policy CONTENT is the user's. So this
-# copies registrations FROM the user's own settings.json and hardcodes no hook
-# names, exactly as CCAGE_SHARE_DIRS shares commands/agents/skills without
-# owning what is in them. ccage's own session-docs hooks are SKIPPED here --
-# _ccage_seed_session_docs_hooks seeds those and has its own opt-outs
-# (CCAGE_NO_AUTOLOAD / CCAGE_NO_BUDGET_HOOK), which forcing them in would
-# silently override.
-#
-# Like the session-docs seeder this runs every launch, so it self-heals and
-# backfills existing cages, and it references fixed script paths so it does not
-# bash the prompt cache.
-#
-# KEEP IN SYNC with _ccage_doctor_local_hooks_status in share/ccage-doctor.sh —
-# that is a REPORT-ONLY twin (never writes) using the same hook-derivation
-# rule, so `ccage doctor` can show present/missing counts without acting.
+# Runs every launch, so it self-heals, and it references fixed script paths, so
+# it does not bash the prompt cache. The rule itself is lib/ccage_local_hooks.py,
+# shared with `ccage doctor`; docs/SEED-LOCAL-HOOKS.md says why it is one file.
 _ccage_seed_local_hooks() {
-    [ -n "${CCAGE_SEED_LOCAL_HOOKS:-}" ] || return 0
+    [ -n "${CCAGE_SEED_LOCAL_HOOKS:-}${CCAGE_SEED_SETTINGS:-}" ] || return 0
     command -v python3 >/dev/null 2>&1 || return 0
 
-    local dir="$1"
+    local settings="$1/settings.json"
     local hooks_dir="${CCAGE_HOOKS_DIR:-$HOME/.claude/hooks}"
     local src="${CCAGE_LOCAL_HOOKS_SRC:-$HOME/.claude/settings.json}"
-    local settings="$dir/settings.json"
-
     [ -f "$src" ] || return 0
     # A cage IS the user's config dir when uncaged; never seed a file from itself.
     [ "$src" = "$settings" ] && return 0
 
-    python3 -I - "$settings" "$src" "$hooks_dir" <<'PY' 2>/dev/null || true
-import json, os, sys, tempfile, time
-
-settings_path, src_path, hooks_dir = sys.argv[1], sys.argv[2], sys.argv[3]
-
-# ccage seeds these itself, with their own opt-out flags. Copying them here
-# would override a deliberate --no-session-docs.
-CCAGE_OWNED = {"resume_autoload.sh", "session_doc_chunk.sh",
-               "resume_budget_check.sh", "autonomous_ask_guard.sh",
-               "plan_contract_guard.sh"}
-
-
-def expand(cmd):
-    """Expand `~` before matching or writing.
-
-    The user's settings.json may register `bash ~/.claude/hooks/x.sh` while cages
-    carry the absolute form; matching the literal absolute path silently skips
-    every tilde-form hook -- including, on the machine this was written for, the
-    single most important one.
-    """
-    return " ".join(os.path.expanduser(t) for t in cmd.split()) if cmd else ""
-
-
-def script_base(cmd):
-    # The chunk hook is registered WITH ARGUMENTS ("... session_doc_chunk.sh
-    # decisions 3 12"), so the last token is a number, not the script — a
-    # last-token rule would fail to recognise it as ccage-owned and copy it in
-    # over a deliberate opt-out. Match the first token that names a .sh.
-    toks = expand(cmd).split() if cmd else []
-    for t in toks:
-        if t.endswith(".sh"):
-            return os.path.basename(t)
-    return os.path.basename(toks[-1]) if toks else ""
-
-
-def has_cmd(entries, name):
-    # Dedup on basename, matching _ccage_seed_session_docs_hooks.
-    if not isinstance(entries, list):
-        return False
-    for e in entries:
-        if not isinstance(e, dict):
-            continue
-        for h in (e.get("hooks") or []):
-            if isinstance(h, dict) and script_base(h.get("command") or "") == name:
-                return True
-    return False
-
-
-def load(path, default):
-    if not os.path.exists(path):
-        return default
-    try:
-        with open(path) as f:
-            data = json.load(f)
-    except ValueError:
-        return None          # present but unparseable: caller decides
-    except OSError:
-        return default
-    return data if isinstance(data, dict) else default
-
-
-src = load(src_path, {})
-if not src:
-    sys.exit(0)
-
-data = load(settings_path, {})
-if data is None:
-    sys.exit(0)              # never clobber a present-but-broken settings.json
-
-mode = None
-if os.path.exists(settings_path):
-    try:
-        mode = os.stat(settings_path).st_mode & 0o777
-    except OSError:
-        pass
-
-hooks = data.get("hooks")
-if not isinstance(hooks, dict):
-    hooks = {}
-
-changed = False
-for event, entries in (src.get("hooks") or {}).items():
-    if not isinstance(entries, list):
-        continue
-    for entry in entries:
-        if not isinstance(entry, dict):
-            continue
-        # ONE HOOK AT A TIME, seeded as its own single-hook entry.
-        #
-        # This loop used to judge an entry by its FIRST hook only
-        # (`name = script_base(cmds[0])`), which silently dropped every hook
-        # after the first in a matcher group: the group was identified by hook
-        # #1, and if hook #1 was already in the cage the whole group was
-        # skipped. Measured 2026-07-15 -- registering a second guard on the
-        # existing `PreToolUse: Bash` group (beside an already-seeded one) left
-        # it in ZERO cages while every check reported success. That is the exact
-        # defect this seeder exists to fix, one level up: a control that is real
-        # in the file and absent in effect.
-        #
-        # Splitting also avoids re-seeding hook #1 as a duplicate when hook #2 is
-        # the one that is missing, and lets a group that MIXES a ccage-owned hook
-        # with a user hook seed the user's half instead of being skipped whole.
-        # Two single-hook entries sharing a matcher behave identically to one
-        # entry with two hooks.
-        for hook in (entry.get("hooks") or []):
-            if not isinstance(hook, dict):
-                continue
-            cmd = hook.get("command") or ""
-            # Ours = registers a script under the user's hooks dir. Anything else
-            # (an inline curl, a third-party integration) is not ccage's to spread.
-            if not cmd or hooks_dir not in expand(cmd):
-                continue
-            name = script_base(cmd)
-            # ccage seeds these itself, with their own opt-outs.
-            if not name or name in CCAGE_OWNED:
-                continue
-            if has_cmd(hooks.get(event), name):
-                continue
-            new = json.loads(json.dumps(entry))     # copy, preserving matcher
-            new["hooks"] = [json.loads(json.dumps(hook))]
-            new["hooks"][0]["command"] = expand(cmd)
-            arr = hooks.get(event)
-            if not isinstance(arr, list):
-                arr = []
-            arr.append(new)
-            hooks[event] = arr
-            changed = True
-
-# RETIRED hooks. A registration whose script lives in the hooks dir but is no longer
-# registered ANYWHERE in the user's own settings.json was removed (or renamed) by the
-# user; left in the cage it keeps firing a policy they withdrew -- or fails on a deleted
-# script -- on every launch. ccage-owned hooks and anything outside the hooks dir are
-# never touched. Skipped when the source registers no hook from the hooks dir at all,
-# so an emptied or half-written source cannot strip every cage.
-def under_hooks_dir(cmd):
-    """A command word is a path inside the hooks dir (not a sibling such as hooks_backup/)."""
-    root = hooks_dir.rstrip("/") + "/"
-    return any(t.startswith(root) for t in expand(cmd).split())
-
-
-src_names = {script_base(h.get("command") or "")
-             for entries in (src.get("hooks") or {}).values() if isinstance(entries, list)
-             for e in entries if isinstance(e, dict)
-             for h in (e.get("hooks") or []) if isinstance(h, dict)
-             if under_hooks_dir(h.get("command") or "")}
-src_names.discard("")
-
-
-def retired(h):
-    return (isinstance(h, dict) and under_hooks_dir(h.get("command") or "")
-            and script_base(h.get("command") or "") not in CCAGE_OWNED | src_names)
-
-
-# Every removal (and every removal the empty-source check held back) is logged to
-# <cage>/ccage-seed-hooks.log: stderr is discarded, and a hook that silently vanishes
-# from a cage is otherwise unexplainable.
-removed, withheld = [], []
-for event in list(hooks):
-    entries = hooks[event]
-    if not isinstance(entries, list):
-        continue
-    kept = []
-    for e in entries:
-        if isinstance(e, dict) and isinstance(e.get("hooks"), list):
-            gone = [h.get("command") for h in e["hooks"] if retired(h)]
-            if gone and not src_names:
-                withheld += [(event, c) for c in gone]
-            elif gone:
-                removed += [(event, c) for c in gone]
-                changed = True
-                live = [h for h in e["hooks"] if not retired(h)]
-                if not live:
-                    continue
-                e = dict(e, hooks=live)
-        kept.append(e)
-    hooks[event] = kept
-
-
-def seed_log(verdict, pairs, why):
-    if not pairs:
-        return
-    try:
-        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-        with open(os.path.join(os.path.dirname(settings_path) or ".", "ccage-seed-hooks.log"), "a") as f:
-            for event, cmd in pairs:
-                f.write(f"{stamp} {verdict} {event} {cmd!r}: {why}\n")
-    except OSError:
-        pass
-
-
-seed_log("WITHHELD", withheld, f"{src_path} registers no hook from {hooks_dir}, so nothing is retired")
-written = False
-if changed:
-    data["hooks"] = hooks
-    d = os.path.dirname(settings_path) or "."
-    os.makedirs(d, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=d, prefix=".settings.", suffix=".ccage.tmp")
-    try:
-        with os.fdopen(fd, "w") as f:
-            json.dump(data, f, indent=2)
-        if mode is not None:
-            os.chmod(tmp, mode)
-        os.replace(tmp, settings_path)
-        written = True
-    except OSError:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-if written:
-    seed_log("REMOVED", removed, f"no longer registered in {src_path}")
-PY
+    local py
+    for py in "${_CCAGE_SELF%/*}/../lib/ccage_local_hooks.py" "$hooks_dir/ccage_local_hooks.py"; do
+        [ -f "$py" ] || continue
+        # A failure says so itself; it never stops the launch.
+        python3 -I "$py" seed "$settings" "$src" "$hooks_dir" \
+            ${CCAGE_SEED_LOCAL_HOOKS:+--hooks} --settings "${CCAGE_SEED_SETTINGS:-}" || true
+        return 0
+    done
+    printf 'ccage: your own hooks and settings were not brought into this project: ccage_local_hooks.py is not installed; run install.sh\n' >&2
 }
 
 # ---- wrap the cage's statusline with the rate-limit tee (opt-in) ------------

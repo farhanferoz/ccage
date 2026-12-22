@@ -4,6 +4,7 @@
 #
 # Files installed:
 #   <rcd>/claude-isolation.sh     — wrapper (config-dir pivot, bootstrapping)
+#   ~/.claude/hooks/ccage_local_hooks.py — the user's own hooks and settings into a project (the wrapper runs it)
 #   <rcd>/claude-ccusage.sh       — ccusage-all aggregator (independent)
 #   <prefix>/share/ccage/ccage-handoff.sh — handoff brief generator library
 #   <prefix>/share/ccage/ccage-doctor.sh  — doctor (backfill + worklist) library
@@ -186,6 +187,9 @@ install_file() {
 
 install_file "$REPO_ROOT/share/claude-isolation.sh" "$rcd/claude-isolation.sh"
 [ "$install_ccusage" = 1 ] && install_file "$REPO_ROOT/share/claude-ccusage.sh" "$rcd/claude-ccusage.sh"
+
+# The rule that brings the user's own hooks and settings into a project: the wrapper above runs it at every launch.
+install_file "$REPO_ROOT/lib/ccage_local_hooks.py" "${CCAGE_HOOKS_DIR:-$HOME/.claude/hooks}/ccage_local_hooks.py" 0644
 
 # What the hooks of both parts below import, first, so no hook is newer than its library: the Stop guard
 # and checkpoint-init.sh mark-done read ccage_typed.py, which needs ccage_plan.py, the plan guard's logic;

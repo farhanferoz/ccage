@@ -254,9 +254,9 @@ PY
 
     # 2. The local-hook seeder must SKIP it: it is ccage-owned, and copying it
     #    in would override a deliberate CCAGE_NO_AUTOLOAD opt-out.
-    grep -q 'session_doc_chunk.sh' "$BATS_TEST_DIRNAME/../share/claude-isolation.sh"
-    run grep -A4 'CCAGE_OWNED = ' "$BATS_TEST_DIRNAME/../share/claude-isolation.sh"
-    [[ "$output" == *"session_doc_chunk.sh"* ]]
+    local hooks_dir="${CCAGE_HOOKS_DIR:-$HOME/.claude/hooks}" newborn="$BATS_TEST_TMPDIR/newborn.json"
+    python3 -I "$BATS_TEST_DIRNAME/../lib/ccage_local_hooks.py" seed "$newborn" "$cage/settings.json" "$hooks_dir" --hooks
+    [ ! -e "$newborn" ]
 
     # 3. Unseed removes every one of them, leaving nothing behind.
     "$CCAGE" doctor --unseed >/dev/null

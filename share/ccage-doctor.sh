@@ -156,47 +156,20 @@ PY
 }
 
 # ---------------------------------------------------------------------------
-# Local-hook seeding — REPORT ONLY, never writes anything. KEEP IN SYNC with
-# _ccage_seed_local_hooks in share/claude-isolation.sh: same hook-derivation
-# rule (one hook at a time, tilde-expanded, ccage-owned hooks skipped), so the
-# counts below reflect exactly what that seeder would (or wouldn't) add.
+# The user's own hooks and named settings: "<present> TAB <missing>" for one
+# settings.json, by the same rule _ccage_seed_local_hooks acts on
+# (lib/ccage_local_hooks.py). Never writes.
 # ---------------------------------------------------------------------------
 _ccage_doctor_local_hooks_status() {
-    local settings="$1" src="$2" hooks_dir="$3"
-    python3 -I - "$settings" "$src" "$hooks_dir" <<'PY' 2>/dev/null
-import json, os, sys
-settings_path, src_path, hooks_dir = sys.argv[1:4]
-OWNED = {"resume_autoload.sh", "session_doc_chunk.sh", "resume_budget_check.sh", "autonomous_ask_guard.sh", "plan_contract_guard.sh"}
-def expand(c): return " ".join(os.path.expanduser(t) for t in c.split()) if c else ""
-def base(c):
-    # First token naming a .sh — the chunk hook carries arguments, so the last
-    # token is a number. KEEP IN SYNC with script_base in _ccage_seed_local_hooks.
-    toks = expand(c).split() if c else []
-    for t in toks:
-        if t.endswith(".sh"):
-            return os.path.basename(t)
-    return os.path.basename(toks[-1]) if toks else ""
-def load(p):
-    try:
-        d = json.load(open(p))
-        return d if isinstance(d, dict) else {}
-    except (OSError, ValueError):
-        return {}
-def regs(data):
-    out = set()
-    for event, entries in (data.get("hooks") or {}).items():
-        if not isinstance(entries, list):
-            continue
-        for e in entries:
-            for h in ((e.get("hooks") or []) if isinstance(e, dict) else []):
-                cmd = (h.get("command") or "") if isinstance(h, dict) else ""
-                n = base(cmd) if cmd and hooks_dir in expand(cmd) else ""
-                if n and n not in OWNED:
-                    out.add((event, n))
-    return out
-want, have = regs(load(src_path)), regs(load(settings_path))
-print("%d\t%d" % (len(want & have), len(want - have)))
-PY
+    local settings="$1" src="$2" hooks_dir="$3" py
+    for py in "$(dirname "${BASH_SOURCE[0]}")/../lib/ccage_local_hooks.py" "$hooks_dir/ccage_local_hooks.py"; do
+        [ -f "$py" ] || continue
+        python3 -I "$py" status "$settings" "$src" "$hooks_dir" \
+            ${CCAGE_SEED_LOCAL_HOOKS:+--hooks} --settings "${CCAGE_SEED_SETTINGS:-}" && return
+        break
+    done
+    # Always a line: the caller's `read` fails without one, and uninstall.sh runs under `set -e`.
+    printf '0\t0\n'
 }
 
 # ---------------------------------------------------------------------------
@@ -401,9 +374,9 @@ _ccage_doctor_main() {
     local trim_list="" tidy_list=""
     local apply=1; [ "$dry_run" = 1 ] && apply=0
 
-    # Report-only status for CCAGE_SEED_LOCAL_HOOKS — never seeds/writes here;
+    # Report-only status for CCAGE_SEED_LOCAL_HOOKS and CCAGE_SEED_SETTINGS — never seeds/writes here;
     # _ccage_seed_local_hooks (share/claude-isolation.sh) is what actually acts.
-    local local_hooks_enabled="${CCAGE_SEED_LOCAL_HOOKS:-}"
+    local local_hooks_enabled="${CCAGE_SEED_LOCAL_HOOKS:-}${CCAGE_SEED_SETTINGS:-}"
     local local_hooks_src="${CCAGE_LOCAL_HOOKS_SRC:-$HOME/.claude/settings.json}"
     local lh_present=0 lh_missing=0 lh_present_n lh_missing_n
 
@@ -497,10 +470,10 @@ _ccage_doctor_main() {
     fi
 
     if [ -n "$local_hooks_enabled" ]; then
-        printf 'Local hook seeding (CCAGE_SEED_LOCAL_HOOKS): enabled — %d registration(s) present, %d missing across scanned cages.\n' \
+        printf 'Local hook seeding (CCAGE_SEED_LOCAL_HOOKS, CCAGE_SEED_SETTINGS): enabled — %d registration(s) and setting(s) present, %d missing across scanned cages.\n' \
             "$lh_present" "$lh_missing"
     else
-        printf 'Local hook seeding (CCAGE_SEED_LOCAL_HOOKS): disabled.\n'
+        printf 'Local hook seeding (CCAGE_SEED_LOCAL_HOOKS, CCAGE_SEED_SETTINGS): disabled.\n'
     fi
 
     local weekly_floor="${CCAGE_AUTOCK_WEEKLY_FLOOR:-}"

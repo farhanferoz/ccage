@@ -183,6 +183,7 @@ setup() {
     [ -f "$FAKE_HOME/.claude/hooks/ccage_plan.py" ]
     [ -f "$FAKE_HOME/.claude/hooks/ccage_typed.py" ]
     [ -f "$FAKE_HOME/.claude/hooks/ccage_batches.py" ]
+    [ -f "$FAKE_HOME/.claude/hooks/ccage_local_hooks.py" ]
     [ -f "$FAKE_HOME/.local/share/ccage/prompts/review.md" ]
 }
 
@@ -260,6 +261,7 @@ setup() {
     [ ! -e "$FAKE_HOME/.claude/hooks/resume_budget_check.sh" ]
     [ ! -e "$FAKE_HOME/.claude/hooks/lib/plan_docs.sh" ]
     [ ! -e "$FAKE_HOME/.claude/hooks/ccage_batches.py" ]
+    [ ! -e "$FAKE_HOME/.claude/hooks/ccage_local_hooks.py" ]
     [ ! -d "$FAKE_HOME/.claude/hooks/lib" ]
     [ ! -e "$FAKE_HOME/.claude/skills/checkpoint/SKILL.md" ]
     ! grep -q 'ccage:session-docs:start' "$FAKE_HOME/.claude/CLAUDE.md" || false
@@ -325,8 +327,10 @@ setup() {
         "   {\"matcher\":\"Write|Edit\",\"hooks\":[{\"type\":\"command\",\"command\":\"bash $hooks_dir/resume_budget_check.sh\"}]}" \
         ' ]}}' > "$cage/settings.json"
 
-    HOME="$FAKE_HOME" CCAGE_ROOT="$FAKE_HOME" CCAGE_PREFIX=.claude- \
-        "$REPO_ROOT/uninstall.sh" --shell bash --prefix "$FAKE_HOME/.local" >/dev/null
+    # The count of the user's own hooks runs too; one that fails (their settings.json is broken) must not end this.
+    printf '{' > "$FAKE_HOME/.claude/settings.json"
+    HOME="$FAKE_HOME" CCAGE_ROOT="$FAKE_HOME" CCAGE_PREFIX=.claude- CCAGE_SEED_LOCAL_HOOKS=1 \
+        "$REPO_ROOT/uninstall.sh" --shell bash --prefix "$FAKE_HOME/.local" >/dev/null 2>&1
 
     ! jq -e '[.hooks.SessionStart[]?.hooks[]?.command] | any(test("resume_autoload.sh"))' \
         "$cage/settings.json" >/dev/null || false

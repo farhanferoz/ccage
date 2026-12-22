@@ -73,6 +73,74 @@ JSON
     # and the tilde form must NOT be written verbatim
     run jq -e '[ .hooks.UserPromptSubmit[]?.hooks[]?.command ] | any(test("~"))' "$SETTINGS"
     [ "$status" -ne 0 ]
+    # $HOME names the same file: the same registration, so it is not added a second time...
+    write_src <<'JSON'
+{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"bash $HOME/.claude/hooks/orchestrator_check.sh"}]}],
+          "Stop":[{"hooks":[{"type":"command","command":"bash \"$HOME\"/.claude/hooks/quoted.sh"}]}]}}
+JSON
+    _ccage_seed_local_hooks "$CAGE"
+    [ "$(jq '[ .hooks.UserPromptSubmit[].hooks[] ] | length' "$SETTINGS")" = "1" ]
+    # ...and a new cage gets it
+    SETTINGS="$BATS_TEST_TMPDIR/cage2/settings.json"
+    _ccage_seed_local_hooks "$BATS_TEST_TMPDIR/cage2"
+    has_cmd UserPromptSubmit "bash $HOME/.claude/hooks/orchestrator_check.sh"
+    has_cmd Stop "bash \"$HOME\"/.claude/hooks/quoted.sh"
+}
+
+# event, matcher, script and timeout of every registration, one a line
+registered() {
+    jq -r '.hooks | to_entries[] | .key as $ev | .value[] | .matcher as $m | .hooks[]
+           | "\($ev) \($m) \(.command | split("/") | last) \(.timeout)"' "$1" | sort
+}
+
+@test "a new cage ends with the user's registrations, whole: one script under several matchers, each setting" {
+    # 2026-12-22: found by event and script name alone, 4 of 61 registrations reached no new cage (a guard on
+    # Bash was taken for the same guard on Write|Edit), and a changed matcher or timeout reached none at all.
+    CCAGE_SEED_LOCAL_HOOKS=1
+    write_src <<JSON
+{"hooks":{"PreToolUse":[
+   {"matcher":"Bash","hooks":[{"type":"command","command":"bash $HOOKS_DIR/guard.sh"}]},
+   {"matcher":"Write|Edit","hooks":[{"type":"command","command":"bash $HOOKS_DIR/other.sh"},
+                                    {"type":"command","command":"bash $HOOKS_DIR/guard.sh","timeout":10}]},
+   {"matcher":"Agent","hooks":[{"type":"command","command":"[ ! -f $HOOKS_DIR/read.py ] || python3 $HOOKS_DIR/read.py"}]},
+   {"matcher":"Read","hooks":[{"type":"command","command":"[ ! -f $HOOKS_DIR/read.py ] || python3 $HOOKS_DIR/read.py"}]},
+   {"matcher":"Glob","hooks":[{"type":"command","command":"cd $HOOKS_DIR && ./guard.sh"}]}]}}
+JSON
+    # `ccage doctor` counts by the same rule: 6 to come, then 6 there
+    # shellcheck source=../share/ccage-doctor.sh disable=SC1091
+    source "$BATS_TEST_DIRNAME/../share/ccage-doctor.sh"
+    [ "$(_ccage_doctor_local_hooks_status "$SETTINGS" "$SRC" "$HOOKS_DIR")" = "$(printf '0\t6')" ]
+    _ccage_seed_local_hooks "$CAGE"
+    [ "$(_ccage_doctor_local_hooks_status "$SETTINGS" "$SRC" "$HOOKS_DIR")" = "$(printf '6\t0')" ]
+    [ "$(registered "$SETTINGS")" = "$(registered "$SRC")" ]
+
+    # The user changes a matcher and a timeout: the cage's old registrations give way, and stay out of its own way.
+    jq --arg own "bash /opt/own/guard.sh" '.hooks.PreToolUse += [{"matcher":"Bash","hooks":[{"type":"command","command":$own}]}]' \
+        "$SETTINGS" > "$SETTINGS.new" && mv "$SETTINGS.new" "$SETTINGS"
+    sed -i.bak -e 's/"Read"/"Read|Grep"/' -e 's/"timeout":10/"timeout":20/' "$SRC"
+    _ccage_seed_local_hooks "$CAGE"
+    has_cmd PreToolUse "bash /opt/own/guard.sh"
+    [ "$(registered "$SETTINGS" | grep -vx 'PreToolUse Bash guard.sh null')" = \
+      "$(registered "$SRC" | grep -vx 'PreToolUse Bash guard.sh null')" ]
+    [ "$(registered "$SETTINGS" | grep -cx 'PreToolUse Bash guard.sh null')" = 2 ]
+    [ "$(grep -c REPLACED "$CAGE/ccage-seed-hooks.log")" = 2 ]
+}
+
+@test "CCAGE_SEED_SETTINGS takes over the named settings whole, and only those" {
+    # shellcheck disable=SC2034  # read by the function under test
+    CCAGE_SEED_SETTINGS="attribution worktree skillOverrides hooks"
+    printf '%s' '{"attribution":{"commit":"own"},"worktree":{"baseRef":"main"},"model":"kept"}' > "$SETTINGS"
+    write_src <<JSON
+{"attribution":{"commit":"","pr":""},"skillOverrides":{"x":"off"},"effortLevel":"high",
+ "hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"$GATE_CMD"}]}]}}
+JSON
+    run _ccage_seed_local_hooks "$CAGE"
+    printf '%s\n' "$output" | grep -qF 'cannot name `hooks`'
+    # taken over, added, dropped with the user's own; not named: left alone; no hooks without their own switch
+    [ "$(jq -cS . "$SETTINGS")" = '{"attribution":{"commit":"","pr":""},"model":"kept","skillOverrides":{"x":"off"}}' ]
+    echo '{}' > "$SRC"                  # emptied: not a decision to drop them all
+    _ccage_seed_local_hooks "$CAGE" 2>/dev/null
+    [ "$(jq -cS 'keys' "$SETTINGS")" = '["attribution","model","skillOverrides"]' ]
 }
 
 @test "ccage's own session-docs hooks are NOT copied (they have their own opt-outs)" {
@@ -133,7 +201,9 @@ JSON
     write_src <<JSON
 {"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"$GATE_CMD"}]}]}}
 JSON
-    _ccage_seed_local_hooks "$CAGE"
+    run _ccage_seed_local_hooks "$CAGE"
+    [ "$status" -eq 0 ]                 # the launch goes on, and says what it goes on without
+    printf '%s\n' "$output" | grep -qF "were not brought into this project: $SETTINGS"
     [ "$(cat "$SETTINGS")" = "not json at all" ]
 }
 
