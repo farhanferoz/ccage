@@ -4,9 +4,15 @@ All notable changes to ccage. Format follows [Keep a Changelog](https://keepacha
 
 ## [Unreleased]
 
+## [0.38.1] — 2026-12-22
+
+Patch: a session is not cleared when there is nothing else to work on.
+
 ### Fixed
 
 - **`ccage-auto` counts a session from before its launch, not from after.** On a very busy machine the session could write its first line before the watcher's clock started. That line was then taken for an earlier session's, and nothing was done until the next one.
+- **A session whose batch only waits is no longer cleared when no other batch has work.** The Stop hook counted a later batch's items as work even when they waited for you or for a running job. It then asked for `/checkpoint`, and the fresh session had nothing to do either. Now it says once what is missing, such as an item of yours the reply does not name, and lets the session stop. `/checkpoint --final` is no longer refused over such items either.
+- **A ticked sub-item no longer carries the open item above it.** Its old `Carrier:` line was read as the open item's own.
 - **`/checkpoint` describes the disk check as it now works.** It reads each project's `disk.toml` through `disk-retention audit`; the text still named `DISK.md` and a library that is gone.
 
 ## [0.38.0] — 2026-12-22

@@ -111,6 +111,76 @@ def test_a_batch_that_only_waits_is_closed_when_another_has_work(tmp_path, ends,
     assert "/checkpoint --final" in c.stop("Waiting.", extra=WAITS) or ends == 5    # nothing else to work
 
 
+def test_a_later_item_that_only_waits_is_no_work_to_clear_for(tmp_path):
+    """autocast-private, 22 Dec 2026 16:47 and 16:49 UTC: its last batches waited for the owner and for a watched job, were
+    called "items to work", and the session was checkpointed and cleared twice into nothing to do."""
+    plan = ("- Batch 28, a skill: 0.135.\n- Batch 30, form and read: 0.132, 0.130. Result: x.\n- Batch 13, demo: 0.83, 0.144. Result: y.\n"
+            "- [ ] 0.135 The skill\n  Carrier: owner (names the next one)\n- [ ] 0.132 The form\n  Carrier: owner\n"
+            "- [ ] 0.130 The read\n  Carrier: job 596\n- [ ] 0.83 The demo, once 0.130 is read\n  Carrier: after 0.130\n")
+    c = cage(tmp_path, plan, began=plan)
+    reason = c.stop("Nothing needs you now.")                                       # all that is missing, in one refusal
+    assert all(f"write `{i}`" in reason for i in ("0.135", "0.132")) and "596 has no live in-session waiter" in reason
+    assert "/checkpoint" not in reason and "work them" not in reason and "workable work" not in reason
+    assert "path=PLAN_ITEM_UNCARRIED" in c.last_log() and "later=-" in c.last_log()
+    named = "With you, no hurry: 0.135 and 0.132. Job 596 is queued."
+    assert c.stop(named, extra=WAITS) == ""
+    mark = Path(c.project, ".ccage-session-done")
+    mark.touch()
+    assert c.stop(SAVED, autonomous=True) == ""                                     # nothing is left behind
+    mark.unlink()
+    c.typed()
+    assert c.stop("0.135: shall I use it for the next one?", extra=WAITS) == ""     # just asked, and here
+    Path(c.project, "plan.md").write_text(plan.replace("owner (names the next one)", "job 596"))
+    assert c.stop("Shall I use it for the next one?", extra=WAITS) == ""            # the same while its own batch has a job
+    Path(c.project, "plan.md").write_text(plan + "- [ ] 0.144 The move\n")
+    assert "a later batch has work: 0.144." in c.stop("0.135 is with you.", extra=WAITS)
+    assert "later=0.132(waits),0.144" in c.last_log()
+
+
+TWO = "- Batch 1, own: 0.1.\n- Batch 2, later: 0.2, 0.3, 0.4. Result: x.\n"
+OWN_WAITS = "- [ ] 0.1 Run\n  Carrier: job 596\n"
+OWNERS = "- [ ] 0.2 Pick it\n  Carrier: owner\n"
+
+
+@pytest.mark.parametrize("plan, work", [
+    (TWO + OWN_WAITS + OWNERS, ""),
+    (TWO + "- [ ] 0.1 Build the thing\n" + OWNERS, "0.1"),
+    (TWO.replace("0.1", "the cleanup of the notes") + OWNERS, "batch 1"),
+    (TWO + "- Batch 3, notes: the cleanup of the folder.\n" + OWN_WAITS + OWNERS, "batch 3"),
+    (TWO + OWN_WAITS + OWNERS + "- [ ] 0.9 In no batch\n", "0.9"),
+    (TWO + OWN_WAITS + OWNERS + "- [ ] 0.3 Read it\n  Carrier: job 77\n", "0.3"),                  # unwatched: it may have ended
+    (TWO + OWN_WAITS + OWNERS + "- [ ] 0.3 Build\n- [ ] 0.4 Post 0.3\n  Carrier: after 0.3\n", "0.3, 0.4"),
+    (TWO + OWN_WAITS + OWNERS + "- [x] 0.0 In\n- [ ] 0.3 Build on 0.0\n  Carrier: after 0.0, owner\n", "0.3"),
+    (TWO + OWN_WAITS + OWNERS + "- [ ] 0.3 Report\n  - [x] (a) which format\n    Carrier: owner\n", "0.3"),
+    (TWO + OWN_WAITS + OWNERS + "- [ ] 0.2 as picked, built\n", "0.2"),                             # one id, two items
+])
+def test_final_is_refused_over_whatever_can_be_worked(tmp_path, plan, work):
+    c = cage(tmp_path, plan, began=plan)
+    Path(c.project, ".ccage-session-done").touch()
+    reason = c.stop(SAVED, extra=WAITS, autonomous=True)
+    assert f"there is still work to do: {work}." in reason if work else reason == ""
+
+
+def test_later_items_are_named_only_where_the_session_was_stopped_before(tmp_path):
+    many = "".join(f"- [ ] 0.{n} Pick {n}\n  Carrier: owner\n" for n in range(2, 14))
+    plan = "- Batch 1, own: 0.1.\n- Batch 2, later: 0.2-0.13. Result: x.\n" + OWN_WAITS + many
+    c = cage(tmp_path, plan, began=plan)
+    reason = c.stop("All quiet.", extra=WAITS)
+    assert reason.count("does not name it to them") == 12 and "/checkpoint" not in reason           # all in one go
+    assert "0.13: Pick 13" in reason and " more" not in reason
+    reason = c.stop("Next, I'll write the summary.", extra=WAITS)                                   # its own word first
+    assert reason and "does not name it to them" not in reason
+    soon = time.strftime("job 596 (ends %Y-%m-%dT%H:%M:%SZ)", time.gmtime(time.time() + 480))
+    Path(c.project, "plan.md").write_text(plan.replace("job 596", soon))
+    assert c.stop("Job 596 is running.", extra=WAITS) == ""                                         # read here in 8 minutes
+    Path(c.project, "plan.md").write_text(plan.replace("job 596", "agent build"))
+    assert c.stop("Waiting on build, which must return its diff.", extra=WORKER) == ""
+    c = new_cage(tmp_path / "moved", plan="- Batch 2, later: 0.2.\n- Batch 1, own: 0.1.\n" + OWNERS + OWNERS.replace("0.2", "0.1"))
+    start(c, "- Batch 1, own: 0.1.\n" + OWNERS.replace("0.2", "0.1"))
+    reason = c.stop("Here is the answer to your question.")                    # the plan moved on without this session
+    assert "write `0.1`" in reason and "0.2" not in reason
+
+
 def test_a_batch_in_hand_that_names_no_item_is_worked_on(tmp_path):
     plan = "- Batch 22, the fast loss: 0.123.\n- Batch 23, demo: 0.83.\n- [ ] PARKED, D797: 0.123 Route B\n- [ ] 0.83 The demo\n"
     c = cage(tmp_path, plan, began=plan)
@@ -145,7 +215,10 @@ def test_a_final_checkpoint_does_not_end_a_pile_with_work_left(tmp_path):
     mark = Path(c.project, ".ccage-session-done")
     mark.touch()
     assert "run a plain /checkpoint" in c.stop(SAVED, autonomous=True)
+    Path(c.project, "plan.md").write_text(plan + "  Carrier: owner\n")
+    assert c.stop(SAVED, autonomous=True) == ""                                     # what waits for the owner is no work left
     mark.unlink()
+    Path(c.project, "plan.md").write_text(plan)
     assert c.stop(SAVED, autonomous=True) == ""
 
 

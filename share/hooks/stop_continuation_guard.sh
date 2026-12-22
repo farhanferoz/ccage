@@ -850,8 +850,14 @@ STATED_END = re.compile(r"\bends\s+(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?Z)")
 
 def _carrier_tokens(block):
     """(token, is it the rest of a bracket) of each `Carrier:` line in the block: `owner (paused, see chat)` is cut at its
-    comma, and its second part names no carrier."""
-    for line in CARRIER_LINE.findall(block):
+    comma, and its second part names no carrier. The line of a ticked sub-item (deeper than its box) carries nothing."""
+    lines, ticked_at = [], None
+    for ln in block.expandtabs(4).splitlines():
+        if box := ccage_batches.CHECKBOX.match(ln):
+            ticked_at = len(box.group(1)) if box.group(2) != " " else None
+        elif (ticked_at is None or len(ln) - len(ln.lstrip()) <= ticked_at) and (m := CARRIER_LINE.match(ln)):
+            lines.append(m.group(1))
+    for line in lines:
         depth = 0
         for tok in line.split(","):
             yield tok.strip(), depth > 0
@@ -942,20 +948,26 @@ def _id_named(text, bid):
 
 
 def judge_plan(boxes, *, running_names, message):
-    """([(id, text)] uncarried, ["id:token", ...] carried, [note, ...]) for the open boxes.
+    """([(id, text)] uncarried, ["id:token", ...] carried, [note, ...], {(id, text), ...} idle) for the open boxes.
 
     Every carrier that is written and refused has a note saying why, so the refusal names the remedy and not just
     the item: without one, `job 618` with no watcher and an owner's item named by its content alone were sent back
-    with nothing to act on (22 Dec 2026)."""
+    with nothing to act on (22 Dec 2026).
+
+    `idle` are the uncarried items nobody can work now all the same: the owner's, not named in this reply; a watched
+    job's, with no waiter; and what comes after either. Not one whose `after` item is ticked. In doubt an item is work."""
     by_id = {_norm_id(b["id"]): b for b in boxes}
     conds, watch_ok = armed_watch_conditions()
     waiters, wait_ok = in_session_waiters()
     names = {_norm_id(n) for n in running_names}
     cache = {}
     notes = []
+    idle, ready = set(), set()              # by line number: two boxes may read as one id
 
     def live_token(box, tok, bracketed, visiting):
-        def refuse(code, why):
+        def refuse(code, why, waits=False):
+            if waits:
+                idle.add(box["under"][0])
             notes.append((box["id"], code, "%s: %s" % (box["id"], why)))
             return False
 
@@ -977,7 +989,7 @@ def judge_plan(boxes, *, running_names, message):
                               "'<a command that names %s and exits 0 when it is done>'`)" % (arg, arg))
             if wait_ok and not any(_names_job(w, arg) for w in waiters):
                 live = refuse("nowaiter:" + arg, "job %s has no live in-session waiter naming it (nothing "
-                              "wakes this session when it ends)" % arg)
+                              "wakes this session when it ends)" % arg, waits=live)
             return live
         if kind == "agent":
             return _norm_id(arg) in names or refuse(
@@ -988,6 +1000,7 @@ def judge_plan(boxes, *, running_names, message):
             if not target:
                 return refuse("noitem:" + pair, "'after %s' names no item of the plan" % arg)
             if not target["open"]:
+                ready.add(box["under"][0])
                 return refuse("closed:" + pair, "'after %s' waits for an item that is ticked, so it can be worked now"
                               % target["id"])
             # (A parent naming its own nested box needs no exemption: the parent's block holds
@@ -995,12 +1008,13 @@ def judge_plan(boxes, *, running_names, message):
             if not _id_named(CARRIER_LINE.sub("", box["block"]), target["id"]):
                 return refuse("unstated:" + pair, "'after %s' is not stated anywhere in the item's own text" % target["id"])
             return bool(carried(target, visiting)) or refuse(
-                "uncarried:" + pair, "'after %s' waits for an item that nothing carries itself" % target["id"])
+                "uncarried:" + pair, "'after %s' waits for an item that nothing carries itself" % target["id"],
+                waits=target["under"][0] in idle - ready)
         bid = box["id"].lower()                                         # owner
         name = "item " + bid if bid.isdigit() else bid
         return _id_named(message.lower(), name) or refuse(
             "unnamed:" + box["id"], "carried by the owner, and this message does not name it to them: write `%s` on its "
-            "line" % (name if bid.isdigit() else box["id"]))
+            "line" % (name if bid.isdigit() else box["id"]), waits=True)
 
     def carried(box, visiting=()):
         key = _norm_id(box["id"])
@@ -1029,7 +1043,8 @@ def judge_plan(boxes, *, running_names, message):
     kept = [(code, text) for bid, code, text in notes
             if _norm_id(bid) in open_ids]
     # What merely follows from another item comes last: the refusal shows only the first few.
-    return uncarried, carried_ok, sorted(dict.fromkeys(kept), key=lambda n: n[0].startswith("uncarried:"))
+    return (uncarried, carried_ok, sorted(dict.fromkeys(kept), key=lambda n: n[0].startswith("uncarried:")),
+            {(b["id"], b["text"]) for b in boxes if b["under"][0] in idle - ready})
 
 
 # ------------------------------------------------------- trigger 3 (issue 5)
@@ -1218,8 +1233,10 @@ LOG_PATH = os.path.join(config, "stop_continuation_guard.log")
 CARRIED_LOG, UNCARRIED, CARRIER_NOTES = [], [], []
 # The batch judgement (below, "THE BATCH IN HAND"): the plan's current batch, this session's own (a list may use a name
 # twice) and its name, whether the plan has moved on from it, whether this session has to follow, the open items that
-# wait for another batch, and those the plan has given no batch.
+# wait for another batch, and those the plan has given no batch. IDLE: the uncarried items nobody can work now (judge_plan).
+# WORK_LEFT: what can be worked in any batch, uncarried items and batches that name none. LATER_NOTES: WAITING's own.
 CURRENT, OWN, OWN_NAME, MOVED, LEFT, WAITING, STRAYS = None, [], "-", False, False, [], []
+IDLE, WORK_LEFT, LATER_NOTES = set(), [], []
 
 
 def append_log(line):
@@ -1250,7 +1267,7 @@ def log_decision(verdict, path):
                "stop_hook_active=%d batch=%s later=%s refused=%s carried=%s uncarried=%s" % (
         time.strftime("%Y-%m-%dT%H:%M:%S"), MODE.upper(), verdict, path, SRC,
         len(agents), len(jobs), KINDS, int(bool(p.get("stop_hook_active"))),
-        "%s/%s" % (OWN_NAME, CURRENT.name if CURRENT else "-"), ",".join(i for i, _t in WAITING) or "-",
+        "%s/%s" % (OWN_NAME, CURRENT.name if CURRENT else "-"), ",".join(u[0] + "(waits)" * (u in IDLE) for u in WAITING) or "-",
         ";".join(c for c, _t in CARRIER_NOTES) or "-",
         ";".join(CARRIED_LOG) or "-", ",".join(i for i, _t in UNCARRIED) or "-"))
 
@@ -1281,7 +1298,7 @@ if _boxes:
     if not isinstance(_bg, list):
         _names += live_agents()
     _names += working_agent_names()
-    UNCARRIED, CARRIED_LOG, CARRIER_NOTES = judge_plan(
+    UNCARRIED, CARRIED_LOG, CARRIER_NOTES, IDLE = judge_plan(
         _boxes, running_names=_names, message=last_msg)
 
 # ------------------------------------------------ THE BATCH IN HAND
@@ -1291,7 +1308,7 @@ if _boxes:
 # and nothing saw it take up another one. So where the plan lists batches (lib/ccage_batches.py):
 #   1. an item of a batch that is not this session's waits its turn: not refused, and not counted as carried;
 #   2. a session keeps the batch it began with; once the plan's current one is another, the stop asks for /checkpoint;
-#   3. a batch that only waits, while another has work, is closed;
+#   3. a batch that only waits, while another has work, is closed; where none has, every item is judged as before;
 #   4. a batch of several items says the one result they give.
 # A batch whose line names no box is prose, and only rule 2 can judge it. No batch lines: judged as before.
 def transcript_names(name):
@@ -1321,12 +1338,20 @@ if _pile and _pile.current:
 
         _own = _in(OWN)
         _placed = _in([b for b in _pile.batches if not b.finished]) - _own
-        WAITING = [u for u in UNCARRIED if u in _placed]
-        UNCARRIED = [u for u in UNCARRIED if u not in _placed]
-        CARRIER_NOTES = [n for n in CARRIER_NOTES if not any(n[1].startswith(i + ":") for i, _t in WAITING)]
         # Told apart only where the batch in hand names its items: in a prose list an unnamed item may be this batch's.
         if any(b.items for b in (_pile.batches if LEFT else OWN)):
-            STRAYS = [u[0] for u in UNCARRIED if u not in _own]
+            STRAYS = [u[0] for u in UNCARRIED if u not in _own and u not in _placed]
+        # NOTHING TO WORK IN ANY BATCH (autocast-private, 22 Dec 2026 16:47 and 16:49 UTC): the later items, the owner's and
+        # a watched job's, were called work, and the session was cleared twice into nothing to do. Where nobody can work
+        # anything, a refusal over this session's own items names the later ones with them; rule 3 (below) has the rest.
+        WORK_LEFT = ([u[0] for u in UNCARRIED if u not in IDLE]
+                     + ["batch " + b.name for b in _pile.batches if not (b.finished or b.items)])
+        _later = [u for u in UNCARRIED if u in _placed]
+        if WORK_LEFT or MOVED or len(_later) == len(UNCARRIED):
+            WAITING = _later
+            UNCARRIED = [u for u in UNCARRIED if u not in _placed]
+            LATER_NOTES = [n for n in CARRIER_NOTES if any(n[1].startswith(i + ":") for i, _t in WAITING)]
+            CARRIER_NOTES = [n for n in CARRIER_NOTES if n not in LATER_NOTES]
 # This reply lists an item for the owner, so it does not claim the plan is done, as one that asks does not.
 OWNER_LISTED = any(c.split(":", 1)[1].lower().startswith("owner") for c in CARRIED_LOG)
 
@@ -1352,9 +1377,9 @@ CHECKPOINT_TOKEN = os.environ.get("CCAGE_AUTOCK_SENTINEL") or "CHECKPOINTED"
 _saved = (re.search(r"(?m)^\s*" + re.escape(CHECKPOINT_TOKEN) + r"\s*$", tail[-200:])
           or ccage_typed is not None and ccage_typed.says_checkpointed(last_msg, CHECKPOINT_TOKEN))
 FINAL_MARKER = ".ccage-session-done" + SLOT_SUFFIX
-# `--final` closes the session for good, and with it every batch that is still to come. Refused while one has work, unless
-# the owner is here: it may be they who asked for it.
-STOOD_DOWN = bool(WAITING and AUTONOMOUS and not ATTENDED and os.path.exists(os.path.join(project, FINAL_MARKER)))
+# `--final` closes the session for good, and with it every batch that is still to come. Refused while anything can be
+# worked, unless the owner is here: it may be they who asked for it.
+STOOD_DOWN = bool(WAITING and WORK_LEFT and AUTONOMOUS and not ATTENDED and os.path.exists(os.path.join(project, FINAL_MARKER)))
 if ((UNCARRIED or OWNER_LISTED or CURRENT or agents) and _saved and not STOOD_DOWN
         and _resume_age is not None and _resume_age <= CHECKPOINT_WINDOW_S):
     log_decision("allow", "checkpoint-handover")
@@ -1373,13 +1398,39 @@ def place_strays():
             "waits its turn). " % (", ".join(STRAYS[:MAX_UNCARRIED_SHOWN]) + (" is" if len(STRAYS) == 1 else " are")))
 
 
+def uncarried_refusal(items, notes):
+    """The refusal over open `items` that nothing carries, with the reasons their carriers were refused."""
+    all_idle = all(u in IDLE for u in items)
+    shown = len(items) if all_idle else MAX_UNCARRIED_SHOWN     # each is put right by its own line: all in one go
+    return (
+        "The governing plan (%s) has %d open item(s) that nothing carries:\n%s%s\n%s"
+        "DO NOW: %sIf a job, a worker, an earlier item or a decision only the "
+        "owner can take truly carries one, write that in its `Carrier:` line (job <id> with an "
+        "armed watcher AND a live in-session waiter: a background shell loop started this "
+        "session that names the job id and ends when the job leaves the queue; agent <name>; "
+        "after <item>, with the dependence stated in the item's own text; owner, with the "
+        "item named in this message for them, a bare number as `item 3`, and a question only "
+        "if they are here).%s"
+        % (os.path.basename(_plan_path), len(items),
+           "\n".join("  %s: %s" % (i, t[len(i):].lstrip()[:UNCARRIED_TEXT_CHARS] if t.startswith(i)
+                                   else t[:UNCARRIED_TEXT_CHARS]) for i, t in items[:shown]),
+           "\n  ... and %d more" % (len(items) - shown) if len(items) > shown else "",
+           "Carriers refused:\n%s\n" % "\n".join("  " + n[1] for n in notes[:len(notes) if all_idle else shown])
+           if notes else "",
+           place_strays() if len(STRAYS) == len(items)
+           else "none of them can be worked now, so only put right what each carrier lacks. " + place_strays() if all_idle
+           else "work those of batch %s. %s" % (OWN_NAME, place_strays()) if STRAYS else "work them. ",
+           "" if all_idle or len(STRAYS) == len(items) else " An item with no live carrier is workable work, and "
+           "ending the turn over it is the failure this refuses."))
+
+
 _shapeless = None if MOVED else next((b for b in OWN if b.lacks_result()), None)
 if STOOD_DOWN:
     kind = "BATCHES_LEFT_BEHIND"
     reason = (
-        "This session is marked done (/checkpoint --final), which stops the work for good, and later batches still have "
-        "items to work: %s.\nDO NOW: run a plain /checkpoint. It takes the mark away, and the next batch starts in a "
-        "fresh context." % ", ".join(i for i, _t in WAITING[:MAX_UNCARRIED_SHOWN]))
+        "This session is marked done (/checkpoint --final), which stops the work for good, and there is still work to "
+        "do: %s.\nDO NOW: run a plain /checkpoint. It takes the mark away, and the work goes on in a fresh context."
+        % ", ".join(WORK_LEFT[:MAX_UNCARRIED_SHOWN]))
 elif LEFT and not agents:       # with a worker still running, its result is read first
     kind = "BATCH_LEFT"
     reason = (
@@ -1390,29 +1441,7 @@ elif LEFT and not agents:       # with a worker still running, its result is rea
            place_strays(), CURRENT.name))
 elif UNCARRIED:
     kind = "PLAN_ITEM_UNCARRIED"
-    _shown = "\n".join(
-        "  %s: %s" % (i, t[len(i):].lstrip()[:UNCARRIED_TEXT_CHARS] if t.startswith(i)
-                      else t[:UNCARRIED_TEXT_CHARS])
-        for i, t in UNCARRIED[:MAX_UNCARRIED_SHOWN])
-    reason = (
-        "The governing plan (%s) has %d open item(s) that nothing carries:\n%s%s\n%s"
-        "DO NOW: %sIf a job, a worker, an earlier item or a decision only the "
-        "owner can take truly carries one, write that in its `Carrier:` line (job <id> with an "
-        "armed watcher AND a live in-session waiter: a background shell loop started this "
-        "session that names the job id and ends when the job leaves the queue; agent <name>; "
-        "after <item>, with the dependence stated in the item's own text; owner, with the "
-        "item named in this message for them, a bare number as `item 3`, and a question only "
-        "if they are here).%s"
-        % (os.path.basename(_plan_path), len(UNCARRIED), _shown,
-           "\n  ... and %d more" % (len(UNCARRIED) - MAX_UNCARRIED_SHOWN)
-           if len(UNCARRIED) > MAX_UNCARRIED_SHOWN else "",
-           "Carriers refused:\n%s\n" % "\n".join("  " + n[1] for n in CARRIER_NOTES[:MAX_UNCARRIED_SHOWN])
-           if CARRIER_NOTES else "",
-           "work them. " if not STRAYS else place_strays() if len(STRAYS) == len(UNCARRIED)
-           else "work those of batch %s. %s" % (OWN_NAME, place_strays()),
-           "" if len(STRAYS) == len(UNCARRIED) else " An item with no live carrier is workable work, and ending the "
-           "turn over it is the failure this refuses.")
-    )
+    reason = uncarried_refusal(UNCARRIED, CARRIER_NOTES)
     if _shapeless:
         reason += "\n" + ccage_batches.result_missing(_shapeless)
 elif open_items:
@@ -1703,7 +1732,7 @@ if _final_due:
             "none known (all count as long)" if _soonest is None
             else "item %s job %s in %.0f min" % (_soonest[1], _soonest[2], _soonest[0] / 60)))
 
-# ------------------------------------- BATCH RULE 3: A BATCH THAT ONLY WAITS IS CLOSED
+# ------------------------------------- BATCH RULE 3: A BATCH THAT ONLY WAITS IS CLOSED, IF ANOTHER HAS WORK
 # Batch 16 of 21 Dec 2026 was one item waiting for a job; it held the session, which then took up whatever else was open.
 # Closing costs a checkpoint, a clear and a later context to read the result in (6 minutes at the median from nudge to
 # working again, 1,157 checkpoints to 22 Dec 2026), so a job known to end sooner than this is waited for.
@@ -1715,22 +1744,27 @@ _own_waits = [c for c in CARRIED_LOG if c.split(":", 1)[0] in {b["id"] for b in 
 if (_own_left and WAITING and not (MOVED or UNCARRIED or agents or AGENTS_AT_WORK or STOOD_DOWN)
         # a watcher to arm or this session's own open tasks come first; an action it names is mostly the next batch's
         and (reason is None or kind in ("PLAN_ITEMS_OPEN", "UNKEPT_INTENT"))
-        and not (_asked_now and any(c.split(":", 1)[1].lower().startswith("owner") for c in _own_waits))):
+        and not (_asked_now and (not WORK_LEFT or any(c.split(":", 1)[1].lower().startswith("owner") for c in _own_waits)))):
     _soonest = soonest_job_end(_own_waits) if any(CARRIED_JOB.match(c.split(":", 1)[1]) for c in _own_waits) else None
     if _soonest is not None and _soonest[0] < BATCH_MIN_WAIT_S:
         append_log("%s %s BATCH-HELD-SHORT-WAIT item %s job %s ends in %.0f min (< %.0f min): batch %s kept open"
                    % (time.strftime("%Y-%m-%dT%H:%M:%S"), MODE.upper(), _soonest[1], _soonest[2],
                       _soonest[0] / 60, BATCH_MIN_WAIT_S / 60, OWN_NAME))
+    elif not WORK_LEFT:                     # nothing to send it on for: what the later items' carriers lack is said instead
+        if kind != "UNKEPT_INTENT":         # what it said it would do comes first
+            kind = "PLAN_ITEM_UNCARRIED"
+            UNCARRIED, WAITING, CARRIER_NOTES = WAITING, [], LATER_NOTES
+            reason = uncarried_refusal(UNCARRIED, CARRIER_NOTES)
     else:
         kind = "BATCH_WAITS"
         reason = (
-            "Batch %s, this session's, only waits (%s), and a later batch has items to work: %s.\n"
+            "Batch %s, this session's, only waits (%s), and a later batch has work: %s.\n"
             "DO NOW: move its line below the batches that can be worked, saying there what it waits for (or mark it DONE "
             "and give the waiting part a line of its own there). Write into RESUME ### Next what to read when the wait "
             "ends, and run /checkpoint: the next batch starts in a fresh context, not here. Anything you said you would "
             "still do for batch %s itself, do first."
             % (OWN_NAME, ", ".join(_own_waits) or ", ".join("%s: deferred" % b["id"] for b in _own_left),
-               ", ".join(i for i, _t in WAITING[:MAX_UNCARRIED_SHOWN]), OWN_NAME))
+               ", ".join(WORK_LEFT[:MAX_UNCARRIED_SHOWN]), OWN_NAME))
 
 # The batch in hand names no open item of the plan (prose, or its item stands parked): what is left of it does not show,
 # and the later items no longer hold the session, so without this it would stop in the middle of an unattended night.

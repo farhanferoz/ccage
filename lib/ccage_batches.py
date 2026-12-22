@@ -254,7 +254,7 @@ def start_lines(pile: Pile) -> str:
         return f"BATCHES (fact, {doc}): all {len(pile.batches)} finished."
     lines = [f"CURRENT BATCH (fact, {doc}; {len(pile.batches)} batches): {now.text[2:][:LINE_SHOWN_CHARS]}",
              "Work only this batch; a finding outside it is written down for its own batch. When it is finished, or only "
-             "waits, run /checkpoint: the next batch starts in a fresh context."]
+             "waits while a later one can be worked, run /checkpoint: the next batch starts in a fresh context."]
     if now.lacks_result():
         lines.append(result_missing(now))
     return "\n".join(lines)
