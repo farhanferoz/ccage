@@ -4,6 +4,15 @@ All notable changes to ccage. Format follows [Keep a Changelog](https://keepacha
 
 ## [Unreleased]
 
+## [0.36.1] — 2026-12-22
+
+Patch: a question to you counts however it is worded.
+
+### Fixed
+
+- **A question counts however it is worded.** A session that ends on "Release the fix now? I recommend yes" was not seen to have asked you anything: only questions with words like "shall I" or "do you want" were. So nothing woke it after 30 minutes without an answer, and the Stop hook could refuse it for not saying what it waits for. A question in the paragraph that closes the reply, or on a line tagged `[owner]`, now counts whatever its words. One in a heading or a table no longer does, nor one the reply answers at once ("Why was it slow? The loader ran on one core.", "Did it pass? It did."). In a month of replies this finds 1,147 more questions; 23 waits of over half an hour had gone unnoticed, and 12 stops were refused although the reply had asked.
+- **A very long line in a reply no longer holds up the end of a turn.** The search for a question took 5 seconds on a line of 20,000 characters, as its time grew with the square of the length; it now takes a tenth of the time on an ordinary reply and hardly longer on such a line.
+
 ## [0.36.0] — 2026-12-22
 
 Minor: a session keeps to one batch of work, and the next batch starts in a fresh context.

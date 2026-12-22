@@ -2095,8 +2095,16 @@ path_sans_ccage_watch() {
 }
 
 @test "stop-guard: stopping to ask the user a question is allowed" {
+    mkdir -p "$SDIR/c/subagents"
+    touch "$SDIR/c/subagents/agent-w1.jsonl"        # without a worker any reply passes, a question or not
     stopg "{\"session_id\":\"c\",\"cwd\":\"$REPO\",\"last_assistant_message\":\"I could do A or B. Which do you want?\"}"
     [ -z "$output" ]
+    # Followed by the recommendation, as asked of every question: not the last thing in the reply.
+    stopg "{\"session_id\":\"c\",\"cwd\":\"$REPO\",\"last_assistant_message\":\"Tested.\\n\\nRelease it now? I recommend yes.\"}"
+    [ -z "$output" ]
+    # One the reply answers itself asks nobody.
+    stopg "{\"session_id\":\"c\",\"cwd\":\"$REPO\",\"last_assistant_message\":\"Why was it slow? The loader ran on one core.\"}"
+    [[ "$output" == *"SERIALISATION"* ]]
 }
 
 @test "stop-guard: UNKEPT_INTENT — states a next action then stops" {

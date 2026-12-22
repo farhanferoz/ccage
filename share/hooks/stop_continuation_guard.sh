@@ -1161,7 +1161,8 @@ def open_task_count():
 
 
 tail = last_msg[-TAIL_CHARS:] if last_msg else ""
-asked = bool(ASKED_USER.search(tail))
+# A question with the recommendation behind it does not end in its question mark (12 refusals in the month to 22 Dec 2026).
+asked = bool(ASKED_USER.search(tail) or ccage_typed is not None and ccage_typed.closing_question(last_msg))
 committed = bool(COMMIT.search(tail)) and not asked
 
 # WHAT IS STILL RUNNING: the payload's own list is ground truth; disk inference is

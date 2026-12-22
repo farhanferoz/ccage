@@ -56,7 +56,7 @@ import re
 import subprocess
 import sys
 import time
-from collections.abc import Container, Iterator
+from collections.abc import Container, Iterable, Iterator
 from pathlib import Path
 
 try:
@@ -104,11 +104,25 @@ FENCE = re.compile(r"```.*?```", re.DOTALL)
 INLINE = re.compile(r"`[^`\n]*`")
 PARAGRAPH = re.compile(r"\n\s*\n")
 # A paragraph that names a guard is about the guard (it quotes the phrases it matches), not a reported item.
-GUARD_TALK = re.compile(r"\w+_guard\b|\bstop[- ](?:hook|check|guard)s?\b", re.IGNORECASE)
-# A sentence that puts something to the owner; a heading's or a table's own question is not one.
-ASKS_OWNER = re.compile(
-    r"[^.?!\n]*\b(?:you|your|shall|should|may|can (?:i|we)|do (?:i|we)|want me)\b(?:[^.?!\n]|\.\w)*\?"
-    r"|\bplease confirm\b|\blet me know\b", re.IGNORECASE)
+GUARD_TALK = re.compile(r"\w_guard\b|\bstop[- ](?:hook|check|guard)s?\b", re.IGNORECASE)
+# What puts a sentence to the owner by its words, wherever it stands in the reply: a question with one of the first, or
+# the second. Looked for sentence by sentence: as one pattern over a line it took 5 s for 20,000 characters.
+_TO_OWNER = re.compile(r"\b(?:you|your|shall|should|may|can (?:i|we)|do (?:i|we)|want me)\b", re.IGNORECASE)
+_REPLY_WANTED = re.compile(r"\bplease confirm\b|\blet me know\b", re.IGNORECASE)
+_SENTENCE_END = re.compile(r"(?<=[.?!])(?!\w)")          # not inside "3.5" or a link's "?id=4"
+# Lines whose question is put to nobody: a heading, a table row, and an item whose first tag says who has it.
+_HEADING_OR_ROW = re.compile(r"\s*(?:#{1,6}\s|\|)")
+_ITEM = re.compile(r"\s*(?:[-*+]|\d+[.)])\s|\W*\[")
+_TAG = re.compile(r"\[(owner|running|closed|investigating|batch)\b", re.IGNORECASE)
+_LINK = re.compile(r"\[[^\[\]\n]*\]\([^()\n]*\)")          # its title is the linked page's, not ours
+# A question the reply answers itself: "yes", "no" or "it did" comes next, or it asks why or what and a plain statement
+# follows. Advice is no answer: the owner still has to say.
+_YES_NO = re.compile(r"(?:yes|no|(?:it|they|that|this) (?:is|was|are|were|do|does|did|has|have|had|can|will|would)(?:n't)?)"
+                     r"\s*(?:[,.:;!]|$)", re.IGNORECASE)
+_ASKS_WHAT = re.compile(r"(?:why|how|what|where|who)\b", re.IGNORECASE)
+_ADVICE = re.compile(r"\b(?:I'd|recommend|suggest|propose|you)", re.IGNORECASE)
+# The sections our own reply rules ask for below the text: what stands before the first one closes the reply as well.
+_CLOSING_SECTION = re.compile(r"^[^\w\n]*(?:open items|gap check|design check)[^\w\n]*$", re.IGNORECASE | re.MULTILINE)
 SPOKEN = re.compile(r'"[^"\n]*"|\u201c[^\u201d\n]*\u201d')  # somebody's words quoted back, the owner's own as a rule
 
 
@@ -337,18 +351,60 @@ def injection_marker(config: str, project: str, slot: str | None) -> Path:
     return Path(config) / "stop_guard_state" / (project_slug(project) + slot_suffix(slot) + ".injected")
 
 
-def readable(text: str) -> str:
-    """Text with code, quoted lines and guard talk removed (they name phrases, they do not report or ask)."""
+def readable(text: str, guard_talk: bool = False) -> str:
+    """Text without code and quoted lines, nor, unless `guard_talk`, paragraphs on a guard: they name phrases, they do
+    not report."""
     text = FENCE.sub(" ", text)
-    text = "\n\n".join(p for p in PARAGRAPH.split(text) if not GUARD_TALK.search(p))
+    if not guard_talk:
+        text = "\n\n".join(p for p in PARAGRAPH.split(text) if not GUARD_TALK.search(p))
     text = INLINE.sub(" ", text)
     return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith(">"))
 
 
+def _own_words(text: str) -> str:
+    """What the reply itself says: a question on a guard is one like any other, a quoted one or a link's title is not."""
+    return _LINK.sub(" ", SPOKEN.sub(" ", readable(text, guard_talk=True)))
+
+
+def _has(line: str) -> str:
+    """Who has the item on this line by its first tag ("owner", "running" ...), "" for none or for running text."""
+    tag = _TAG.search(line)
+    return tag.group(1).lower() if tag and (_ITEM.match(line) or tag.group(1).lower() == "owner") else ""
+
+
+def _sentences(lines: Iterable[str]) -> list[str]:
+    """The sentences of the lines that may put something to the owner; not the "1." of a list."""
+    parts = (part.strip(" \t*_-") for line in lines if not _HEADING_OR_ROW.match(line) and _has(line) in ("", "owner")
+             for part in _SENTENCE_END.split(line))
+    return [part for part in parts if re.search(r"[^\W\d_]", part)]
+
+
+def _answered(question: str, then: str) -> bool:
+    """True if `then`, the sentence after a question, answers it."""
+    if not then or then.endswith("?") or _ADVICE.search(then):
+        return False
+    return bool(_YES_NO.match(then) or _ASKS_WHAT.match(question) and not _TO_OWNER.search(question))
+
+
+def closing_question(text: str) -> str:
+    """The first question on an `[owner]` line, or in the paragraph that closes the reply and not answered there, "" when
+    there is none. Where it stands tells, not its words: "Release it now? I recommend yes." has none of _TO_OWNER's."""
+    said = _own_words(text)
+    tagged = _sentences(line for line in said.splitlines() if _has(line) == "owner")
+    asked = [s for s in tagged if s.endswith("?")]
+    for part in (said, _CLOSING_SECTION.split(said)[0]):
+        paragraphs = [p for p in PARAGRAPH.split(part) if re.search(r"\w", p)]
+        closing = _sentences(paragraphs[-1].splitlines()) if paragraphs else []
+        asked += [s for s, then in zip(closing, [*closing[1:], ""]) if s.endswith("?") and not _answered(s, then)]
+    return asked[0] if asked else ""
+
+
 def question_to_owner(text: str) -> str:
     """The first sentence of a reply that puts something to the owner, "" when none does."""
-    found = ASKS_OWNER.search(SPOKEN.sub(" ", readable(text)))
-    return found.group(0).strip() if found else ""
+    sentences = _sentences(_own_words(text).splitlines())
+    by_words = next((s for s in sentences if s.endswith("?") and _TO_OWNER.search(s)), "")
+    wanted = _REPLY_WANTED.search(SPOKEN.sub(" ", readable(text)))         # what is said of a guard names such phrases
+    return by_words or (wanted.group(0) if wanted else closing_question(text))
 
 
 def _closing_text(row: dict) -> str:
