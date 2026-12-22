@@ -4819,6 +4819,8 @@ def run_proxy(cfg: Config, cwd: str, sdir: str, logpath: str, installed: Install
               taken: Optional[Handover] = None, starting: Optional[Callable[[Watcher], None]] = None) -> int:
     """Run the session until it ends: a new one, or the one `taken` hands over, whose terminal is raw already.
     `starting` is given the watcher just before it starts."""
+    # Before the launch: a row the session writes while we are still held up below is this run's, not an older one's.
+    launched_at = time.time()
     if taken is None:
         pid, master_fd = launch_session(cfg)
         old_attr = raw_terminal()
@@ -4834,6 +4836,8 @@ def run_proxy(cfg: Config, cwd: str, sdir: str, logpath: str, installed: Install
     try:
         logf = open_log(logpath, taken is not None)
         watcher = build_watcher(cfg, cwd, sdir, logf, master_fd, pid, taken)
+        if taken is None:
+            watcher.start_time = launched_at
         # One lock and one gate for everything that types into the session (see PromptGate).
         write_lock, gate = watcher.lock, watcher.gate
         if taken is not None:

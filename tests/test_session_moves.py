@@ -77,3 +77,23 @@ def test_a_worktree_without_a_resume_is_told_where_it_is_and_its_own_counts(move
     os.utime(repo / "RESUME.md", (1, 1))
     (tree / "RESUME.md").write_text("the worktree's own")
     assert watcher._confirmed() is False and watcher.folder.resume_name() == "RESUME.md"
+
+
+def test_a_row_written_before_the_watcher_was_built_is_the_sessions(tmp_path, monkeypatch):
+    """The child runs on while its launcher is held up: its first row was taken for an earlier session's, and one
+    that wrote no other was never nudged (a loaded Mac, 2026-12-22)."""
+    row, seen = tmp_path / "first.jsonl", []
+
+    def held_up():
+        while not row.exists():
+            time.sleep(0.01)
+        time.sleep(0.05)        # past the coarser clock that stamps files
+
+    monkeypatch.setenv("SHELL", "/bin/bash")
+    monkeypatch.setenv("CCAGE_AUTOCK_EXEC", f"touch '{row}'")
+    monkeypatch.setattr(AUTO, "raw_terminal", held_up)
+    cfg = AUTO.Config([])
+    cfg.takeover = False
+    AUTO.run_proxy(cfg, str(tmp_path), str(tmp_path), str(tmp_path / "log"), None,
+                   starting=lambda watcher: seen.append(watcher.folder.transcript(watcher.start_time)))
+    assert seen == [str(row)]

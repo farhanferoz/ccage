@@ -58,6 +58,14 @@ setup() {
     mkdir -p "$SDIR"
 }
 
+# A failed run's own log says what the watcher did; on a CI machine nothing else is left of it.
+teardown() {
+    if [ -z "${BATS_TEST_COMPLETED:-}" ] && [ -f "${CAGE:-}/ccage-autock.log" ]; then
+        echo "--- the watcher's log:"
+        cat "$CAGE/ccage-autock.log"
+    fi
+}
+
 # Write a transcript whose latest assistant turn sums to $1 input-side tokens,
 # for model $2 (default claude-opus-4-8).
 write_transcript() {

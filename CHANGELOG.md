@@ -4,6 +4,10 @@ All notable changes to ccage. Format follows [Keep a Changelog](https://keepacha
 
 ## [Unreleased]
 
+### Fixed
+
+- **`ccage-auto` counts a session from before its launch, not from after.** On a very busy machine the session could write its first line before the watcher's clock started. That line was then taken for an earlier session's, and nothing was done until the next one.
+
 ## [0.38.0] — 2026-12-22
 
 Minor: a new project starts with all of your own hooks, and with the settings you name.
