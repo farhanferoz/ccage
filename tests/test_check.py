@@ -119,13 +119,14 @@ AUTO = load_ccage_auto("ccage_auto_check")
 @pytest.mark.parametrize("rows, seen", [
     ([("assistant", 60, "Saved.\n\nCHECKPOINTED")], True),
     ([("assistant", 60, "Saved.\n\nCHECKPOINTED"), ("user", 59, "<task-notification>\n<summary>Stop hook feedback</summary>\n")], False),
+    ([("assistant", 60, "CHECKPOINTED"), ("queued", 59, "<task-notification>\n<summary>Stop hook feedback</summary>\n")], False),
     ([("assistant", 60, "CHECKPOINTED"), ("user", 59, "Stop hook feedback: no"), ("assistant", 20, SAID)], True),
     ([("assistant", 2, "Saved.\n\nCHECKPOINTED")], False),                       # the hook may still be reading it
 ])
 def test_a_refused_reply_is_no_confirmation(tmp_path, rows, seen):
     """ccage-auto cleared a session at its next look, 12 seconds on, whether or not its closing reply had been refused."""
     path = tmp_path / "s.jsonl"
-    path.write_text("".join(json.dumps({"type": kind, "timestamp": _stamp(ago), "message": {
+    path.write_text("".join(json.dumps({"type": "attachment", "attachment": {"type": "queued_command", "prompt": text}} if kind == "queued" else {"type": kind, "timestamp": _stamp(ago), "message": {
         "content": text if kind == "user" else [{"type": "text", "text": text}]}}) + "\n" for kind, ago, text in rows))
     watcher = AUTO.Watcher.__new__(AUTO.Watcher)
     watcher.nudge_path, watcher.nudge_offset = str(path), 0

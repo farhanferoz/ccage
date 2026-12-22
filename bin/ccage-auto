@@ -3263,7 +3263,10 @@ class Watcher:
             obj = _json_row(line)
             if obj is None:
                 continue
-            if obj.get("type") == "user" and HOOK_REFUSED.match(str((obj.get("message") or {}).get("content"))):
+            # A user row, or one queued into a turn something else had opened (204 of 1,715 refusals in six days).
+            queued = _ccage_typed.ccage_plan.queued_command(obj) if _ccage_typed else None
+            told = queued.get("prompt") if queued else (obj.get("message") or {}).get("content") if obj.get("type") == "user" else None
+            if HOOK_REFUSED.match(str(told)):
                 out.clear()
                 continue
             if obj.get("type") != "assistant":

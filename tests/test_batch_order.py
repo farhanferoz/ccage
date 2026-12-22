@@ -109,6 +109,16 @@ def test_a_batch_that_left_the_list_for_another_place(tmp_path):
     assert "batch 18 is in plan_rbc.md" in p.log() and "batch 11 is done in the history" in p.log()
 
 
+@pytest.mark.parametrize("line", ["- Batch 11, `622881b7`: rows out of the task file.", "- 2026-12-22 batch 11 (`622881b7`): rows out.", "- Batch 11 DONE: rows out."])
+def test_a_batch_noted_under_done_is_done(tmp_path, line):
+    """The heading says it, whatever the line says (tracecraft's way of writing it)."""
+    p = Project(tmp_path)
+    p.write(["## Done (do not redo)", line, "", "## Next", B12, B18], "HISTORY.md")
+    assert not p.refused([B12, B18])
+    p.write([B12])
+    assert "batch 18 was not finished and is gone" in p.stop()        # under "Next" it is not
+
+
 def test_a_long_line_is_not_another_batch(tmp_path):
     """Our lines run to 2,000 characters and share "owner", "December", "validation": each passed for each other."""
     more = " (owner, 22 December: \"the figure library and the note\"; the validation reads stored results, the edge check and the baselines first)"

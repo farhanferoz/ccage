@@ -252,6 +252,7 @@ Quote = Callable[[str, float], "tuple[bool, str]"]
 # To know a batch again under another name or in another file: of the words its line began with, how many stand near the
 # start of the other line. Anywhere in it was no test: lines of 2,000 characters hold each other's common words.
 SAME_WORDS, SAME_WITHIN, SAME_SHARE = 12, 24, 0.6
+_DONE_HEADING = re.compile(r"^#{1,6}\W+Done\b(?!\W+when\b)", re.IGNORECASE)
 _LONG_WORD = re.compile(r"[^\W\d_]{3,}")
 WAYS_OUT = ('Put a new batch at the end, and one that moved back where it stood. One that only waits may move down if its '
             'line says `waits for <job, date, person or batch>`. If the owner gave the place or dropped it, their words go '
@@ -269,9 +270,17 @@ def _same(old: str, new: str) -> bool:
 
 
 def _marked_done(name: str, histories: Iterable[str]) -> bool:
-    """True if a HISTORY or RESUME says on one line that the batch is over."""
-    said = re.compile(rf"\bbatch {re.escape(name)}\b[^.;]{{0,80}}(?<!not )\b(?:done|finished|closed|merged)\b", re.IGNORECASE)
-    return any(said.search(line) for text in histories for line in text.splitlines())
+    """True if a HISTORY or RESUME says the batch is over: by a word on the line that names it, or by the "Done" heading above it."""
+    named = re.compile(rf"\bbatch {re.escape(name)}\b", re.IGNORECASE)
+    said = re.compile(named.pattern + r"[^.;]{0,80}(?<!not )\b(?:done|finished|closed|merged)\b", re.IGNORECASE)
+    for text in histories:
+        done = 0                                # level of the "Done" heading this line is under, 0 for none
+        for line in text.splitlines():
+            if (heading := _HEADING.match(line)) and not 0 < done < len(heading[1]):
+                done = len(heading[1]) if _DONE_HEADING.match(line) else 0
+            elif (named if done else said).search(line):
+                return True
+    return False
 
 
 @dataclass
@@ -457,7 +466,7 @@ def order_refusal(order: Order) -> str:
     if not order.refused:
         return ""
     return ("The order of the plan's batches is the owner's, and this changes it:\n" + "\n".join(f"  {r}" for r in order.refused)
-            + "\nDO NOW: " + WAYS_OUT)
+            + "\nDO NOW: " + WAYS_OUT + " Then end your reply as before.")
 
 
 def _read(paths: list[str]) -> Iterable[tuple[str, str]]:
