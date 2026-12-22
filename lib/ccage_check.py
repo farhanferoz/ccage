@@ -247,6 +247,7 @@ def run(args: argparse.Namespace) -> str:
                             "", f"model {out['model']}, {out['wall_clock_s']:.0f} s, {out['usage']}", "", "## What it read", "", prompt])
     # Whatever fails, the owner is told and the checkpoint goes on: a session that cannot save loses its work.
     except (OSError, SystemExit, subprocess.SubprocessError, ValueError, LookupError, TypeError) as exc:
+        mark = "failed-" + mark              # not counted as a check: the next one reads what this one should have
         line, report = OPENING + NOT_RUN, f"{OPENING}{NOT_RUN}\n\n{type(exc).__name__}: {exc}"
         print(f"ccage_check: {type(exc).__name__}: {exc}", file=sys.stderr)
     if not args.dry:

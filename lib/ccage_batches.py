@@ -19,6 +19,7 @@ Standard library only.
 """
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import re
@@ -240,18 +241,23 @@ def record_batch(state_dir: str, session_id: str, pile: Pile) -> None:
 # --------------------------------------------------------------------------------------------- THE ORDER IS FIXED
 # Whether a line holds the owner's words, typed after an epoch time (ccage_typed.OwnerWords.quote): (it does, what it holds).
 Quote = Callable[[str, float], "tuple[bool, str]"]
-SAME_WORDS = 12                           # of a line's start, to know a batch again under another name or in another file
+# To know a batch again under another name or in another file: of the words its line began with, how many stand near the
+# start of the other line. Anywhere in it was no test: lines of 2,000 characters hold each other's common words.
+SAME_WORDS, SAME_WITHIN, SAME_SHARE = 12, 24, 0.6
 _LONG_WORD = re.compile(r"[^\W\d_]{3,}")
 WAYS_OUT = ('Put a new batch at the end, and one that moved back where it stood. One that only waits may move down if its '
             'line says `waits for <job, date, person or batch>`. If the owner gave the place or dropped it, their words go '
             'on its line: owner: "<what they typed>", and for a short answer , to "<the question it answered>?".')
 
 
+def _title_words(line: str, count: int) -> list[str]:
+    return [w.casefold() for w in _LONG_WORD.findall(BATCH_LINE.sub("", line))][:count]
+
+
 def _same(old: str, new: str) -> bool:
-    """True if `new` is the line `old` in other surroundings: it holds at least half of the words `old` begins with."""
-    began = [w.casefold() for w in _LONG_WORD.findall(old.split(" ", 3)[-1])][:SAME_WORDS]
-    there = {w.casefold() for w in _LONG_WORD.findall(new)}
-    return bool(began) and 2 * sum(w in there for w in began) >= len(began)
+    """True if `new` is the line `old` under another name or in another file."""
+    began, there = _title_words(old, SAME_WORDS), set(_title_words(new, SAME_WITHIN))
+    return bool(began) and sum(w in there for w in began) >= SAME_SHARE * len(began)
 
 
 def _marked_done(name: str, histories: Iterable[str]) -> bool:
@@ -269,6 +275,10 @@ class Order:
     refused: list[str] = field(default_factory=list)
     passed: list[str] = field(default_factory=list)
     changes: list[dict] = field(default_factory=list)       # for the check at a checkpoint: lines before and after
+    _read: dict[str, dict] = field(init=False)              # the files as they were read
+
+    def __post_init__(self) -> None:
+        self._read = dict(self.files)
 
     @classmethod
     def load(cls, store: Path, now: float | None = None) -> Order:
@@ -279,16 +289,22 @@ class Order:
         return cls(store, files if isinstance(files, dict) else {}, time.time() if now is None else now)
 
     def save(self) -> None:
-        """Whole or not at all: another slot may read it now. Raises OSError."""
-        if self.files == Order.load(self.store).files:
+        """Writes what this stop changed into the store as it is now: another slot may have written since the reading.
+        Whole or not at all. Raises OSError."""
+        changed = {p: known for p, known in self.files.items() if known != self._read.get(p)}
+        gone = self._read.keys() - self.files.keys()
+        if not changed and not gone:
             return
         self.store.parent.mkdir(parents=True, exist_ok=True)
-        part = self.store.with_suffix(f".{os.getpid()}.part")
-        part.write_text(json.dumps({"files": self.files}, indent=1), encoding="utf-8")
-        os.replace(part, self.store)
-        if self.changes:
-            with self.store.with_suffix(".changes.jsonl").open("a", encoding="utf-8") as fh:
-                fh.writelines(json.dumps({"at": self.now, **change}) + "\n" for change in self.changes)
+        with self.store.with_suffix(".lock").open("w") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            files = {p: known for p, known in Order.load(self.store).files.items() if p not in gone} | changed
+            part = self.store.with_suffix(f".{os.getpid()}.part")
+            part.write_text(json.dumps({"files": files}, indent=1), encoding="utf-8")
+            os.replace(part, self.store)
+            if self.changes:
+                with self.store.with_suffix(".changes.jsonl").open("a", encoding="utf-8") as fh:
+                    fh.writelines(json.dumps({"at": self.now, **change}) + "\n" for change in self.changes)
 
 
 def _by_name(pile: Pile | None) -> dict[str, Batch]:
@@ -383,7 +399,7 @@ def _changes(old: dict[str, str], batches: dict[str, Batch], went_on: Callable[[
 
     is_now = {name: name for name in old if name in batches}             # an old batch's name in the list as it is
     for name in [n for n in old if n not in batches]:
-        renamed = next((n for n, b in batches.items() if n not in old and n not in is_now.values() and _same(old[name], b.text)), "")
+        renamed = next((n for n, b in batches.items() if n not in old and n not in is_now.values() and not b.finished and _same(old[name], b.text)), "")
         if renamed:
             is_now[name] = renamed
             notes.append(f"batch {name} is now {renamed}")

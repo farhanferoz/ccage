@@ -1422,24 +1422,21 @@ FINAL_MARKER = ".ccage-session-done" + SLOT_SUFFIX
 # AN INDEPENDENT CHECK AT EACH CHECKPOINT (owner, 22 Dec 2026, "Every session gets an independent check at each
 # checkpoint"): its line for the owner stands in the closing reply, as printed. The checkpoint skill's last step makes it;
 # asked for here once, where the reply came without it. A second stop goes through: a session that cannot check still saves.
+CHECK_ASKED = os.path.join(state_dir, session_id + ".checkasked")       # written where the refusal is given, below
+
+
 def check_refusal():
     if not (_saved and ccage_check):
         return ""
     missing = ccage_check.line_missing(pathlib.Path(config), session_id, last_msg)
-    asked_file = os.path.join(state_dir, session_id + ".checkasked")
     try:
-        asked_before = time.time() - os.path.getmtime(asked_file) <= CHECKPOINT_WINDOW_S
+        asked_before = time.time() - os.path.getmtime(CHECK_ASKED) <= CHECKPOINT_WINDOW_S
     except OSError:
         asked_before = False
     append_log("%s %s CHECK-LINE %s%s" % (time.strftime("%Y-%m-%dT%H:%M:%S"), MODE.upper(), missing or "carried",
                                           " (asked before, let through)" if missing and asked_before else ""))
     if not missing or asked_before:
         return ""
-    try:
-        os.makedirs(state_dir, exist_ok=True)
-        open(asked_file, "w").close()
-    except OSError:
-        return ""           # it could not be remembered, so it would be asked for ever
     return ("This closing reply lacks the independent check of the session: %s.\nDO NOW: run `bash "
             "\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/checkpoint/checkpoint-init.sh\" check` (up to 90 s), copy the line it prints "
             "into the reply word for word, and end as before." % missing)
@@ -1867,6 +1864,11 @@ if ORDER:                                   # before anything else: what comes n
     kind, reason = "ORDER", ORDER
 elif CHECK and (HANDED_OVER or reason is None):
     kind, reason = "CHECK_LINE", CHECK
+    try:
+        os.makedirs(state_dir, exist_ok=True)
+        open(CHECK_ASKED, "w").close()
+    except OSError:                         # it could not be remembered, so it would be asked for ever
+        reason = None
 
 if reason is None and not asked:
     _n, _branch = unpushed_vs_ci()

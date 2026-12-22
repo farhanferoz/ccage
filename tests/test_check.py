@@ -34,6 +34,18 @@ def test_a_checkpoint_without_its_check_is_sent_back_once(tmp_path):
     assert c.stop("Saved.\n\nCHECKPOINTED") == "" and "asked before, let through" in Path(c.log).read_text()
 
 
+def test_a_check_hidden_by_another_refusal_is_still_asked_for(tmp_path):
+    plan = ["- Batch 1, the loader and its cache.", "- Batch 2, the pictures of the page."]
+    c = new_cage(tmp_path, plan="\n".join(plan))
+    c.tool_call()
+    c.stop("Working.")
+    c.append({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Edit", "input": {"file_path": "plan.md"}}]}})
+    Path(c.project, "plan.md").write_text("\n".join(plan[::-1]))
+    assert "The order of the plan" in c.stop("Saved.\n\nCHECKPOINTED")
+    Path(c.project, "plan.md").write_text("\n".join(plan))
+    assert "lacks the independent check" in c.stop("Saved.\n\nCHECKPOINTED")
+
+
 @pytest.mark.parametrize("reply, ago, held", [
     (SAID, 5, ""),
     (SAID.replace("It built", "It nicely built"), 5, "does not carry the check's line as it was printed"),    # softened
@@ -96,8 +108,9 @@ def test_without_a_model_the_checkpoint_goes_on(tmp_path):
     done = subprocess.run(["bash", str(ROOT / "plugin/skills/checkpoint/checkpoint-init.sh"), "check"], env=env, cwd=c.project, capture_output=True, text=True)
     assert done.returncode == 0 and done.stdout.strip() == check.OPENING + check.NOT_RUN
     assert c.stop(f"Saved.\n\n{done.stdout}\nCHECKPOINTED") == ""
-    kept = list(Path(c.tmp, ".local/state/ccage/checks").glob("*/main-*.md"))
+    kept = list(Path(c.tmp, ".local/state/ccage/checks").glob("*/failed-main-*.md"))
     assert len(kept) == 1 and "agentcall is not importable" in kept[0].read_text()
+    assert time.time() - check._since(kept[0].parent, "main", Path(c.transcript)) > 3600       # the next one reads that stretch
 
 
 AUTO = load_ccage_auto("ccage_auto_check")

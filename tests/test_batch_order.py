@@ -11,6 +11,8 @@ from pathlib import Path
 import pytest
 from test_stop_guard_state import new_cage
 
+from lib.ccage_batches import Order, check_order
+
 SAVED = "Saved.\n\nCHECKPOINTED"
 B12 = "- Batch 12, the figure library: the architecture part first, then the curves. Validation: a newcomer reads each."
 B18 = "- Batch 18, the note passes the owner's questions before they see it. Validation: issue 47 as posted fails."
@@ -107,6 +109,17 @@ def test_a_batch_that_left_the_list_for_another_place(tmp_path):
     assert "batch 18 is in plan_rbc.md" in p.log() and "batch 11 is done in the history" in p.log()
 
 
+def test_a_long_line_is_not_another_batch(tmp_path):
+    """Our lines run to 2,000 characters and share "owner", "December", "validation": each passed for each other."""
+    more = " (owner, 22 December: \"the figure library and the note\"; the validation reads stored results, the edge check and the baselines first)"
+    p = Project(tmp_path)
+    p.write([line + more for line in PLAN])
+    p.stop()
+    assert "batch 12 was not finished and is gone" in p.refused([line + more for line in [B18, B11]])
+    dropped = "- Batch 9 DROPPED, the figure library: the architecture part first, then the curves." + more
+    assert "batch 12 was not finished and is gone" in p.refused([dropped, B18 + more, B11 + more])      # renamed to no finished one
+
+
 def test_a_new_plan_does_not_walk_round_the_order(tmp_path):
     p = Project(tmp_path)
     resume = Path(p.c.project, "RESUME.md")
@@ -127,6 +140,15 @@ def test_a_change_of_another_session_is_not_asked_here(tmp_path):
     assert "The order" not in p.stop() and "changed by another session" in p.log()
     p.write([B18, B12, B11])                                         # the session that names it is asked
     assert "The order" in p.stop()
+
+
+def test_two_slots_that_stop_at_once_keep_each_others_plans(tmp_path):
+    store = tmp_path / "order/p.json"
+    first, second = Order.load(store), Order.load(store)
+    for order, name in ((first, "a.md"), (second, "b.md")):
+        check_order(order, [(str(tmp_path / name), B12)], [], [], lambda *_: (False, ""), lambda _: True)
+        order.save()
+    assert sorted(Path(p).name for p in Order.load(store).files) == ["a.md", "b.md"]
 
 
 def test_a_store_nobody_can_write_holds_nobody(tmp_path):
