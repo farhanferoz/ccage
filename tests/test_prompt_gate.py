@@ -653,6 +653,12 @@ def _record(rig, pid):
     rig.w.pid = 2 ** 29                                      # our own child, not above that process
 
 
+def _plugin_row(rig, text):
+    with rig.transcript.open("a") as fh:
+        fh.write(json.dumps({"type": "user", "origin": {"kind": "plugin", "name": "effort-rules"},
+                             "message": {"role": "user", "content": text}}) + "\n")
+
+
 DONE = "RESUME updated \u2014 safe to /clear.\n\nCHECKPOINTED"
 
 
@@ -668,6 +674,12 @@ DONE = "RESUME updated \u2014 safe to /clear.\n\nCHECKPOINTED"
         setattr(r.w, "own_clears", [time.time() - 600]), setattr(r.w, "own_next", "### Next\n- item 9"))),
     (False, "the owner wrote after it", lambda r: r.transcript.open("a").write(
         '{"type": "user", "message": {"content": "one more thing"}}\n')),
+    (True, "a plugin set the effort level once the turn was over", lambda r: [_plugin_row(r, text) for text in (
+        "<local-command-caveat>The command below was run directly", "<command-name>/effort</command-name>",
+        "<local-command-stdout>Set effort level to medium</local-command-stdout>")]),
+    (False, "a row of a shape not seen so far came after it", lambda r: r.transcript.open("a").write(
+        '{"type": "user", "origin": "plugin", "message": "<command-name>/effort</command-name>"}\n')),
+    (False, "a plugin sent it a message", lambda r: _plugin_row(r, "Go on with item 4.")),
     (False, "a message is waiting to be taken up", lambda r: r.transcript.open("a").write(
         '{"type": "attachment", "attachment": {"type": "queued_command", "prompt": "x"}}\n')),
     (False, "the token is only talked about", lambda r: _reply(r, "It prints CHECKPOINTED and stops.")),

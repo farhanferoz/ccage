@@ -469,15 +469,26 @@ def next_steps(resume: Path) -> str:
     return found.group(0).strip() if found else ""
 
 
+def _is_plugin_command(row: dict) -> bool:
+    """True for the rows of a slash command a plugin ran: `/effort`, which effort-rules runs once a turn is over."""
+    origin, message = row.get("origin"), row.get("message")
+    if not isinstance(origin, dict) or origin.get("kind") != "plugin" or not isinstance(message, dict):
+        return False
+    return str(message.get("content")).lstrip().startswith(("<command-name>", "<local-command-"))
+
+
 def ended_on(transcript: Path, token: str) -> float | None:
     """Epoch time of the transcript's last reply if it says the session checkpointed (says_checkpointed) and nothing
-    has followed it: no message, no refusal by a hook, no command. None otherwise. Raises OSError."""
+    has followed it: no message, no refusal by a hook, no command but a plugin's. (Those hid 14 checkpoints in four
+    days, each left waiting.) None otherwise. Raises OSError."""
     for raw in _lines_reversed(transcript, READ_CHUNK_BYTES):
         try:
             row = json.loads(raw)
         except ValueError:
             continue
         if not isinstance(row, dict):
+            continue
+        if row.get("type") == "user" and _is_plugin_command(row):
             continue
         if row.get("type") == "user" or ccage_plan.queued_command(row) is not None:
             return None

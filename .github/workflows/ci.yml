@@ -106,3 +106,13 @@ jobs:
           "$RUNNER_TEMP/pytest-venv/bin/pip" install --quiet pytest
           "$RUNNER_TEMP/pytest-venv/bin/python" -m pytest tests/ -q -p no:cacheprovider
         shell: bash
+
+      # On a Mac only what replaces a live process and its terminal there, which reading the code
+      # cannot settle: a fault in it ends the user's session. On the zsh leg, as that one is short.
+      - name: pytest, a session goes on under a new version
+        if: matrix.os == 'macos-latest' && matrix.shell == 'zsh'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/pytest-venv"
+          "$RUNNER_TEMP/pytest-venv/bin/pip" install --quiet pytest
+          "$RUNNER_TEMP/pytest-venv/bin/python" -m pytest tests/test_takeover.py -q -p no:cacheprovider
+        shell: bash

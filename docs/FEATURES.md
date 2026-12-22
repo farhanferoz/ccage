@@ -699,6 +699,35 @@ The two coexist without interfering. The supervisor's quiet window (300 s by def
 
 ---
 
+## A running `ccage-auto` goes on under a new version (`CCAGE_AUTOCK_TAKEOVER`) [shipped]
+
+`install.sh` reaches the sessions that are already open. Each `ccage-auto` started from version 0.37.0 on looks, once a poll, whether an install has finished, and then replaces itself by the new version while the session runs on: Claude Code, its conversation, a running turn and a half-typed line are untouched, and nothing is drawn on the screen. A session started by an older version has to be closed and opened once.
+
+How it goes:
+
+1. `install.sh` writes `<prefix>/share/ccage/installed` as its last file. A `ccage-auto` that sees it change compares the installed `ccage-auto` and the libraries it uses with those it started from. No difference, nothing to do.
+2. It first runs the new version on the side, for about a second, with the same launch line and the state of your session, on a stand-in session in a temporary folder. A version that fails there is refused: it would have ended your session with it.
+3. It hands over at a point where it has typed nothing halfway: never between a `/clear` and the resume prompt, nor while the session is being closed. The process is replaced in place (`exec`), so its pid, the session under it and the open terminal stay. What you type in that moment (well under a second) waits in the terminal and arrives in order.
+4. The new version takes up where the old one stood: a nudge already typed, the count of keep-warm pings, a question waited on, your unsent draft. It reads the launch flags, the environment and `.ccage-autock.conf` again, so changed defaults apply.
+
+What it does not change: the hooks and settings the session was launched with (the per-run `--settings` file and the environment of the Claude Code process). The hooks themselves are files `install.sh` replaces, so their new text is used from the next call on.
+
+A `ccage-auto` run from a checkout never takes anything over: a checkout has no such file, so your edits do not reach your open sessions.
+
+### Config
+
+| Var | Default | Effect |
+|---|---|---|
+| `CCAGE_AUTOCK_TAKEOVER` | on | `0`, `false`, `off` or `no` at launch keeps the session on the version it was started with. |
+| `CCAGE_AUTOCK_TAKEOVER_REHEARSAL_S` | `30` | Longest wait (s) for that trial run. |
+| `CCAGE_AUTOCK_TAKEOVER_WAIT_S` | `10` | Longest wait (s) for a terminal that takes no output, or for the subagent watcher to end its round; the hand-over is then tried again at the next poll. |
+
+### Observability
+
+`<cage>/ccage-autock.log` has `TAKEOVER: a new version is installed; handing the session to it` from the old version and `TAKEOVER done: …` from the new one. `TAKEOVER refused: <why>` means the session stays with the version it runs until the next install or a restart; `TAKEOVER put off: <why>` that it is asked again at every poll. `WATCHER FAILED` with a traceback means that `ccage-auto` met an error of its own: the session goes on, but nothing checkpoints, clears or wakes it until the next install.
+
+---
+
 ## `/keepwarm` — bounded cache keep-warm loop [shipped — Phase 8]
 
 Skill at `plugin/skills/keepwarm/` (installed to the master skills dir; reaches every
@@ -980,7 +1009,7 @@ Every duration, window, cap and count the tools use is a variable with today's v
 | `CCAGE_AUTOCK_KEEPWARM_OWN_TURN_S` | `120.0` | Seconds after a keep-warm ping within which transcript growth is the ping's own turn. |
 | `CCAGE_AUTOCK_INJECTION_TOLERANCE_S` | `30` | Seconds within which a typed turn is attributed to ccage-auto's own injection rather than the user. Read by `ccage-auto` and by `stop_continuation_guard.sh`, so the two cannot drift. |
 | `CCAGE_AUTOCK_SUP_WAIT_MAX_S` | `86400.0` | Ceiling (s) on any declared wait the supervisor honours, whatever ttl the spec asked for. |
-| `CCAGE_AUTOCK_OWN_CLEARS_PER_HOUR` | `6` | How often in an hour a checkpoint the session made by itself (no reminder from `ccage-auto`) is cleared and resumed; `0` = never. It counts when the last reply ends on the sentinel alone, nothing has followed it, `RESUME.md` was written within `CCAGE_STOPGUARD_CHECKPOINT_WINDOW_S` of it, and the conversation runs in this `ccage-auto`, not in another session of the same folder. |
+| `CCAGE_AUTOCK_OWN_CLEARS_PER_HOUR` | `6` | How often in an hour a checkpoint the session made by itself (no reminder from `ccage-auto`) is cleared and resumed; `0` = never. It counts when the last reply ends on the sentinel alone, nothing has followed it (a command a plugin ran, such as the `/effort` of `effort-rules`, does not count), `RESUME.md` was written within `CCAGE_STOPGUARD_CHECKPOINT_WINDOW_S` of it, and the conversation runs in this `ccage-auto`, not in another session of the same folder. |
 | `CCAGE_AUTOCK_OWN_CHECKPOINT_QUIET_S` | `20.0` | Quiet (s) after that reply before the clear: a Stop hook may still refuse it. |
 | `CCAGE_AUTOCK_ENTER_AGAIN_S` | `15.0` | Seconds after which a line `ccage-auto` typed, and the conversation has not received, gets its Enter again (a space first; three times at most). Not for a slash command other than `/clear`, not while a tool call has no result, nor when the prompt box may hold your own text. |
 | `CCAGE_AUTOCK_SUP_PIDLESS_GRACE_S` | `5.0` | Seconds a freshly armed watcher spec may carry no pid before it stops counting as a declaration. |

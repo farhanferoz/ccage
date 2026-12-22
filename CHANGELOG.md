@@ -4,12 +4,23 @@ All notable changes to ccage. Format follows [Keep a Changelog](https://keepacha
 
 ## [Unreleased]
 
+## [0.37.0] — 2026-12-22
+
+Minor: an update reaches the sessions that are already open.
+
+### Added
+
+- **A running `ccage-auto` goes on under a newly installed version.** Until now a fix reached only the sessions started after it, and a session stays open for days. Once `install.sh` has finished, each running `ccage-auto` now replaces itself in place: the Claude Code process, its conversation, a running turn and a half-typed line stay as they are, and the new version takes up where the old one stood. It first tries the new version on a stand-in session with the state of your own, and keeps the one it has if that fails. Sessions started by 0.36.1 or earlier need one last restart. `CCAGE_AUTOCK_TAKEOVER=0` turns it off. `docs/FEATURES.md` has the details.
+
 ### Changed
 
 - **The whole test suite runs in about a minute and a half** (`tests/ci-local.sh`, 20 CPUs, GNU parallel installed). Its steps now run side by side, with the Python tests over four processes, and the summary gives the time of each step and the number of tests that ran.
 
 ### Fixed
 
+- **A session that checkpointed by itself is cleared also when the effort level is set after it.** The `effort-rules` plugin sets the level once a turn is over, and `ccage-auto` took that command for something that had followed the checkpoint. The session then waited, 14 times in four days, until something else woke it. A command a plugin runs no longer counts.
+- **`install.sh` replaces each file in one step.** It used to write over the file in place, so whatever read it at that moment, a hook or a starting `ccage-auto`, could get half of it. A symlinked file stays a symlink.
+- **An error inside `ccage-auto`'s watcher is written to its log.** It ended the watcher without a word in the log, and nothing checkpointed, cleared or woke the session from then on.
 - **Tests that wait for a line in `ccage-auto`'s log no longer fail on a busy machine.** They end as soon as the line appears, so their time limit is only a backstop; it is now at least 90 seconds. Two of them took 9.7 and 10.0 of their 10 seconds.
 
 ## [0.36.1] — 2026-12-22

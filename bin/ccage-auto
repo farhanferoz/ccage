@@ -97,6 +97,8 @@
 #   CCAGE_AUTOCK_DRAFT_QUIET_S, _STASH_KINDS, _STASH_SETTLE_S, _HOLD_ALERT_S,
 #     _HOLD_STALE_POLLS (the prompt gate: when an injected turn may go ahead over
 #     the user's unsent text, and when a hold counts as stuck; docs/FEATURES.md).
+#   CCAGE_AUTOCK_TAKEOVER (0 = stay with the version this was launched with; by
+#     default a running ccage-auto goes on under a newly installed one).
 #   CCAGE_SLOT is honoured for RESUME naming.
 #   The remaining timings, windows and caps (CCAGE_AUTOCK_KEY_DELAY, _EXIT_GRACE,
 #     _HARD_MARGIN, _TAIL_MAX_BYTES, ...) are listed in docs/FEATURES.md.
@@ -148,6 +150,8 @@ import enum
 import errno
 import fcntl
 import glob
+import hashlib
+import io
 import json
 import math
 import os
@@ -162,9 +166,10 @@ import tempfile
 import termios
 import threading
 import time
+import traceback
 import tty
 from pathlib import Path
-from typing import ClassVar, Optional
+from typing import Callable, ClassVar, Optional, TextIO
 
 
 # ----------------------------------------------------------------------------
@@ -214,6 +219,8 @@ def _load_typed():
 
 
 _ccage_typed = _load_typed()
+
+SCRIPT = os.path.realpath(__file__)
 
 # ----------------------------------------------------------------------------
 # Configuration
@@ -463,6 +470,23 @@ INIT_PAINT_SETTLE = _num(os.environ.get("CCAGE_AUTOCK_INIT_PAINT_SETTLE"), 1.0)
 # ANSI-stripped bytes kept for matching.
 SCAN_WINDOW_S = _num(os.environ.get("CCAGE_AUTOCK_SCAN_WINDOW_S"), 60)
 SCAN_BUF_BYTES = int(_num(os.environ.get("CCAGE_AUTOCK_SCAN_BUF_BYTES"), 4096))
+# Taking over a new version in place (class Takeover). The rehearsal is a short run of the new version,
+# about a second when idle; the wait is for the main thread, which a terminal that takes no output can hold up.
+TAKEOVER_REHEARSAL_S = _num(os.environ.get("CCAGE_AUTOCK_TAKEOVER_REHEARSAL_S"), 30.0)
+TAKEOVER_WAIT_S = _num(os.environ.get("CCAGE_AUTOCK_TAKEOVER_WAIT_S"), 10.0)
+# fact: what one version hands the next through the environment of the exec, and the shape of it. Raise the
+# format when a field changes its meaning: the two then refuse each other, and the session keeps the older.
+HANDOVER_ENV = "CCAGE_AUTOCK_HANDOVER"
+HANDOVER_REHEARSAL_ENV = "CCAGE_AUTOCK_HANDOVER_REHEARSAL"
+HANDOVER_FORMAT = 1
+HANDOVER_OK = "ready to take over"
+# The rehearsal ends once the watcher has polled this often, at this gap (s): the second poll meets what the first
+# one left. Counted, not timed: on a busy machine a fixed time was over before the first (review, 2026-12-22).
+REHEARSAL_POLLS = 2
+REHEARSAL_POLL_S = 0.05
+# fact: install.sh writes this file last, so a change of it says that every file of the version is in place.
+# A checkout has none: a session run from one never changes under its developer's edits.
+INSTALL_STAMP = os.path.join(os.path.dirname(SCRIPT), "..", "share", "ccage", "installed")
 # The TUI lays words out with cursor-move escapes rather than spaces, so once the
 # escapes are stripped the screen text has NO spaces in it at all. Screen matching
 # therefore compares whitespace-free forms on both sides.
@@ -639,6 +663,8 @@ class Config:
         # CLI too old to know --no-chrome, which would otherwise exit at launch).
         self.chrome = _truthy(os.environ.get("CCAGE_AUTOCK_CHROME"), False)
         self.exit_on_done = _truthy(os.environ.get("CCAGE_AUTOCK_EXIT_ON_DONE"), True)
+        # Go on under a newly installed ccage-auto without a restart. See Takeover.
+        self.takeover = _truthy(os.environ.get("CCAGE_AUTOCK_TAKEOVER"), True)
         # How long the transcript must stay quiet before the done-marker close
         # types /exit. The close leads with an ESC, which interrupts a running
         # turn, and the marker is written PART-WAY through one (`--final --tidy`
@@ -1956,6 +1982,23 @@ class PromptGate:
             if self.stash:
                 self.draft, self.stash = True, False
 
+    def handed_over(self) -> dict:
+        """What the box may hold, and what waits for it, for the version that takes over."""
+        return {"draft": self.draft, "stash": self.stash, "user_at": self.user_at,
+                "enter_at": self.enter_at, "last": self._last.decode("latin-1"),
+                "held": [dataclasses.asdict(h) for h in list(self._held.values())]}
+
+    def take_up(self, state: dict) -> None:
+        """Go on from what the previous version knew of the box."""
+        self.draft, self.stash = state["draft"], state["stash"]
+        self.user_at, self.enter_at = state["user_at"], state["enter_at"]
+        self._last = state["last"].encode("latin-1")
+        for held in state["held"]:
+            with contextlib.suppress(ValueError, TypeError):      # a kind this version no longer has
+                kind = Inject(held["kind"])
+                self._held[kind] = Held(**{**held, "kind": kind, "reason": HoldReason(held["reason"])})
+        self._signature = ()      # its hold file may still lie there: the next tick renews or removes it
+
     def _verdict(self, kind, ready, now):
         """(Verdict, reason) for `kind` now; no side effects."""
         if not self.draft:
@@ -2112,9 +2155,20 @@ class Watcher:
     # who the gate hears when a nudge of each kind is asked for
     _NUDGE_INJECT: ClassVar[dict] = {SOFT: Inject.SOFT_NUDGE, HARD: Inject.HARD_NUDGE, STALL: Inject.STALL_NUDGE}
 
+    # What the version that takes over builds again: what belongs to one process, and what is read anew from the
+    # launch line and the control file. Every other field is handed over (tests/test_takeover.py), so it must be
+    # plain data.
+    _REBUILT: ClassVar[frozenset] = frozenset((
+        "cfg", "fd", "lock", "cwd", "sdir", "config_root", "folder", "log", "pid", "child_status", "gate",
+        "tui_ready", "takeover", "stop", "polls", "failed", "done_seen_at", "base_soft", "base_hard", "base_hard_explicit",
+        "paused", "keepwarm", "conf_mtime", "kw_turns", "kw_tier"))
+
     def __init__(self, cfg, master_fd, write_lock, cwd, sdir, logf, pid: Optional[int] = None,
                  gate=None):
         self.cfg = cfg
+        self.polls = 0            # polls begun; with `failed`, what the error was that ended them, for rehearse
+        self.failed = ""
+        self.takeover = None      # run_proxy's Takeover; None where nothing can be taken over (a test)
         self.fd = master_fd
         self.lock = write_lock
         self.cwd = cwd
@@ -2230,6 +2284,24 @@ class Watcher:
             self.log.flush()
         except Exception:
             pass
+
+    def handed_over(self) -> dict:
+        """This watcher's place in its work, as plain data, for the version that takes over."""
+        state = {name: value for name, value in vars(self).items() if name not in self._REBUILT}
+        return {**state, "tui_ready": self.tui_ready.is_set(), "kw_skip_logged": sorted(self.kw_skip_logged),
+                "own_transcripts": sorted(str(p) for p in self.own_transcripts)}
+
+    def take_up(self, state: dict) -> None:
+        """Go on from where the previous version stood. A field it did not have keeps its starting value,
+        one this version no longer has is dropped."""
+        for name in vars(self).keys() - self._REBUILT:
+            setattr(self, name, state.get(name, getattr(self, name)))
+        self.kw_skip_logged = set(self.kw_skip_logged)
+        self.own_transcripts = {Path(p) for p in self.own_transcripts}
+        if self.state not in (self.NUDGED, self.COOLDOWN):
+            self.state = self.NORMAL
+        if state["tui_ready"]:
+            self.tui_ready.set()
 
     def _write(self, data):
         """Write to the pty master, tolerating the child having exited.
@@ -3865,6 +3937,19 @@ class Watcher:
         except OSError:
             return DONE_CLOSE_CEILING
 
+    def watch(self) -> None:
+        """The watcher's thread. Should `run` fail, the session goes on unwatched: say so, and still take the next
+        version that is installed, which may be the one that mends it."""
+        try:
+            self.run()
+        except Exception as exc:
+            self.failed = repr(exc)
+            self._log("WATCHER FAILED, nothing watches this session: %s\n%s" % (self.failed, traceback.format_exc()))
+            while not self.stop:
+                time.sleep(self.cfg.poll)
+                if self.takeover is not None:
+                    self.takeover.offer()
+
     def run(self):
         cfg = self.cfg
         self._log("watcher start: soft=%.0f%% hard=%.0f%% poll=%.0fs%s"
@@ -3900,6 +3985,7 @@ class Watcher:
         prompt_late = False
         while not self.stop:
             time.sleep(cfg.poll)
+            self.polls += 1
             if not prompt_late and not self.tui_ready.is_set() \
                and time.time() - self.start_time > cfg.init_delay:
                 prompt_late = True
@@ -4033,6 +4119,12 @@ class Watcher:
                     self.state = self.NORMAL
                     self.sup_driving = False
                 continue
+
+            # Here nothing of ours is half done: a clear in flight and a session that is
+            # closing never get this far, and where any other cycle stands is handed over.
+            # Not while the start-up screens are still being looked for (run_proxy).
+            if self.takeover is not None and time.time() - self.start_time > SCAN_WINDOW_S:
+                self.takeover.offer()
 
             # After the CLEARING branch (never ping into a clear) and before the
             # pause check: pause governs checkpoints, and the tick logs its own
@@ -4304,6 +4396,7 @@ class SubagentWatcher:
         self.pid = pid
         self.folder = SessionFolder(cwd, sdir, pid)
         self._injected_this_tick = False   # rate-limit: one injection per poll
+        self.tick_lock = threading.Lock()  # held through a tick, and by a Takeover: never one inside the other
         self.stop = False
         self.start_time = time.time()
         self.cfg = _ccb_types.CCBConfig.from_env()
@@ -4402,7 +4495,8 @@ class SubagentWatcher:
                 self.stop = True
                 break
             try:
-                self._tick()
+                with self.tick_lock:
+                    self._tick()
             except Exception as e:
                 # The breaker must never take down the session it guards.
                 self._log("tick error (ignored): %r" % e)
@@ -4439,6 +4533,226 @@ class SubagentWatcher:
 
 
 # ----------------------------------------------------------------------------
+# Taking over a newly installed version, the session running on
+# ----------------------------------------------------------------------------
+
+@dataclasses.dataclass(frozen=True)
+class Handover:
+    """A running session, as one ccage-auto hands it to the next."""
+    child: int                 # pid of the pty child; it stays our child, as the pid stays ours
+    master_fd: int
+    terminal: Optional[list]   # the user's terminal settings before raw mode, to restore at the end
+    cwd: str
+    home: str                  # the session's folder when it was launched
+    log: str
+    watcher: dict              # Watcher.handed_over
+    gate: dict                 # PromptGate.handed_over
+    format: int = HANDOVER_FORMAT
+
+    def dump(self) -> str:
+        return json.dumps(dataclasses.asdict(self))
+
+    @classmethod
+    def load(cls, text: str) -> "Handover":
+        given = json.loads(text)
+        if given.get("format") != HANDOVER_FORMAT:
+            raise ValueError("handover format %s, this version reads %d" % (given.get("format"), HANDOVER_FORMAT))
+        return cls(**{field.name: given[field.name] for field in dataclasses.fields(cls)})
+
+
+def _code_checksum() -> str:
+    """One checksum of the ccage-auto on disk and the libraries this one loaded. A library that is gone counts too:
+    the new version may do without it."""
+    libraries = sorted(m.__file__ for name, m in list(sys.modules.items())
+                       if name.startswith("lib.") and getattr(m, "__file__", None))
+    whole = hashlib.sha256()
+    for path in [SCRIPT, *libraries]:
+        with contextlib.suppress(OSError):
+            whole.update(Path(path).read_bytes())
+        whole.update(b"\0")
+    return whole.hexdigest()
+
+
+class Installed:
+    """Whether another version than the running one has been installed since this process started."""
+
+    def __init__(self) -> None:
+        self.running = _code_checksum()
+        self._stamp = self._look_at_stamp()
+        self.new = ""              # checksum of the other version, "" when there is none to take over
+
+    @staticmethod
+    def _look_at_stamp() -> Optional[tuple]:
+        try:
+            st = os.stat(INSTALL_STAMP)
+        except OSError:
+            return None
+        return st.st_mtime_ns, st.st_ino, st.st_size
+
+    def look(self) -> str:
+        """`new`, looked up again when an install has finished since. One that changed none of our files is none."""
+        stamp = self._look_at_stamp()
+        if stamp is not None and stamp != self._stamp:
+            self._stamp = stamp
+            found = _code_checksum()
+            self.new = found if found != self.running else ""
+        return self.new
+
+    def pass_over(self) -> None:
+        """Leave this one: nothing to take over until the next install."""
+        self.new = ""
+
+
+class Takeover:
+    """Replaces this process by a newly installed ccage-auto while the session runs on.
+
+    A fix used to reach only sessions started after it: each open one kept the version it was launched with, for
+    days, and a helper outside had to type for it (2026-12-21). exec keeps the pid, the child and the open pty, so
+    Claude Code sees nothing of it, and what is typed meanwhile waits in the terminal.
+
+    Two threads meet here. The watcher offers (offer) at a point of its poll where nothing of its own is half done,
+    and stands still; the main thread, which alone moves bytes between the terminal and the session, then replaces
+    the process between two reads (go), so none is lost. The breaker is kept out by its tick lock.
+
+    A version that does not work would take the session down with it. So it is first run on the side, with the same
+    launch line and the same handover, on a stand-in for the session (rehearse); and it must still be the one on
+    disk when the process is replaced. Anything else leaves the session with the running version until the next install."""
+
+    def __init__(self, installed: Installed, handover: Callable[[], Handover], breaker_lock: threading.Lock,
+                 log: Callable[[str], None]) -> None:
+        self._installed = installed
+        self._handover = handover          # () -> Handover, the session as it stands now
+        self._breaker_lock = breaker_lock
+        self._log = log
+        self._rehearsed = ""               # checksum of the version that said it can
+        self._put_off = ""                 # ... and of the one last logged as put off: once is enough
+        self._lock = threading.Lock()      # guards _offered: withdrawn by one thread, taken by the other
+        self._offered = False
+        self._tried = threading.Event()    # the main thread is done with the offer, and we are still here
+        self.wake_fd, self._wake_w = os.pipe()
+
+    def offer(self) -> None:
+        """The watcher thread, once a poll. Returns when there is nothing to take over or it did not come off."""
+        new = self._installed.look()
+        if not new:
+            return
+        if self._rehearsed != new:
+            why = self._rehearse()
+            if why:
+                self._leave(why)
+                return
+            self._rehearsed = new
+        busy = "the subagent watcher is in the middle of its round"
+        if self._breaker_lock.acquire(timeout=TAKEOVER_WAIT_S):
+            try:
+                self._tried.clear()
+                self._offered = True
+                os.write(self._wake_w, b"!")
+                if self._tried.wait(TAKEOVER_WAIT_S):
+                    return
+                with self._lock:
+                    self._offered = False
+                busy = "the terminal takes no output"
+            finally:
+                self._breaker_lock.release()
+        if self._put_off != new:
+            self._put_off = new
+            self._log("TAKEOVER put off: %s after %.0fs; asked again every poll" % (busy, TAKEOVER_WAIT_S))
+
+    def go(self) -> None:
+        """The main thread, when wake_fd is readable. Returns only when the process was not replaced."""
+        os.read(self.wake_fd, 1)
+        with self._lock:
+            if not self._offered:
+                return                     # withdrawn while this thread was held up
+            self._offered = False
+            try:
+                if _code_checksum() != self._rehearsed:
+                    raise OSError("the installed files changed again")
+                self._replace(self._handover())
+            except (OSError, TypeError, ValueError) as exc:
+                self._leave(str(exc))
+            finally:
+                self._tried.set()
+
+    def _leave(self, why: str) -> None:
+        self._installed.pass_over()
+        self._log("TAKEOVER refused: %s — this session stays with the version it runs until the next "
+                  "install or a restart" % why)
+
+    def _rehearse(self) -> str:
+        """Why the new version cannot take this session over, "" when it can."""
+        try:
+            if HANDOVER_ENV.encode() not in Path(SCRIPT).read_bytes():
+                return "the installed version is from before sessions could be handed over"
+            done = subprocess.run(
+                [SCRIPT, *sys.argv[1:]], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                env={**os.environ, HANDOVER_ENV: self._handover().dump(), HANDOVER_REHEARSAL_ENV: "1"},
+                timeout=TAKEOVER_REHEARSAL_S)
+        except (OSError, TypeError, ValueError, subprocess.SubprocessError) as exc:
+            return "the new version did not start: %s" % exc
+        # Another thread that died ends nothing: only its traceback tells.
+        if done.returncode == 0 and done.stdout.strip() == HANDOVER_OK and "Traceback" not in done.stderr:
+            return ""
+        said = (done.stderr.strip() or done.stdout.strip() or "nothing").splitlines()[-1]
+        return "the new version ended with %d and said: %s" % (done.returncode, said[:300])
+
+    def _replace(self, handover: Handover) -> None:
+        """Become the new version. Raises OSError when that fails; nothing has changed then."""
+        self._log("TAKEOVER: a new version is installed; handing the session to it")
+        os.set_inheritable(handover.master_fd, True)
+        try:
+            os.execve(SCRIPT, [SCRIPT, *sys.argv[1:]], {**os.environ, HANDOVER_ENV: handover.dump()})
+        finally:
+            os.set_inheritable(handover.master_fd, False)
+
+
+def take_over(text: str, is_rehearsal: bool) -> int:
+    """Start as the version that goes on with the running session `text` describes (Handover)."""
+    installed = Installed()
+    taken = Handover.load(text)
+    with contextlib.redirect_stderr(io.StringIO()):       # the terminal shows the session: no launch warnings
+        cfg = Config(sys.argv[1:])
+        cfg.validate()
+    cfg.init_prompt = None                                # the version that launched the session typed it
+    if is_rehearsal:
+        return rehearse(cfg, taken, installed)
+    return run_proxy(cfg, taken.cwd, taken.home, taken.log, installed, taken)
+
+
+def rehearse(cfg: Config, taken: Handover, installed: Installed) -> int:
+    """Run as we would after the hand-over, with the state handed over, on a stand-in for the session and in a
+    folder of its own. HANDOVER_OK is what the stand-in says: it gets out only through a loop that works. The
+    stand-in ends when the watcher has polled REHEARSAL_POLLS times, or failed."""
+    cfg.poll = REHEARSAL_POLL_S
+    with tempfile.TemporaryDirectory(prefix="ccage-rehearsal.") as folder:
+        seen_enough = Path(folder, "seen-enough")
+        watchers = []
+
+        def follow(watcher: Watcher) -> None:
+            while watcher.polls <= REHEARSAL_POLLS and not watcher.failed:      # one more begun: that many are over
+                time.sleep(REHEARSAL_POLL_S)
+            seen_enough.touch()
+
+        def starting(watcher: Watcher) -> None:
+            watchers.append(watcher)
+            threading.Thread(target=follow, args=(watcher,), daemon=True).start()
+
+        child, master_fd = pty.fork()
+        if child == 0:
+            os.execv("/bin/sh", ["sh", "-c", 'echo "$1"; while [ ! -e "$2" ]; do sleep "$3"; done', "sh",
+                                 HANDOVER_OK, str(seen_enough), str(REHEARSAL_POLL_S)])
+        stand_in = dataclasses.replace(taken, child=child, master_fd=master_fd, terminal=None, cwd=folder,
+                                       home=os.path.join(folder, "projects", "stand-in"), log=os.devnull)
+        status = run_proxy(cfg, stand_in.cwd, stand_in.home, stand_in.log, installed, stand_in, starting)
+    failed = [w.failed for w in watchers if w.failed]
+    if failed or not watchers:
+        sys.stderr.write("the watcher failed: %s" % (failed or ["never started"])[0])
+        return 1
+    return status
+
+
+# ----------------------------------------------------------------------------
 # pty proxy
 # ----------------------------------------------------------------------------
 
@@ -4450,7 +4764,18 @@ def set_winsize(fd):
         pass
 
 
-def run_proxy(cfg, cwd, sdir, logpath):
+def build_watcher(cfg: Config, cwd: str, sdir: str, logf: Optional[TextIO], master_fd: int, pid: Optional[int],
+                  taken: Optional[Handover] = None) -> Watcher:
+    """The watcher of the session behind `master_fd`, going on from `taken` when it was handed over."""
+    watcher = Watcher(cfg, master_fd, threading.Lock(), cwd, sdir, logf, pid=pid)
+    if taken is not None:
+        watcher.take_up(taken.watcher)
+        watcher.gate.take_up(taken.gate)
+    return watcher
+
+
+def launch_session(cfg: Config) -> tuple:
+    """Start the cage's claude session on a pty of its own: (its pid, our end of the pty)."""
     shell = os.environ.get("SHELL", "/bin/bash")
     # CCAGE_AUTOCK_EXEC overrides the command launched inside the pty (default the
     # cage's `claude` shell function). For custom launchers and for testing.
@@ -4461,71 +4786,110 @@ def run_proxy(cfg, cwd, sdir, logpath):
     if pid == 0:  # child: becomes the cage's claude session
         os.execvp(shell, child_argv)
         os._exit(127)   # fact: shell exit code for "command not found / exec failed"
+    return pid, master_fd
 
+
+def raw_terminal() -> Optional[list]:
+    """Raw mode on our stdin, so keystrokes pass straight through to the TUI: the settings to restore at the
+    end, None when stdin is no terminal."""
+    try:
+        before = termios.tcgetattr(0)
+        tty.setraw(0)
+    except termios.error:
+        return None
+    # The control characters as numbers, which tcsetattr takes as well and a Handover can carry.
+    return [*before[:6], [c if isinstance(c, int) else c[0] for c in before[6]]]
+
+
+def open_log(path: str, is_taken: bool) -> TextIO:
+    """The log, line by line. A running session is not lost for want of it: its folder may have been moved while
+    the previous version, which had it open, never noticed."""
+    try:
+        return open(path, "a", buffering=1)
+    except OSError:
+        if not is_taken:
+            raise
+        return open(os.devnull, "w", buffering=1)
+
+
+def run_proxy(cfg: Config, cwd: str, sdir: str, logpath: str, installed: Installed,
+              taken: Optional[Handover] = None, starting: Optional[Callable[[Watcher], None]] = None) -> int:
+    """Run the session until it ends: a new one, or the one `taken` hands over, whose terminal is raw already.
+    `starting` is given the watcher just before it starts."""
+    if taken is None:
+        pid, master_fd = launch_session(cfg)
+        old_attr = raw_terminal()
+    else:
+        pid, master_fd, old_attr = taken.child, taken.master_fd, taken.terminal
+        os.set_inheritable(master_fd, False)
+    # In this order: a change of size between the two is then heard, one before them read.
+    signal.signal(signal.SIGWINCH, lambda *_: set_winsize(master_fd))
     set_winsize(master_fd)
 
-    # raw mode on our stdin so keystrokes pass straight through to the TUI
-    try:
-        old_attr = termios.tcgetattr(0)
-        tty.setraw(0)
-        raw = True
-    except termios.error:
-        old_attr = None
-        raw = False
-
-    write_lock = threading.Lock()
-    logf = open(logpath, "a", buffering=1)
-    # One gate for everything that types into the session (see PromptGate).
-    gate = PromptGate(cfg, cwd, lambda m: watcher._log(m))
-    watcher = Watcher(cfg, master_fd, write_lock, cwd, sdir, logf, pid=pid, gate=gate)
-    # The gate's hold record can be written by the circuit breaker too, with the
-    # context watcher off, so its exclude does not depend on cfg.enabled.
-    _git_exclude(cwd, HOLD_FILE + "*")
-    if cfg.enabled:
-        t = threading.Thread(target=watcher.run, daemon=True)
-        t.start()
-        # This process (not the pty child) is now the live watcher for cwd —
-        # record it so resume_autoload.sh can tell a sibling session's own
-        # startup apart from "nothing is watching this directory anymore".
-        write_watcher_pidfile(cwd, os.getpid())
-
-    # Circuit breaker: a second daemon thread evaluating subagent transcripts.
-    # Alerts always; injects a Tier-A nudge only when CCB_MAX_TIER>=nudge on a
-    # teams session (the default rollout is observe = alert-only). Shares the
-    # context watcher's poll cadence. Optional and best-effort — an absent lib/
-    # or a tick error never affects the session.
-    ccb_watcher = None
-    if cfg.enabled and _ccb_watch is not None and _ccb_types is not None:
-        # Share the pty master + write_lock so a Tier-A nudge serializes against
-        # the context watcher and the bypass auto-accepter; gate injection on
-        # the same tui_ready event the accept path drives (Task 12 Step 2).
-        #
-        # CCBConfig already fails safe (defaults to observe, and from_env falls
-        # back to observe on any absent/garbage/mis-cased CCB_MAX_TIER). This
-        # setdefault is belt-and-suspenders and also EXPORTS the tier into the
-        # environment so the child session and any subprocess observe the same
-        # value; an operator opts up by setting CCB_MAX_TIER before launch.
-        os.environ.setdefault("CCB_MAX_TIER", "observe")
-        ccb_watcher = SubagentWatcher(cfg.poll, cwd, sdir, logf,
-                                      master_fd=master_fd, write_lock=write_lock,
-                                      ready_event=watcher.tui_ready, pid=pid, gate=gate)
-        threading.Thread(target=ccb_watcher.run, daemon=True).start()
-
-    signal.signal(signal.SIGWINCH, lambda *_: set_winsize(master_fd))
-
-    # A --dangerously-skip-permissions launch in a not-yet-accepted cage opens on
-    # a "Bypass Permissions mode" screen defaulting to "No, exit" — an unattended
-    # session would hang there. Since the user opted into DSP, auto-accept it
-    # (Down -> "Yes, I accept" -> Enter). Opt out with CCAGE_AUTOCK_NO_BYPASS_ACCEPT.
-    ANSI = re.compile(rb'\x1b\[[0-9;?]*[a-zA-Z]|\x1b[()][AB0]|\x1b\][^\x07]*\x07|[\x00-\x08\x0e-\x1f]')
-    out_buf = b""
-    bypass_done = bool(os.environ.get("CCAGE_AUTOCK_NO_BYPASS_ACCEPT"))
-    started = time.time()
-
+    watcher = ccb_watcher = logf = None
     stdin_ok = True
     try:
+        logf = open_log(logpath, taken is not None)
+        watcher = build_watcher(cfg, cwd, sdir, logf, master_fd, pid, taken)
+        # One lock and one gate for everything that types into the session (see PromptGate).
+        write_lock, gate = watcher.lock, watcher.gate
+        if taken is not None:
+            watcher._log("TAKEOVER done: this version goes on with the session launched %s ago"
+                         % _say_age(time.time() - watcher.start_time))
+        # The gate's hold record can be written by the circuit breaker too, with the
+        # context watcher off, so its exclude does not depend on cfg.enabled.
+        _git_exclude(cwd, HOLD_FILE + "*")
+        if cfg.enabled:
+            # This process (not the pty child) is now the live watcher for cwd —
+            # record it so resume_autoload.sh can tell a sibling session's own
+            # startup apart from "nothing is watching this directory anymore".
+            write_watcher_pidfile(cwd, os.getpid())
+
+        # Circuit breaker: a second daemon thread evaluating subagent transcripts.
+        # Alerts always; injects a Tier-A nudge only when CCB_MAX_TIER>=nudge on a
+        # teams session (the default rollout is observe = alert-only). Shares the
+        # context watcher's poll cadence. Optional and best-effort — an absent lib/
+        # or a tick error never affects the session.
+        if cfg.enabled and _ccb_watch is not None and _ccb_types is not None:
+            # Share the pty master + write_lock so a Tier-A nudge serializes against
+            # the context watcher and the bypass auto-accepter; gate injection on
+            # the same tui_ready event the accept path drives (Task 12 Step 2).
+            #
+            # CCBConfig already fails safe (defaults to observe, and from_env falls
+            # back to observe on any absent/garbage/mis-cased CCB_MAX_TIER). This
+            # setdefault is belt-and-suspenders and also EXPORTS the tier into the
+            # environment so the child session and any subprocess observe the same
+            # value; an operator opts up by setting CCB_MAX_TIER before launch.
+            os.environ.setdefault("CCB_MAX_TIER", "observe")
+            ccb_watcher = SubagentWatcher(cfg.poll, cwd, sdir, logf,
+                                          master_fd=master_fd, write_lock=write_lock,
+                                          ready_event=watcher.tui_ready, pid=pid, gate=gate)
+            ccb_watcher.start_time = watcher.start_time        # the session's, also when it was handed over
+            threading.Thread(target=ccb_watcher.run, daemon=True).start()
+
+        wake_fd = None
+        if cfg.enabled:
+            if cfg.takeover:
+                watcher.takeover = Takeover(
+                    installed, lambda: Handover(pid, master_fd, old_attr, cwd, sdir, logpath,
+                                                watcher.handed_over(), gate.handed_over()),
+                    ccb_watcher.tick_lock if ccb_watcher is not None else threading.Lock(), watcher._log)
+                wake_fd = watcher.takeover.wake_fd
+            if starting is not None:
+                starting(watcher)
+            threading.Thread(target=watcher.watch, daemon=True).start()
+
+        # A --dangerously-skip-permissions launch in a not-yet-accepted cage opens on
+        # a "Bypass Permissions mode" screen defaulting to "No, exit" — an unattended
+        # session would hang there. Since the user opted into DSP, auto-accept it
+        # (Down -> "Yes, I accept" -> Enter). Opt out with CCAGE_AUTOCK_NO_BYPASS_ACCEPT.
+        ANSI = re.compile(rb'\x1b\[[0-9;?]*[a-zA-Z]|\x1b[()][AB0]|\x1b\][^\x07]*\x07|[\x00-\x08\x0e-\x1f]')
+        out_buf = b""
+        bypass_done = bool(os.environ.get("CCAGE_AUTOCK_NO_BYPASS_ACCEPT"))
+        started = watcher.start_time
+
         while True:
-            watch = [master_fd] + ([0] if stdin_ok else [])
+            watch = [master_fd] + ([0] if stdin_ok else []) + ([wake_fd] if wake_fd is not None else [])
             try:
                 rfds, _, _ = select.select(watch, [], [])
             except select.error as e:
@@ -4587,15 +4951,19 @@ def run_proxy(cfg, cwd, sdir, logpath):
                     watcher.note_user_input(data)
                     with write_lock:
                         os.write(master_fd, data)
+            if wake_fd in rfds:
+                watcher.takeover.go()      # does not come back when a new version takes over
     finally:
-        watcher.stop = True
+        # The terminal first, and whatever else failed: a shell left in raw mode is unusable.
+        if old_attr is not None:
+            termios.tcsetattr(0, termios.TCSADRAIN, old_attr)
         if ccb_watcher is not None:
             ccb_watcher.stop = True
-        if raw and old_attr is not None:
-            termios.tcsetattr(0, termios.TCSADRAIN, old_attr)
         if cfg.enabled:
             remove_watcher_pidfile(cwd, os.getpid())
-        gate.close()
+        if watcher is not None:
+            watcher.stop = True
+            watcher.gate.close()
         try:
             logf.close()
         except Exception:
@@ -4878,6 +5246,11 @@ def _name_process(name):
 
 def main():
     _name_process("ccage-auto")
+    # Taken out of the environment at once: the session's own processes must not see them.
+    handover = os.environ.pop(HANDOVER_ENV, None)
+    is_rehearsal = os.environ.pop(HANDOVER_REHEARSAL_ENV, None) is not None
+    if handover is not None:
+        return take_over(handover, is_rehearsal)
     argv = sys.argv[1:]
     # Control-plane subcommands (used by /checkpoint-threshold, and by a human
     # directly): mutate the live control file for cwd and exit without
@@ -4892,6 +5265,7 @@ def main():
     if idx is not None:
         return control_command(argv[idx:])
 
+    installed = Installed()            # before anything slow: an install meanwhile must be seen as one
     cfg = Config(argv)
     for w in cfg.validate():
         sys.stderr.write("[ccage-auto] %s\n" % w)
@@ -4945,7 +5319,7 @@ def main():
         "[ccage-auto] auto-checkpoint on — soft %.0f%% / hard %.0f%%, log: %s\n"
         % (cfg.soft, cfg.hard, logpath)
     )
-    return run_proxy(cfg, cwd, sdir, logpath)
+    return run_proxy(cfg, cwd, sdir, logpath, installed)
 
 
 if __name__ == "__main__":

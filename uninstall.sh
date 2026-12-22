@@ -62,7 +62,7 @@ if [ -f "$ask_guard" ]; then
     run rm -f "$ask_guard"
     printf 'removed %s\n' "$ask_guard"
 fi
-for f in "$prefix/share/ccage/lib/ccage_plan.py" "$prefix/share/ccage/lib/ccage_typed.py" "$prefix/share/ccage/lib/ccb_types.py" \
+for f in "$prefix/share/ccage/installed" "$prefix/share/ccage/lib/ccage_plan.py" "$prefix/share/ccage/lib/ccage_typed.py" "$prefix/share/ccage/lib/ccb_types.py" \
          "$prefix/share/ccage/lib/subagent_watch.py" "$prefix/share/ccage/prompts/review.md" \
          "$prefix"/share/ccage/lib/ccage_remote*.py "$prefix"/share/ccage/systemd/ccage-remote*; do
     if [ -f "$f" ]; then run rm -f "$f"; printf 'removed %s\n' "$f"; fi

@@ -10,6 +10,7 @@
 #   <prefix>/share/ccage/ccage-enable-mcp.sh — enable-mcp/disable-mcp library
 #   <prefix>/bin/ccage            — CLI dispatcher (uses the libraries)
 #   <prefix>/bin/ccage-auto       — autonomous context manager (python3 pty wrapper)
+#   <prefix>/share/ccage/installed — the version, written last: running ccage-auto sessions take it over
 #   <prefix>/bin/ccage-watch      — session-bridging condition watcher (python3)
 #   <prefix>/share/ccage/lib/ccb_types.py      — circuit-breaker types/config lib
 #   <prefix>/share/ccage/lib/subagent_watch.py — circuit-breaker watcher lib
@@ -133,6 +134,22 @@ _record_cksum() {
     mv "$tmp" "$install_manifest"
 }
 
+# Put `src` at `dest` in one step: whoever reads `dest` at that moment (a session going on under the new version, a
+# hook that is running) finds the old file or the new one, never a half-written one, and one that is being executed
+# does not stop the install ("Text file busy"). A link stays a link; what it leads to is replaced.
+put_whole() {
+    local src="$1" target="$2" mode="$3" link
+    while [ -L "$target" ] && [ -e "$target" ]; do
+        link="$(readlink "$target")"
+        case "$link" in /*) target="$link" ;; *) target="$(dirname "$target")/$link" ;; esac
+    done
+    if ! { run cp "$src" "$target.new.$$" && run chmod "$mode" "$target.new.$$" && run mv -f "$target.new.$$" "$target"; }; then
+        rm -f "$target.new.$$"
+        printf 'could not write %s: check that its folder is writable and the disk not full, then run install.sh again\n' "$target" >&2
+        exit 1
+    fi
+}
+
 install_file() {
     local src="$1" dest="$2" mode="${3:-0644}" recorded
     [ -f "$src" ] || { printf 'source file not found: %s\n' "$src" >&2; exit 1; }
@@ -162,8 +179,7 @@ install_file() {
         fi
     fi
     run mkdir -p "$(dirname "$dest")"
-    run cp "$src" "$dest"
-    run chmod "$mode" "$dest"
+    put_whole "$src" "$dest" "$mode"
     _record_cksum "$dest"
     printf 'installed %s\n' "$dest"
 }
@@ -190,7 +206,6 @@ if [ "$install_cli" = 1 ]; then
     install_file "$REPO_ROOT/share/ccage-doctor.sh"     "$prefix/share/ccage/ccage-doctor.sh"
     install_file "$REPO_ROOT/share/ccage-enable-mcp.sh" "$prefix/share/ccage/ccage-enable-mcp.sh"
     install_file "$REPO_ROOT/bin/ccage"                 "$prefix/bin/ccage"  0755
-    install_file "$REPO_ROOT/bin/ccage-auto"            "$prefix/bin/ccage-auto" 0755
 
     # ccage-watch — session-bridging condition watcher. This line is load-bearing
     # beyond installing a tool: stop_continuation_guard's UNARMED_PROMISE trigger
@@ -213,6 +228,9 @@ if [ "$install_cli" = 1 ]; then
     # The typed-turn reader bin/ccage-auto imports (lib/ccage_typed.py; it needs ccage_plan.py beside it).
     install_file "$REPO_ROOT/lib/ccage_typed.py"         "$prefix/share/ccage/lib/ccage_typed.py"
     install_file "$REPO_ROOT/share/prompts/review.md"    "$prefix/share/ccage/prompts/review.md"
+
+    # After its libraries, so that none of it is newer than what it imports.
+    install_file "$REPO_ROOT/bin/ccage-auto"             "$prefix/bin/ccage-auto" 0755
 
     # `ccage remote`: phone cards. Inert until `ccage remote install` and CCAGE_REMOTE=1.
     for remote_file in ccage_remote.py ccage_remote_listener.py ccage_remote_cli.py; do
@@ -344,6 +362,11 @@ else
 fi
 
 [ -f "$rcd/claude-overrides.sh" ] || printf 'tip: cp %s/share/claude-overrides.sh.example %s/claude-overrides.sh\n     to customize per-path config dirs, per-PWD env, or settings seeding.\n' "$REPO_ROOT" "$rcd"
+# Last of all, so that a running ccage-auto that sees it change finds every file of the version in place, and goes
+# on under it (bin/ccage-auto, class Takeover). The version is there for a person; only the change is read.
+if [ "$install_cli" = 1 ] && [ "$dry_run" = 0 ]; then
+    sed -n 's/^## \[\([0-9][^]]*\)\].*/\1/p' "$REPO_ROOT/CHANGELOG.md" | sed -n 1p > "$prefix/share/ccage/installed"
+fi
 if [ -n "$edited_by_hand" ]; then
     printf '\nNOT installed: these copies were changed by hand after the last install, so replacing them would lose that change:\n' >&2
     printf '%s' "$edited_by_hand" | while IFS='	' read -r dest src; do
