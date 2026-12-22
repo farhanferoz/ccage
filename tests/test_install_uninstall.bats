@@ -182,6 +182,7 @@ setup() {
     [ -x "$FAKE_HOME/.claude/hooks/plan_contract_guard.sh" ]
     [ -f "$FAKE_HOME/.claude/hooks/ccage_plan.py" ]
     [ -f "$FAKE_HOME/.claude/hooks/ccage_typed.py" ]
+    [ -f "$FAKE_HOME/.claude/hooks/ccage_batches.py" ]
     [ -f "$FAKE_HOME/.local/share/ccage/prompts/review.md" ]
 }
 
@@ -239,6 +240,7 @@ setup() {
     # the Stop guard is installed all the same, with what it imports
     [ -x "$FAKE_HOME/.claude/hooks/stop_continuation_guard.sh" ]
     [ -f "$FAKE_HOME/.claude/hooks/ccage_typed.py" ]
+    [ -f "$FAKE_HOME/.claude/hooks/ccage_batches.py" ]
     [ -f "$FAKE_HOME/.claude/hooks/ccage_plan.py" ]
 }
 
@@ -257,6 +259,7 @@ setup() {
     [ ! -e "$FAKE_HOME/.claude/hooks/resume_autoload.sh" ]
     [ ! -e "$FAKE_HOME/.claude/hooks/resume_budget_check.sh" ]
     [ ! -e "$FAKE_HOME/.claude/hooks/lib/plan_docs.sh" ]
+    [ ! -e "$FAKE_HOME/.claude/hooks/ccage_batches.py" ]
     [ ! -d "$FAKE_HOME/.claude/hooks/lib" ]
     [ ! -e "$FAKE_HOME/.claude/skills/checkpoint/SKILL.md" ]
     ! grep -q 'ccage:session-docs:start' "$FAKE_HOME/.claude/CLAUDE.md" || false

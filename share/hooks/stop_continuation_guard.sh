@@ -53,6 +53,8 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 python3 -I - "$payload" "$here" <<'PY'
 import collections
+import importlib
+import itertools
 import json
 import os
 import pathlib
@@ -68,16 +70,19 @@ MODE = os.environ.get("CCLAUDE_STOPGUARD_MODE", "enforce")
 # The one reader of "did the human type into this transcript" (lib/ccage_typed.py), shared with
 # bin/ccage-auto and checkpoint-init.sh mark-done. Missing means a broken install: the guard keeps
 # running and counts the session as attended (user_recently_typed), the side that never pushes
-# `--final` at a present owner.
-ccage_typed = None
-for _dir in (sys.argv[2], os.path.join(sys.argv[2], "..", "..", "lib")) if len(sys.argv) > 2 else ():
-    if os.path.isfile(os.path.join(_dir, "ccage_typed.py")):
-        sys.path.insert(0, _dir)
-        try:
-            import ccage_typed
-        except ImportError:
-            ccage_typed = None
-        break
+# `--final` at a present owner. Beside it, the reader of the plan's boxes and batches (lib/ccage_batches.py);
+# without it no plan is judged, and one line in the log says so.
+def _library(name):
+    try:
+        return importlib.import_module(name)
+    except ImportError:
+        return None
+
+
+_LIBRARIES = ("ccage_typed", "ccage_batches")
+sys.path[:0] = [d for d in ((sys.argv[2], os.path.join(sys.argv[2], "..", "..", "lib")) if len(sys.argv) > 2 else ())
+                if any(os.path.isfile(os.path.join(d, name + ".py")) for name in _LIBRARIES)][:1]
+ccage_typed, ccage_batches = map(_library, _LIBRARIES)
 
 # Every window, cap and limit below is read from CCAGE_STOPGUARD_<NAME> (docs/FEATURES.md
 # lists them); the two rules shared with bin/ccage-auto read ITS variable, so the pair
@@ -287,7 +292,13 @@ def read_count():
 
 
 BLOCKPOS = os.path.join(state_dir, session_id + ".blockpos")
-TRANSCRIPT = os.path.join(config, "projects", slug, session_id + ".jsonl")
+# Found by its id: a session that enters a git worktree has its transcript, and the folder beside it, moved to the
+# worktree's project folder (tracecraft, 22 Dec 2026: looked for here, it was missing, so nobody had typed, no worker
+# ran and no work followed a block). Not there yet: where Claude Code will write it.
+TRANSCRIPT = str((ccage_typed and ccage_typed.transcript_by_id(pathlib.Path(config), session_id))
+                 or os.path.join(config, "projects", slug, session_id + ".jsonl"))
+SESSION_DIR = TRANSCRIPT[:-len(".jsonl")]
+RESUME = os.path.join(project, "RESUME%s.md" % SLOT_SUFFIX) if project else ""
 
 
 def write_block_position():
@@ -501,7 +512,7 @@ def write_parked():
 # ---------------------------------------------------------------- shape B
 # Ground truth: subagent transcripts under this session, touched recently.
 def live_agents():
-    sub = os.path.join(config, "projects", slug, session_id, "subagents")
+    sub = os.path.join(SESSION_DIR, "subagents")
     if not os.path.isdir(sub):
         return []
     now, live = time.time(), []
@@ -593,7 +604,7 @@ def working_workers():
     The file id is the transcript's ``agent-<id>.jsonl`` stem, which is a subagent's
     payload id; the names come from its meta file. See working_agent_names().
     """
-    sub = os.path.join(config, "projects", slug, session_id, "subagents")
+    sub = os.path.join(SESSION_DIR, "subagents")
     workers = []
     try:
         files = os.listdir(sub)
@@ -668,7 +679,7 @@ def user_recently_typed():
 
 def serial_gate_path():
     """This session's serial-gate marker: the file that declares a wait serial by design."""
-    return os.path.join(config, "projects", slug, session_id, "serial-gate")
+    return os.path.join(SESSION_DIR, "serial-gate")
 
 
 def serial_gate_active():
@@ -750,31 +761,13 @@ CLAIMS_DONE = re.compile(
 )
 
 
-# An unticked box whose own line OPENS by declaring it is waiting on the user is
-# not open work — it is a deferral already declared, in the file the guard is
-# reading. MEASURED 2026-08-16: all three "unticked items" reported against
-# plans/2026-08-10-issue-register.md carried BLOCKED/PARKED at the head of the
-# line, and the refusal demanded a declaration that was already written there.
-#
-# ANCHORED AT THE START OF THE ITEM, deliberately. An unanchored word list was
-# tried first and review demonstrated it silently dropped real work:
-#     - [ ] Implement deferred loading for the image gallery.
-#     - [ ] Rename the parked-domain feature flag.
-#     - [ ] Fix the awaiting a response race in the poller.
-# all matched, because "deferred loading", "parked domain" and "awaiting a
-# response" are ordinary engineering vocabulary. Suppressing a genuinely open
-# item is the WRONG failure direction here: this signal may keep the supervisor
-# awake, it must never be able to send it to sleep. Requiring the declaration to
-# be the first thing in the item keeps the measured cases and drops all four.
-#
-# LIMIT, stated not hidden: the marker must be on the checkbox's own line and at
-# its head. An item that declares itself two lines down is still counted.
-DEFERRED_ITEM = re.compile(
-    r"^[ \t]*-[ \t]*\[ \][ \t]*[*_~`> ]*"
-    r"(?:blocked\b|parked\b|deferred\b|on hold\b|waiting on\b|awaiting\b"
-    r"|needs? your\b)",
-    re.I,
-)
+def _text(path):
+    """A file's text, "" when it cannot be read."""
+    try:
+        with open(path, errors="replace") as f:
+            return f.read()
+    except OSError:
+        return ""
 
 
 def _plan_files():
@@ -785,21 +778,9 @@ def _plan_files():
     # SLOT-AWARE, or the contract in the comment above is a lie. A slotted
     # session (CCAGE_SLOT) owns RESUME.<slot>.md, so reading the plain file
     # counts ANOTHER workstream's checkboxes: a false block on items that are
-    # not yours, and a false pass while yours are open. Validation MIRRORS
-    # resume_autoload.sh:60-69 (and agent_reaper's record()): an unsafe slot is
-    # IGNORED and we fall back to the plain file, so a slot can never become a
-    # path component. SLOT is the one module-level copy of that validation
-    # (see the comment beside `slug`, above) — reused here rather than
-    # recomputed, so this and the injected-marker lookup can never disagree.
-    name = "RESUME.%s.md" % SLOT if SLOT else "RESUME.md"
-    resume = os.path.join(project, name) if project else ""
-    if not resume or not os.path.isfile(resume):
-        return
-    try:
-        with open(resume, errors="replace") as f:
-            lines = f.read().splitlines()
-    except OSError:
-        return
+    # not yours, and a false pass while yours are open. RESUME is built from
+    # SLOT, the one validated copy (see the comment beside `slug`, above).
+    lines = _text(RESUME).splitlines()
     refs, inplan = [], False
     for ln in lines:
         if re.match(r"^###\s+Plan\s*$", ln):
@@ -809,12 +790,8 @@ def _plan_files():
             break
         if inplan:
             refs += re.findall(r"[~/A-Za-z0-9._-][A-Za-z0-9._/~-]*\.md", ln)
-    for ref in refs[:MAX_PLAN_REFS]:
-        path = os.path.expanduser(ref) if ref.startswith("~/") else ref
-        if not os.path.isabs(path):
-            path = os.path.join(project, path)
-        if not os.path.isfile(path):
-            continue
+    paths = [os.path.join(project, os.path.expanduser(r) if r.startswith("~/") else r) for r in dict.fromkeys(refs)]
+    for path in [p for p in paths if os.path.isfile(p)][:MAX_PLAN_REFS]:      # as session start: a missing one takes no place
         try:
             with open(path, errors="replace") as f:
                 yield path, f.read()
@@ -829,9 +806,9 @@ def plan_open_items():
     (0, path) — it is unstructured, so its completion is UNVERIFIABLE, and this
     guard must not manufacture a verdict from silence. That case is reported by
     the session-start autoloader, not blocked here."""
-    for path, body in _plan_files():
+    for path, body in _plan_files() if ccage_batches else ():
         open_n = sum(1 for ln in re.findall(r"^[ \t]*-[ \t]*\[ \].*$", body, re.M)
-                     if not DEFERRED_ITEM.search(ln))
+                     if not ccage_batches.DEFERRED_ITEM.search(ln))
         if open_n:
             return open_n, path
     return 0, None
@@ -863,13 +840,7 @@ def plan_open_items():
 # (2) An item workable since 20:47 was carried by `after 1.6`, an item it never depended on;
 # the chain was live, so the stop passed. A dependency the item's own text never states is not
 # a dependency the guard can trust.
-CHECKBOX = re.compile(r"^([ \t]*)-[ \t]*\[([ xX])\][ \t]*(.*)$")
 CARRIER_LINE = re.compile(r"^[ \t]*Carrier:[ \t]*(.+?)[ \t]*$", re.I | re.M)
-NESTED_ID = re.compile(r"^\(([A-Za-z0-9]+)\)")
-# An item id: an optional capital letter, then numbers (`B2`, `C1`, `2.3`, `T0`). Numbers alone made `B2` item "2" and
-# `C1`/`D1`/`E1` one id "1", so `after B2` never resolved in a lettered plan (workspace-sync, 29 Nov 2026).
-ITEM_NUM = re.compile(r"(?<![A-Za-z0-9])[A-Z]?\d+(?:\.\d+)*")
-RULING_ID = re.compile(r"\bD\d+\b")
 TOKEN_FORM = re.compile(r"^(job|agent|after)\s+(.+)$|^(owner)(?:\s+\(.*)?$", re.I)   # `owner (paused 5 Dec)` too
 
 
@@ -880,36 +851,9 @@ def _norm_id(text):
 def plan_boxes():
     """(plan_path, boxes) for the first plan document with an open box, or (None, []).
 
-    A box is a dict: id, text, open, block. Reuses _plan_files() (the one plan
-    resolution); the only new parsing is the checkbox structure, which that function
-    never needed. A DEFERRED_ITEM box stays out ONLY when its own line also cites a
-    ruling (D<number>): a deferral with no ruling is open work like any other."""
-    for path, body in _plan_files():
-        lines = body.splitlines()
-        marks = []                                  # (line_no, indent, is_open, text)
-        for n, ln in enumerate(lines):
-            m = CHECKBOX.match(ln.expandtabs(4))
-            if m:
-                marks.append((n, len(m.group(1)), m.group(2) == " ", m.group(3)))
-        boxes = []
-        for i, (n, indent, is_open, text) in enumerate(marks):
-            end = len(lines)
-            for n2, indent2, _o, _t in marks[i + 1:]:
-                if indent2 <= indent:
-                    end = n2
-                    break
-            parent = next((marks[j] for j in range(i - 1, -1, -1)
-                           if marks[j][1] < indent), None)
-            nested = NESTED_ID.match(text)
-            if nested and parent:
-                pnum = ITEM_NUM.search(parent[3])
-                bid = ("%s (%s)" % (pnum.group(0), nested.group(1))) if pnum else "L%d" % (n + 1)
-            else:
-                num = ITEM_NUM.search(text)
-                bid = num.group(0) if num else "L%d" % (n + 1)
-            exempt = bool(DEFERRED_ITEM.search(lines[n])) and bool(RULING_ID.search(lines[n]))
-            boxes.append({"id": bid, "text": text, "open": is_open and not exempt,
-                          "block": "\n".join(lines[n:end])})
+    A box is ccage_batches.Box. Reuses _plan_files() (the one plan resolution)."""
+    for path, body in _plan_files() if ccage_batches else ():
+        boxes = ccage_batches.boxes_of(body)
         if any(b["open"] for b in boxes):
             return path, boxes
     return None, []
@@ -1186,12 +1130,9 @@ def detached_logs():
 # TaskCreate results carry "Task #N created", TaskUpdate inputs carry the status
 # changes. Last status wins; anything never updated is still pending.
 def open_task_count():
-    path = os.path.join(config, "projects", slug, session_id + ".jsonl")
-    if not os.path.isfile(path):
-        return 0
     created, status = set(), {}
     try:
-        with open(path, errors="replace") as f:
+        with open(TRANSCRIPT, errors="replace") as f:
             for line in f:
                 if "Task" not in line:
                     continue
@@ -1256,6 +1197,10 @@ LOG_PATH = os.path.join(config, "stop_continuation_guard.log")
 # The plan-state judgement (filled in below, after the mode-off check) is logged on EVERY
 # decision, allows included.
 CARRIED_LOG, UNCARRIED, CARRIER_NOTES = [], [], []
+# The batch judgement (below, "THE BATCH IN HAND"): the plan's current batch, this session's own (a list may use a name
+# twice) and its name, whether the plan has moved on from it, whether this session has to follow, the open items that
+# wait for another batch, and those the plan has given no batch.
+CURRENT, OWN, OWN_NAME, MOVED, LEFT, WAITING, STRAYS = None, [], "-", False, False, [], []
 
 
 def append_log(line):
@@ -1268,6 +1213,9 @@ def append_log(line):
         pass
 
 
+if ccage_batches is None:
+    append_log("%s %s PLAN-READER-MISSING lib/ccage_batches.py not found beside the hook; no plan is judged. "
+               "Re-run install.sh" % (time.strftime("%Y-%m-%dT%H:%M:%S"), MODE.upper()))
 for _w in _SETTING_WARNINGS:
     append_log("%s %s %s" % (time.strftime("%Y-%m-%dT%H:%M:%S"), MODE.upper(), _w))
 
@@ -1280,9 +1228,10 @@ def log_decision(verdict, path):
     tasks by their payload type: on 2026-11-22 "jobs=5" with nothing running
     was five idle agent-team teammates, and no field said so."""
     append_log("%s %s DECISION=%s path=%s src=%s agents=%d jobs=%d kinds=%s "
-               "stop_hook_active=%d refused=%s carried=%s uncarried=%s" % (
+               "stop_hook_active=%d batch=%s later=%s refused=%s carried=%s uncarried=%s" % (
         time.strftime("%Y-%m-%dT%H:%M:%S"), MODE.upper(), verdict, path, SRC,
         len(agents), len(jobs), KINDS, int(bool(p.get("stop_hook_active"))),
+        "%s/%s" % (OWN_NAME, CURRENT.name if CURRENT else "-"), ",".join(i for i, _t in WAITING) or "-",
         ";".join(c for c, _t in CARRIER_NOTES) or "-",
         ";".join(CARRIED_LOG) or "-", ",".join(i for i, _t in UNCARRIED) or "-"))
 
@@ -1308,12 +1257,57 @@ _plan_path, _boxes = plan_boxes()
 if _boxes:
     _names = [str(t.get(k)) for t in (_bg if isinstance(_bg, list) else [])
               if isinstance(t, dict) and t.get("status") == TASK_RUNNING
+              and t.get("type") != TASK_KIND_TEAMMATE     # idle ones too are "running"; those at work come from disk, below
               for k in ("name", "id", "description", "agent_type") if t.get(k)]
     if not isinstance(_bg, list):
         _names += live_agents()
     _names += working_agent_names()
     UNCARRIED, CARRIED_LOG, CARRIER_NOTES = judge_plan(
         _boxes, running_names=_names, message=last_msg)
+
+# ------------------------------------------------ THE BATCH IN HAND
+# Owner, 21 Dec 2026: "Whenever I ask you to do a lot of work, it ends up in a disaster ... you will work on similar items
+# in one session, do clear, then work on next", and, when that had not been followed, "Is there a flaw in this process?"
+# There was: that evening the check above sent a session OUT of its batch, 14 refusals over the open items of any batch,
+# and nothing saw it take up another one. So where the plan lists batches (lib/ccage_batches.py):
+#   1. an item of a batch that is not this session's waits its turn: not refused, and not counted as carried;
+#   2. a session keeps the batch it began with; once the plan's current one is another, the stop asks for /checkpoint;
+#   3. a batch that only waits, while another has work, is closed;
+#   4. a batch of several items says the one result they give.
+# A batch whose line names no box is prose, and only rule 2 can judge it. No batch lines: judged as before.
+def transcript_names(name):
+    """True if a tool call of this session names `name`: one that never opened the plan did not move it on."""
+    try:
+        with open(TRANSCRIPT, errors="replace") as f:
+            return any('"tool_use"' in line and name in line for line in f)
+    except OSError:
+        return False
+
+
+_pile = ccage_batches.governing(itertools.chain(_plan_files(), [(RESUME, _text(RESUME))])) if ccage_batches else None
+if _pile and _pile.current:
+    CURRENT = _pile.current
+    _began = ccage_batches.session_batch(state_dir, session_id)
+    if _began is None:                          # open since before this rule, or the list is new
+        ccage_batches.record_batch(state_dir, session_id, _pile)
+        _began = _pile.key(CURRENT)
+    OWN_NAME = _began[1]
+    OWN = [b for b in _pile.batches if _began == _pile.key(b) and not b.finished]
+    MOVED = _began != _pile.key(CURRENT)
+    # Another session may have moved it, while the owner talks to this one. Unattended, a stop here would be for good.
+    LEFT = MOVED and (AUTONOMOUS and not ATTENDED or transcript_names(os.path.basename(_pile.path)))
+    if _pile.path == _plan_path:
+        def _in(batches):
+            return {(b["id"], b["text"]) for b in _boxes if any(o.holds(b) for o in batches)}
+
+        _own = _in(OWN)
+        _placed = _in([b for b in _pile.batches if not b.finished]) - _own
+        WAITING = [u for u in UNCARRIED if u in _placed]
+        UNCARRIED = [u for u in UNCARRIED if u not in _placed]
+        CARRIER_NOTES = [n for n in CARRIER_NOTES if not any(n[1].startswith(i + ":") for i, _t in WAITING)]
+        # Told apart only where the batch in hand names its items: in a prose list an unnamed item may be this batch's.
+        if any(b.items for b in (_pile.batches if LEFT else OWN)):
+            STRAYS = [u[0] for u in UNCARRIED if u not in _own]
 # This reply lists an item for the owner, so it does not claim the plan is done, as one that asks does not.
 OWNER_LISTED = any(c.split(":", 1)[1].lower().startswith("owner") for c in CARRIED_LOG)
 
@@ -1327,43 +1321,82 @@ open_items, plan_path = (plan_open_items() if CLAIMS_DONE.search(tail) and not (
 # refused that stop over workable items and would fight every overnight checkpoint. Ground truth,
 # not wording alone: the reply ENDS with the token AND RESUME was written within the window.
 CHECKPOINT_WINDOW_S = _setting("CCAGE_STOPGUARD_CHECKPOINT_WINDOW_S", 600)
-_resume_name = "RESUME.%s.md" % SLOT if SLOT else "RESUME.md"
 try:
-    _resume_age = time.time() - os.path.getmtime(os.path.join(project, _resume_name)) if project else None
+    _resume_age = time.time() - os.path.getmtime(RESUME) if RESUME else None
 except OSError:
     _resume_age = None
 # The token is ccage-auto's own setting (CCAGE_AUTOCK_SENTINEL, default SENTINEL_DEFAULT there), read
 # here with the same default so the two cannot drift: a renamed sentinel must not make the guard fight
 # every checkpoint again.
 CHECKPOINT_TOKEN = os.environ.get("CCAGE_AUTOCK_SENTINEL") or "CHECKPOINTED"
-if ((UNCARRIED or OWNER_LISTED) and re.search(r"(?m)^\s*" + re.escape(CHECKPOINT_TOKEN) + r"\s*$", tail[-200:])
+# Said in words it counts as well ("safe to /clear"): ccage-auto clears on them since 0.35.2.
+_saved = (re.search(r"(?m)^\s*" + re.escape(CHECKPOINT_TOKEN) + r"\s*$", tail[-200:])
+          or ccage_typed is not None and ccage_typed.says_checkpointed(last_msg, CHECKPOINT_TOKEN))
+FINAL_MARKER = ".ccage-session-done" + SLOT_SUFFIX
+# `--final` closes the session for good, and with it every batch that is still to come. Refused while one has work, unless
+# the owner is here: it may be they who asked for it.
+STOOD_DOWN = bool(WAITING and AUTONOMOUS and not ATTENDED and os.path.exists(os.path.join(project, FINAL_MARKER)))
+if ((UNCARRIED or OWNER_LISTED or CURRENT or agents) and _saved and not STOOD_DOWN
         and _resume_age is not None and _resume_age <= CHECKPOINT_WINDOW_S):
     log_decision("allow", "checkpoint-handover")
+    if LEFT:            # saved: if nobody clears it (no ccage-auto), it may go on with the batch it was sent to
+        ccage_batches.record_batch(state_dir, session_id, _pile)
     allow()
 open_tasks = 0
+kind = ""               # set beside the reason; those that leave it empty are told apart below
 
 
-if UNCARRIED:
+def place_strays():
+    """What to do with the open items no batch holds; "" when there are none."""
+    if not STRAYS:
+        return ""
+    return ("%s in no open batch: write each into one, after the current one unless the owner put it first (it then "
+            "waits its turn). " % (", ".join(STRAYS[:MAX_UNCARRIED_SHOWN]) + (" is" if len(STRAYS) == 1 else " are")))
+
+
+_shapeless = None if MOVED else next((b for b in OWN if b.lacks_result()), None)
+if STOOD_DOWN:
+    kind = "BATCHES_LEFT_BEHIND"
+    reason = (
+        "This session is marked done (/checkpoint --final), which stops the work for good, and later batches still have "
+        "items to work: %s.\nDO NOW: run a plain /checkpoint. It takes the mark away, and the next batch starts in a "
+        "fresh context." % ", ".join(i for i, _t in WAITING[:MAX_UNCARRIED_SHOWN]))
+elif LEFT and not agents:       # with a worker still running, its result is read first
+    kind = "BATCH_LEFT"
+    reason = (
+        "One batch a session. This session's was batch %s, %s; the plan's current one is batch %s, and that starts in a "
+        "fresh context.\nDO NOW: do nothing more of batch %s here. %sBring RESUME up to date, with batch %s first under "
+        "### Next and any question that is still with the owner, and run /checkpoint."
+        % (OWN_NAME, "and another now stands before it" if OWN else "which is finished", CURRENT.name, CURRENT.name,
+           place_strays(), CURRENT.name))
+elif UNCARRIED:
     _shown = "\n".join(
         "  %s: %s" % (i, t[len(i):].lstrip()[:UNCARRIED_TEXT_CHARS] if t.startswith(i)
                       else t[:UNCARRIED_TEXT_CHARS])
         for i, t in UNCARRIED[:MAX_UNCARRIED_SHOWN])
     reason = (
         "The governing plan (%s) has %d open item(s) that nothing carries:\n%s%s\n%s"
-        "DO NOW: work them. If a job, a worker, an earlier item or a decision only the "
+        "DO NOW: %sIf a job, a worker, an earlier item or a decision only the "
         "owner can take truly carries one, write that in its `Carrier:` line (job <id> with an "
         "armed watcher AND a live in-session waiter: a background shell loop started this "
         "session that names the job id and ends when the job leaves the queue; agent <name>; "
         "after <item>, with the dependence stated in the item's own text; owner, with the "
         "item named in this message for them, a bare number as `item 3`, and a question only "
-        "if they are here). An item with no live carrier is workable work, and ending the turn over it is the failure this refuses."
+        "if they are here).%s"
         % (os.path.basename(_plan_path), len(UNCARRIED), _shown,
            "\n  ... and %d more" % (len(UNCARRIED) - MAX_UNCARRIED_SHOWN)
            if len(UNCARRIED) > MAX_UNCARRIED_SHOWN else "",
            "Carriers refused:\n%s\n" % "\n".join("  " + n[1] for n in CARRIER_NOTES[:MAX_UNCARRIED_SHOWN])
-           if CARRIER_NOTES else "")
+           if CARRIER_NOTES else "",
+           "work them. " if not STRAYS else place_strays() if len(STRAYS) == len(UNCARRIED)
+           else "work those of batch %s. %s" % (OWN_NAME, place_strays()),
+           "" if len(STRAYS) == len(UNCARRIED) else " An item with no live carrier is workable work, and ending the "
+           "turn over it is the failure this refuses.")
     )
+    if _shapeless:
+        reason += "\n" + ccage_batches.result_missing(_shapeless)
 elif open_items:
+    kind = "PLAN_ITEMS_OPEN"
     # Ground truth beats a claim: the plan on disk says otherwise.
     reason = (
         "Your final message claims the work is complete, but the governing plan "
@@ -1404,12 +1437,14 @@ elif agents and not asked and not serial_gate_active():
         "Their completion will re-invoke you, so this is not a deadlock — it is a "
         "SERIALISATION: the window while they work is being spent idle, turning a "
         "parallel plan into a sequential one.\n"
-        "DO NOW: identify work that does NOT depend on their output and do it. If "
+        "DO NOW: identify work%s that does NOT depend on their output and do it. If "
         "there genuinely is none, end the reply with one line of this form, then stop:\n"
         "  Waiting on <worker>, which must return <what you need from it>.\n"
         "For a long wait with several turns in it, declare it once instead:\n"
         "  touch %s\n"
-        "That holds for %d minutes, then this check returns." % (len(agents), ", ".join(agents[:4]), shlex.quote(serial_gate_path()), SERIAL_GATE_WINDOW_S // 60)
+        "That holds for %d minutes, then this check returns."
+        % (len(agents), ", ".join(agents[:4]), " of batch %s" % OWN_NAME if CURRENT else "",
+           shlex.quote(serial_gate_path()), SERIAL_GATE_WINDOW_S // 60)
     )
 elif ((PROMISED_LATER.search(tail) or jobs)
         and not watcher_armed() and ccage_watch_available()):
@@ -1437,6 +1472,7 @@ elif ((PROMISED_LATER.search(tail) or jobs)
            else "a promise that something happens after this turn")
     )
 elif committed:
+    kind = "UNKEPT_INTENT"
     # The rationale must match the mode it is delivered in. This trigger fires in
     # BOTH (2026-08-11), but the text said "during an autonomous run there is
     # nobody to prompt you to continue" — plainly false when a user is sitting
@@ -1539,9 +1575,8 @@ def unpushed_vs_ci():
 # (no agent at work, no question to the owner in this reply); the owner has not typed recently (the
 # drill: an owner mid-conversation forbids --final); the reply is not already checkpointing; and no
 # done marker exists. The hold names the drill's steps; a stop with work still running never fires it.
-FINAL_MARKER = ".ccage-session-done" + SLOT_SUFFIX
 _final_due = (
-    reason is None and _boxes and not UNCARRIED and CARRIED_LOG and not asked
+    reason is None and _boxes and not UNCARRIED and not WAITING and CARRIED_LOG and not asked
     and all(c.split(":", 1)[1].startswith(("job", "after")) for c in CARRIED_LOG)
     and not re.search(r"--final|" + re.escape(CHECKPOINT_TOKEN), tail)
     and not (project and os.path.exists(os.path.join(project, FINAL_MARKER)))
@@ -1596,12 +1631,13 @@ def queue_job_ends(job_ids):
     return ends
 
 
-def soonest_job_end():
-    """(seconds until the soonest known end, item id, job id), or None when no carried job's end is
-    known (then every wait counts as long). Reads the item's stated end first, then the queue."""
+def soonest_job_end(carried):
+    """(seconds until the soonest known end, item id, job id) of the `carried` entries (CARRIED_LOG's form), or None
+    when no carried job's end is known (then every wait counts as long). Reads the item's stated end first, then the
+    queue."""
     blocks = {b["id"]: b["block"] for b in _boxes}
     jobs = {}
-    for entry in CARRIED_LOG:
+    for entry in carried:
         bid, tok = entry.split(":", 1)
         m = CARRIED_JOB.match(tok)
         if m:
@@ -1633,7 +1669,7 @@ if _final_due and AGENTS_AT_WORK:
                % (time.strftime("%Y-%m-%dT%H:%M:%S"), MODE.upper(), ",".join(AGENTS_AT_WORK)))
     _final_due = False
 if _final_due:
-    _soonest = soonest_job_end()
+    _soonest = soonest_job_end(CARRIED_LOG)
     if _soonest is not None and _soonest[0] < FINAL_MIN_WAIT_S:
         append_log("%s %s FINAL-HELD-SHORT-WAIT item %s job %s ends in %.0f min (< %.0f min): no --final push"
                    % (time.strftime("%Y-%m-%dT%H:%M:%S"), MODE.upper(), _soonest[1], _soonest[2],
@@ -1644,6 +1680,44 @@ if _final_due:
             time.strftime("%Y-%m-%dT%H:%M:%S"), MODE.upper(),
             "none known (all count as long)" if _soonest is None
             else "item %s job %s in %.0f min" % (_soonest[1], _soonest[2], _soonest[0] / 60)))
+
+# ------------------------------------- BATCH RULE 3: A BATCH THAT ONLY WAITS IS CLOSED
+# Batch 16 of 21 Dec 2026 was one item waiting for a job; it held the session, which then took up whatever else was open.
+# Closing costs a checkpoint, a clear and a later context to read the result in (6 minutes at the median from nudge to
+# working again, 1,157 checkpoints to 22 Dec 2026), so a job known to end sooner than this is waited for.
+BATCH_MIN_WAIT_S = _setting("CCAGE_STOPGUARD_BATCH_MIN_WAIT_S", 900)
+# Asked, and the owner is here: they may be typing the answer (CCAGE_QUESTION_AWAY_S bounds that wait).
+_asked_now = WAITING and asked and user_recently_typed()
+_own_left = [b for o in OWN for b in o.left]
+_own_waits = [c for c in CARRIED_LOG if c.split(":", 1)[0] in {b["id"] for b in _own_left}]
+if (_own_left and WAITING and not (MOVED or UNCARRIED or agents or AGENTS_AT_WORK or STOOD_DOWN)
+        # a watcher to arm or this session's own open tasks come first; an action it names is mostly the next batch's
+        and (reason is None or kind in ("PLAN_ITEMS_OPEN", "UNKEPT_INTENT"))
+        and not (_asked_now and any(c.split(":", 1)[1].lower().startswith("owner") for c in _own_waits))):
+    _soonest = soonest_job_end(_own_waits) if any(CARRIED_JOB.match(c.split(":", 1)[1]) for c in _own_waits) else None
+    if _soonest is not None and _soonest[0] < BATCH_MIN_WAIT_S:
+        append_log("%s %s BATCH-HELD-SHORT-WAIT item %s job %s ends in %.0f min (< %.0f min): batch %s kept open"
+                   % (time.strftime("%Y-%m-%dT%H:%M:%S"), MODE.upper(), _soonest[1], _soonest[2],
+                      _soonest[0] / 60, BATCH_MIN_WAIT_S / 60, OWN_NAME))
+    else:
+        kind = "BATCH_WAITS"
+        reason = (
+            "Batch %s, this session's, only waits (%s), and a later batch has items to work: %s.\n"
+            "DO NOW: move its line below the batches that can be worked, saying there what it waits for (or mark it DONE "
+            "and give the waiting part a line of its own there). Write into RESUME ### Next what to read when the wait "
+            "ends, and run /checkpoint: the next batch starts in a fresh context, not here. Anything you said you would "
+            "still do for batch %s itself, do first."
+            % (OWN_NAME, ", ".join(_own_waits) or ", ".join("%s: deferred" % b["id"] for b in _own_left),
+               ", ".join(i for i, _t in WAITING[:MAX_UNCARRIED_SHOWN]), OWN_NAME))
+
+# The batch in hand names no open item of the plan (prose, or its item stands parked): what is left of it does not show,
+# and the later items no longer hold the session, so without this it would stop in the middle of an unattended night.
+if reason is None and OWN and not _own_left and WAITING and not (MOVED or agents or _asked_now):
+    kind = "BATCH_UNFINISHED"
+    reason = (
+        "Batch %s, this session's, is not marked finished, and its line names no open item of the plan.\nDO NOW: go on with "
+        "it. If it is finished, write DONE before the first colon of its line; if it only waits, move its line below the "
+        "batches that can be worked. Then run /checkpoint: the next batch starts in a fresh context." % OWN_NAME)
 
 if _final_due:
     reason = (
@@ -1657,6 +1731,10 @@ if _final_due:
         "fact workable now, do it instead and say so; if this fired wrongly, say which item is workable."
         % (os.path.basename(_plan_path), ", ".join(CARRIED_LOG[:MAX_UNCARRIED_SHOWN]))
     )
+
+if reason is None and _shapeless:           # batch rule 4
+    kind = "BATCH_NO_RESULT"
+    reason = ccage_batches.result_missing(_shapeless)
 
 if reason is None and not asked:
     _n, _branch = unpushed_vs_ci()
@@ -1696,18 +1774,16 @@ if count >= MAX_BLOCKS:
 
 try:
     stamp = time.strftime("%Y-%m-%dT%H:%M:%S")
-    if _final_due:
+    if kind:
+        pass
+    elif _final_due:
         kind = "FINAL_DUE"
     elif UNCARRIED:
         kind = "PLAN_ITEM_UNCARRIED"
     elif open_tasks:
         kind = "OPEN_WORK_UNDECLARED"
-    elif open_items:
-        kind = "PLAN_ITEMS_OPEN"
     elif agents:
         kind = "AGENTS_IDLE"
-    elif committed:
-        kind = "UNKEPT_INTENT"
     else:
         kind = "UNARMED_PROMISE"
     line = "%s %s %s n=%d agents=%d: %s" % (

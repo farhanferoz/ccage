@@ -511,11 +511,11 @@ def conversation_of(record: Path) -> tuple[Path, str] | None:
     """(transcript, working folder) of the session a `sessions/<pid>.json` names, or None when nothing is written yet.
     Looked up by id in every project folder: EnterWorktree moves the file to the worktree's folder, ExitWorktree back."""
     row = _read_record(record)
-    found = _by_id(record.parent.parent, str(row.get("sessionId") or ""))
+    found = transcript_by_id(record.parent.parent, str(row.get("sessionId") or ""))
     return (found, str(row.get("cwd") or "")) if found else None
 
 
-def _by_id(config: Path, session_id: str) -> Path | None:
+def transcript_by_id(config: Path, session_id: str) -> Path | None:
     """The transcript of that id, in whichever project folder it is now."""
     if not re.fullmatch(r"[A-Za-z0-9_-]+", session_id):       # it becomes part of a pattern
         return None
@@ -596,7 +596,7 @@ def _transcripts(*folders: Path, name: str = "*.jsonl") -> list[Path]:
 
 def find_transcript(config: str, project: str, session_id: str | None) -> Path | None:
     """The session's transcript under `config`, else the project's newest transcript, else None."""
-    return (_by_id(Path(config), session_id or "")
+    return (transcript_by_id(Path(config), session_id or "")
             or next(iter(_transcripts(Path(config) / "projects" / project_slug(project))), None))
 
 

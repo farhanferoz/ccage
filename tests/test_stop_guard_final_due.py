@@ -320,7 +320,7 @@ def test_job_end_reader_beside_the_hook_is_used(tmp_path):
     hooks = tmp_path / "hooks"
     hooks.mkdir()
     shutil.copy(GUARD, hooks / "stop_continuation_guard.sh")
-    for lib in ("ccage_typed.py", "ccage_plan.py"):
+    for lib in ("ccage_typed.py", "ccage_plan.py", "ccage_batches.py"):
         shutil.copy(Path(GUARD).parents[2] / "lib" / lib, hooks / lib)
     stamp = datetime.datetime.fromtimestamp(time.time() + 600, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     (hooks / "job_end_times.py").write_text("print('8987300 %s')\n" % stamp)
@@ -335,7 +335,11 @@ def test_missing_reader_counts_as_attended(tmp_path):
     lone = tmp_path / "hooks" / "stop_continuation_guard.sh"
     lone.parent.mkdir()
     lone.write_text(Path(GUARD).read_text())
+    shutil.copy(Path(GUARD).parents[2] / "lib" / "ccage_batches.py", lone.parent)
     log = []
     got, _ = run(PLAN_JOBS, [WAITER], guard=str(lone), log_lines=log)
     assert got is False
     assert any("TYPED-READER-MISSING" in line and "install.sh" in line for line in log)
+    (lone.parent / "ccage_batches.py").unlink()                 # nor without the plan's reader
+    got, _ = run(PLAN_JOBS, [WAITER], guard=str(lone), log_lines=log)
+    assert got is False and any("PLAN-READER-MISSING" in line and "install.sh" in line for line in log)

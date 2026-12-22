@@ -4,8 +4,21 @@ All notable changes to ccage. Format follows [Keep a Changelog](https://keepacha
 
 ## [Unreleased]
 
+## [0.36.0] — 2026-12-22
+
+Minor: a session keeps to one batch of work, and the next batch starts in a fresh context.
+
+### Added
+
+- **One batch of work a session.** If your plan lists its work in batches (`- Batch 17, <name>: <item ids>`), a session now keeps to the batch it began with. Until now the Stop hook refused to let a session stop while any item of the plan was open, whatever its batch, so it went on into the next batch, and the next, in a context that only grew. Items of later batches now wait their turn; when the session's batch is finished, or another one is put before it, the hook asks for `/checkpoint`, and the next batch starts in a fresh context. A batch that only waits for a job is closed when another has work, and a batch of several items must say the one result they give. A plan without batch lines is held to none of this. `docs/FEATURES.md`, "Stop guard", has the details.
+
 ### Fixed
 
+- **The Stop hook works in a git worktree.** When a session enters a worktree, Claude Code moves its conversation file, and the hook still looked for it in the old place: it saw no message of yours, no running worker and no work done since its last refusal.
+- **A checkpoint is not refused because a worker still runs, or because it was put in words.** The Stop hook now accepts the same closing words as `ccage-auto`.
+- **An idle worker no longer carries a plan item.** Claude Code lists a teammate as running after its work is done, so `Carrier: agent <name>` held for good. The hook now asks the worker's own transcript, with or without batches.
+- **Short batches are followed by a clear, up to 6 an hour.** `ccage-auto` cleared at most 3 checkpoints an hour that a session made by itself (`CCAGE_AUTOCK_OWN_CLEARS_PER_HOUR`). A session with nothing new to do was already left alone.
+- **Batches named with a small letter (`18b`) are read**, and a batch whose items are all ticked counts as finished, marked or not. The status line and session start also find batches listed in `RESUME.md` itself.
 - **The Stop hook and `ccage`'s launcher work in any folder.** Their inline Python looked for modules in the current folder first, so a folder with a `dataclasses.py` or `json.py` of its own made them fail.
 
 ## [0.35.2] — 2026-12-21

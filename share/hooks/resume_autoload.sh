@@ -393,26 +393,6 @@ EOF
             printf 'PLAN COUNT (fact): %s open of %s boxes in all %s listed documents; %s finished (no open box, still listed).\n' \
                 "$open_all" "$total_all" "$docs_all" "$finished_all"
         fi
-        # THE CURRENT BATCH (owner 2026-12-17, ~/.claude/CLAUDE.md 'A pile of agreed work is done
-        # one batch at a time'): a plan that holds a pile lists it as lines `- Batch N, <name>: ...`,
-        # in order, and marks a finished one DONE in its head (plan_batch_current_index). The first batch not marked DONE is printed here,
-        # so drift from it shows on the first screen. A plan with no batch lines prints nothing.
-        while IFS= read -r doc; do
-            [ -f "$doc" ] || continue   # an empty path is not a file
-            batches="$(plan_batch_lines "$doc")"
-            [ -n "$batches" ] || continue
-            all_n="$(printf '%s\n' "$batches" | wc -l | tr -d ' ')"
-            cur_idx="$(plan_batch_current_index "$doc")"
-            current="${cur_idx:+$(printf '%s\n' "$batches" | sed -n "${cur_idx}p")}"
-            if [ -n "$current" ]; then
-                printf 'CURRENT BATCH (fact, %s; %s batches): %s\n' "${doc##*/}" "$all_n" "$(printf '%s' "${current#- }" | cut -c1-240)"
-                printf 'Work only this batch; a finding outside it is written down for its own batch.\n'
-            else
-                printf 'BATCHES (fact, %s): all %s marked DONE.\n' "${doc##*/}" "$all_n"
-            fi
-        done <<EOF
-$plan_docs
-EOF
     else
         # NO PLAN DOC REGISTERED — say so, do not go quiet (fixed 2026-08-11).
         #
@@ -432,6 +412,18 @@ EOF
         printf 'doc, name its exact path under "### Plan" at the next checkpoint; until then no\n'
         printf 'status report from this session can claim how much of it is done.\n'
     fi
+
+    # THE CURRENT BATCH (owner 2026-12-17, ~/.claude/CLAUDE.md 'A pile of agreed work is done one batch at a
+    # time'): a plan that holds a pile lists it as lines `- Batch N, <name>: ...`, in order; the first unfinished
+    # one is printed, so drift from it shows on the first screen, and recorded as this session's for the Stop
+    # guard. Three projects keep the list in RESUME itself, so that is read last. No batch lines, no output.
+    batch_docs=()
+    while IFS= read -r doc; do
+        [ -n "$doc" ] && batch_docs+=("$doc")
+    done <<EOF
+$plan_docs
+EOF
+    printf '%s' "$hook_input" | plan_batches start ${batch_docs[@]+"${batch_docs[@]}"} "$resume"
 
     # ---- 1d. plan spread: how many plan files still hold open items -----------
     # A fact, like 1c. Measured 2026-11-07 over the 39 repos on this machine: plan files with

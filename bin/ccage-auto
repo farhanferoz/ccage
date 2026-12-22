@@ -453,7 +453,7 @@ ENTER_AGAIN_TRIES = 3
 # so many clears an hour, which bounds what a session that only checkpoints and resumes can cost.
 OWN_CHECKPOINT_WINDOW_S = _num(os.environ.get("CCAGE_STOPGUARD_CHECKPOINT_WINDOW_S"), 600.0)
 OWN_CHECKPOINT_QUIET_S = _num(os.environ.get("CCAGE_AUTOCK_OWN_CHECKPOINT_QUIET_S"), 20.0)
-OWN_CLEARS_PER_HOUR = _num(os.environ.get("CCAGE_AUTOCK_OWN_CLEARS_PER_HOUR"), 3)
+OWN_CLEARS_PER_HOUR = _num(os.environ.get("CCAGE_AUTOCK_OWN_CLEARS_PER_HOUR"), 6)
 INPUT_CLEAR_SETTLE = _num(os.environ.get("CCAGE_AUTOCK_INPUT_CLEAR_SETTLE"), 0.3)
 EXIT_POLL_S = _num(os.environ.get("CCAGE_AUTOCK_EXIT_POLL_S"), 0.2)
 BYPASS_KEY_DELAY = _num(os.environ.get("CCAGE_AUTOCK_BYPASS_KEY_DELAY"), 0.3)

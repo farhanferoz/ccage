@@ -678,7 +678,8 @@ DONE = "RESUME updated \u2014 safe to /clear.\n\nCHECKPOINTED"
     (True, "a crashed session's record names it", lambda r: _record(r, 2 ** 30)),
     (False, "the reply may still be refused by a hook", lambda r: setattr(r.w, "last_growth", time.time())),
     (False, "it was there before this run", lambda r: setattr(r.w, "start_time", time.time())),
-    (False, "cleared for that three times this hour", lambda r: setattr(r.w, "own_clears", [time.time()] * 3)),
+    (False, "cleared for that as often as an hour allows", lambda r: setattr(
+        r.w, "own_clears", [time.time()] * AUTO.OWN_CLEARS_PER_HOUR)),
 ])
 def test_own_checkpoint_is_cleared_only_when(rig, want, why, change):
     (rig.cwd / "RESUME.md").write_text("# R\n### Next\n- wait for the owner\n\n### Plan\n- none\n")
