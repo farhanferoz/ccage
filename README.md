@@ -477,7 +477,7 @@ To load them in every cage without a per-cage install, point `CCAGE_PLUGINS_FROM
 ./tests/bats/bin/bats tests/test_config_dir_for.bats   # one file
 python3 -m pytest tests/ -q                     # the Python unit tests (needs pytest)
 shellcheck bin/ccage share/*.sh share/hooks/*.sh share/hooks/lib/*.sh plugin/hooks/*.sh plugin/skills/checkpoint/*.sh plugin/skills/keepwarm/*.sh install.sh uninstall.sh
-tests/ci-local.sh                               # mirror of the CI steps
+tests/ci-local.sh                               # all of the above side by side, about 90 s on 20 CPUs with GNU parallel
 ```
 
 bats-core is vendored at `tests/bats/` as a git submodule of [bats-core/bats-core](https://github.com/bats-core/bats-core). Clone with `--recurse-submodules`, or run `git submodule update --init` afterwards.

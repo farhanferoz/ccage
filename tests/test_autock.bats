@@ -394,7 +394,11 @@ cleared = False
 busy_until = 0.0      # done_busy: keep the turn producing output until this time
 clear_seen_at = 0.0   # clear_queued: when /clear was typed (rotation comes later)
 busy_logged = False
-deadline = time.time() + float(os.environ.get("FAKE_DEADLINE", "30"))
+# A run that ends on its asserted condition has the deadline only as a backstop, so it gets
+# room for a loaded machine: a passing run is no longer for it, a tight one failed at load 59.
+BACKSTOP_S = 90.0
+deadline_s = float(os.environ.get("FAKE_DEADLINE", "30"))
+deadline = time.time() + (max(deadline_s, BACKSTOP_S) if exit_on or exit_on_log else deadline_s)
 while time.time() < deadline:
     r, _, _ = select.select([0], [], [], 0.5)
     if 0 in r:
@@ -3043,6 +3047,7 @@ PY
     printf 'more' >> "$log"      # already grown before the watcher ever looks
     export FAKE_TOKENS=50000 FAKE_DEADLINE=20 \
         CCAGE_AUTOCK_SUPERVISOR_IDLE=2 CCAGE_AUTOCK_SUPERVISOR_ESCALATE=2
+    export FAKE_EXIT_ON_LOG='circuit open'   # end on the asserted condition, not the timer
     drive idle "--soft 40 --poll 1"
     unset FAKE_TOKENS FAKE_DEADLINE CCAGE_AUTOCK_SUPERVISOR_IDLE CCAGE_AUTOCK_SUPERVISOR_ESCALATE
     [ "$status" -eq 0 ]

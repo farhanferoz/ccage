@@ -4,6 +4,14 @@ All notable changes to ccage. Format follows [Keep a Changelog](https://keepacha
 
 ## [Unreleased]
 
+### Changed
+
+- **The whole test suite runs in about a minute and a half** (`tests/ci-local.sh`, 20 CPUs, GNU parallel installed). Its steps now run side by side, with the Python tests over four processes, and the summary gives the time of each step and the number of tests that ran.
+
+### Fixed
+
+- **Tests that wait for a line in `ccage-auto`'s log no longer fail on a busy machine.** They end as soon as the line appears, so their time limit is only a backstop; it is now at least 90 seconds. Two of them took 9.7 and 10.0 of their 10 seconds.
+
 ## [0.36.1] — 2026-12-22
 
 Patch: a question to you counts however it is worded.

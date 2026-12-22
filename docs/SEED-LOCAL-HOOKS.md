@@ -274,7 +274,7 @@ too) and *for* `ccage doctor` reporting drift (step 6) — not against it.
    `tests/test_seed_local_hooks.bats`. ✅ Re-verified 2026-07-16: **13/13 green** via the
    repo's **vendored** runner, `./tests/bats/bin/bats tests/test_seed_local_hooks.bats`.
    *(Worth knowing: `which bats` finds nothing on this machine — the runner is vendored at
-   `tests/bats/`, exactly as `tests/ci-local.sh:63` invokes it. A `which bats` check reports a
+   `tests/bats/`, exactly as `tests/ci-local.sh` invokes it. A `which bats` check reports a
    false negative and will tell you the suite is unrunnable when it is not.)* ✅ **Done.**
 2. **Run `tests/ci-local.sh`** (was green here; re-run in a clean tree).
 3. **Decide the default.** It is currently **opt-in**, matching `CCAGE_SESSION_DOCS`. Given
