@@ -6,10 +6,12 @@ All notable changes to ccage. Format follows [Keep a Changelog](https://keepacha
 
 ## [0.35.2] — 2026-12-21
 
-Patch: the two things 0.35.1 left open for sessions in a git worktree.
+Patch: a session that has checkpointed no longer waits for you because of how it said so.
 
 ### Fixed
 
+- **A checkpoint counts however the session words it.** The checkpoint skill ended on "RESUME updated — safe to `/clear`", while `ccage-auto` waited for the token `CHECKPOINTED`, which only its own reminders asked for. About 30 of 390 checkpoints in two weeks ended in words alone, and those sessions sat until you cleared them. The skill's script now tells a session under `ccage-auto` to end on the token, which sessions already open follow too, and `ccage-auto` also takes the words "safe to /clear" in a closing reply, after a reminder or without one.
+- **A session with nothing to do is not cleared again and again.** If it checkpoints once more and `RESUME.md` says the same comes next as at the last clear, it is left as it is, unless you wrote to it in between.
 - **A session that finishes for good inside a worktree is closed.** `/checkpoint --final` wrote its done marker in the worktree only, where `ccage-auto` does not look, so the session stayed open. The marker now also goes to the folder `ccage-auto` was launched in (`CCAGE_LAUNCH_DIR`, set by `ccage-auto`), if that is the same repository.
 - **Messages you left unsaved in a worktree are listed at the next start.** A conversation that began in the project and ended in one of its worktrees is read too.
 - **`RESUME.md` and `ccage`'s own files no longer show up as untracked in a worktree.** Their ignore line went to a file git does not read there.

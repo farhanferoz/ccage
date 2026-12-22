@@ -336,3 +336,12 @@ repo_git() { git -C "$REPO" -c user.name=t -c user.email=t@example.invalid "$@";
     [ ! -e "$REPO/.ccage-session-done" ]
     [ ! -e "$tree/.ccage-session-done" ]
 }
+
+@test "clear-done tells a session under ccage-auto to end on the token, and no other session" {
+    CCAGE_AUTONOMOUS=1 CCAGE_AUTOCK_WATCHER_PID=$$ run in_repo bash "$HELPER" clear-done
+    [[ "$output" == *"CHECKPOINTED on its own last line"* ]] || false
+    CCAGE_AUTONOMOUS=1 CCAGE_AUTOCK_WATCHER_PID=999999999 run in_repo bash "$HELPER" clear-done
+    [[ "$output" != *CHECKPOINTED* ]] || false
+    CCAGE_AUTONOMOUS='' run in_repo bash "$HELPER" clear-done
+    [[ "$output" != *CHECKPOINTED* ]] || false
+}

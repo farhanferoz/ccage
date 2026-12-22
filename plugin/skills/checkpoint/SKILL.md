@@ -425,7 +425,10 @@ The goal is a **merge**, not a rewrite, done in as few tool calls as possible.
 9. **End by telling the user:** `RESUME updated — safe to /clear.` (append
    `, HISTORY rolled` only if step 5 actually moved a block; append
    `, marked done` on `--final`, followed by the audit result: what was cleaned,
-   what was accepted and why).
+   what was accepted and why). **If `clear-done` printed that ccage-auto runs this
+   session, the last line of the reply is the token it names, alone**, whoever asked
+   for the checkpoint: ccage-auto then clears and resumes the session. Without it the
+   session sits there until the user notices.
 
 Use the same six-part structure as a `session-handoff` brief for the per-session
 narrative if helpful — but `/checkpoint` differs in that it writes a persistent,

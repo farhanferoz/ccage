@@ -258,6 +258,11 @@ EOF
         printf 'cleared: %s\n' "$marker"
         launched="$(launch_marker)"
         [ -z "$launched" ] || { rm -f -- "$launched" && printf 'cleared: %s\n' "$launched"; }
+        # ccage-auto clears and resumes on this token, asked for by it or not. Told here, as
+        # sessions that checkpointed by themselves left it out and waited for the user.
+        if [ "${CCAGE_AUTONOMOUS:-}" = 1 ] && kill -0 "${CCAGE_AUTOCK_WATCHER_PID:-0}" 2>/dev/null; then
+            printf 'ccage-auto runs this session: end your reply with the single token %s on its own last line, and stop. It then clears and resumes the session; without it the session waits for the user.\n' "${CCAGE_AUTOCK_SENTINEL:-CHECKPOINTED}"
+        fi
         ;;
 
     *)

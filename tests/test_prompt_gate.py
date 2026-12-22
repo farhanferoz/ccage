@@ -658,6 +658,14 @@ DONE = "RESUME updated \u2014 safe to /clear.\n\nCHECKPOINTED"
 
 @pytest.mark.parametrize("want, why, change", [
     (True, "checkpointed and waiting", lambda r: None),
+    (True, "it used the skill's closing words, not the token", lambda r: _reply(
+        r, "RESUME is up to date, so it is safe to `/clear`.\n\n- **Next:** item 10.")),
+    (False, "it says the opposite", lambda r: _reply(r, "RESUME is blocked: this is not safe to /clear yet.")),
+    (False, "the words are quoted", lambda r: _reply(r, 'Two sessions wrote "RESUME updated - safe to `/clear`" and sat.')),
+    (False, "nothing new to do since the last clear", lambda r: (
+        setattr(r.w, "own_clears", [time.time() - 600]), setattr(r.w, "own_next", "### Next\n- wait for the owner"))),
+    (True, "something new to do since the last clear", lambda r: (
+        setattr(r.w, "own_clears", [time.time() - 600]), setattr(r.w, "own_next", "### Next\n- item 9"))),
     (False, "the owner wrote after it", lambda r: r.transcript.open("a").write(
         '{"type": "user", "message": {"content": "one more thing"}}\n')),
     (False, "a message is waiting to be taken up", lambda r: r.transcript.open("a").write(
@@ -673,12 +681,24 @@ DONE = "RESUME updated \u2014 safe to /clear.\n\nCHECKPOINTED"
     (False, "cleared for that three times this hour", lambda r: setattr(r.w, "own_clears", [time.time()] * 3)),
 ])
 def test_own_checkpoint_is_cleared_only_when(rig, want, why, change):
-    (rig.cwd / "RESUME.md").write_text("# R\n")
+    (rig.cwd / "RESUME.md").write_text("# R\n### Next\n- wait for the owner\n\n### Plan\n- none\n")
     rig.w.last_growth = time.time() - 60
     _reply(rig, DONE)
     change(rig)
     assert rig.w._own_checkpoint(str(rig.transcript)) is want, why
     assert rig.w._own_checkpoint(str(rig.transcript)) is False      # read once for a reply, not on every poll
+
+
+def test_a_nudged_session_that_answers_in_words_has_checkpointed(rig):
+    rig.w.nudge_path, rig.w.nudge_offset, rig.w.nudge_at = str(rig.transcript), rig.transcript.stat().st_size, time.time() - 90
+    (rig.cwd / "RESUME.md").write_text("# R\n")
+    _reply(rig, "Still on it.", ago=80)
+    assert rig.w._confirmed() is False
+    _reply(rig, "RESUME is saved, so it's safe to `/clear`.")
+    assert rig.w._confirmed() is True
+    rig.w.nudge_at = time.time() - 30                        # said before this nudge
+    os.utime(rig.cwd / "RESUME.md", (time.time(),) * 2)
+    assert rig.w._confirmed() is False
 
 
 def test_an_own_checkpoint_held_by_a_draft_is_cleared_once_it_may_be(rig):

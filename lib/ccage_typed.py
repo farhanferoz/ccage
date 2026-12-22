@@ -393,9 +393,29 @@ def open_question(folder: Path, asked_in: Container[Path] | None = None, since: 
     return min((q for q in asked if q[0] > typed), default=None)
 
 
+# The checkpoint skill's closing words. Sessions put them many ways (46 of 413 checkpoints in two weeks of December
+# 2026), so only what they share is asked for; in quotation marks the words are talked about, not said.
+SAFE_TO_CLEAR = re.compile(r"(?<!not )(?<!n't )(?<!n\u2019t )\bsafe to `?/clear\b", re.IGNORECASE)
+QUOTED = re.compile(r'"[^"\n]*"|\u201c[^\u201d\n]*\u201d')
+
+
+def says_checkpointed(text: str, token: str) -> bool:
+    """True if a closing reply says the state is saved: `token` alone on its last line, or the skill's own words."""
+    return text.strip().split("\n")[-1].strip() == token or SAFE_TO_CLEAR.search(QUOTED.sub("", text)) is not None
+
+
+def next_steps(resume: Path) -> str:
+    """The text under `### Next` in a RESUME.md, "" when there is none or it cannot be read."""
+    try:
+        found = re.search(r"^### Next\b.*?(?=^#{2,3} |\Z)", resume.read_text(encoding="utf-8", errors="replace"), re.M | re.S)
+    except OSError:
+        return ""
+    return found.group(0).strip() if found else ""
+
+
 def ended_on(transcript: Path, token: str) -> float | None:
-    """Epoch time of the transcript's last reply if its last line is `token` alone and nothing has followed it: no
-    message, no refusal by a hook, no command. None otherwise. Raises OSError."""
+    """Epoch time of the transcript's last reply if it says the session checkpointed (says_checkpointed) and nothing
+    has followed it: no message, no refusal by a hook, no command. None otherwise. Raises OSError."""
     for raw in _lines_reversed(transcript, READ_CHUNK_BYTES):
         try:
             row = json.loads(raw)
@@ -406,8 +426,7 @@ def ended_on(transcript: Path, token: str) -> float | None:
         if row.get("type") == "user" or ccage_plan.queued_command(row) is not None:
             return None
         if row.get("type") == "assistant":
-            lines = _closing_text(row).split("\n")
-            return _epoch(row.get("timestamp")) if lines[-1].strip() == token else None
+            return _epoch(row.get("timestamp")) if says_checkpointed(_closing_text(row), token) else None
     return None
 
 

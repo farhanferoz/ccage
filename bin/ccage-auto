@@ -1059,6 +1059,12 @@ class SessionFolder:
     def resume_mtime(self):
         return max(resume_mtime(p) for p in self.places())
 
+    def next_steps(self):
+        """What RESUME.md says comes next, "" when it does not say."""
+        files = [os.path.join(p, "RESUME%s.md" % slot_suffix()) for p in self.places()]
+        files = [f for f in files if os.path.isfile(f)]
+        return _ccage_typed.next_steps(Path(max(files, key=os.path.getmtime))) if files else ""
+
     def resume_name(self):
         """RESUME.md, and where it is when the session could not find it: a worktree has none
         unless it was linked. The name comes first, as readers know our line by its opening
@@ -2169,6 +2175,7 @@ class Watcher:
                                    # this the line repeats every poll.
         self.sent = None           # the line typed last, until it is seen to arrive (_enter_again)
         self.own_clears = []       # when a checkpoint of the session's own was cleared
+        self.own_next = None       # ... and what RESUME.md then said comes next
         self.own_read = None       # last_growth when the last reply was read for one
         self.question = None       # (asked at, sentence) the owner has not answered, as
         self.question_read = None  # read when the transcript last grew (this last_growth)
@@ -2401,6 +2408,7 @@ class Watcher:
         if self._begin_clear(path):
             self._log("the session checkpointed by itself at %.1f%% — clearing" % pct)
             self.own_clears.append(time.time())
+            self.own_next = self.folder.next_steps()
             self.state = self.CLEARING
         else:
             self.own_read = None        # held by the gate: asked again next poll
@@ -2412,8 +2420,10 @@ class Watcher:
         The token used to count only after a nudge of ours, so a session that checkpointed
         at the end of a batch, as its rules say, sat there until the user cleared it
         (autocast-private, 2026-12-21; 10 in 20 days, and the user never typed on after one).
-        The facts: the last turn ended on the token alone, nothing followed, RESUME.md was
-        written just before, and all is quiet."""
+        The facts: the last turn ended on the token or the skill's closing words, nothing
+        followed, RESUME.md was written just before, and all is quiet. Not again while what
+        comes next stays the same and the user is away: a session with nothing to do would be
+        cleared and resumed all night."""
         if _ccage_typed is None or time.time() - self.last_growth < OWN_CHECKPOINT_QUIET_S:
             return False
         if self.own_read == self.last_growth:
@@ -2430,6 +2440,11 @@ class Watcher:
         if len(self.own_clears) >= OWN_CLEARS_PER_HOUR:
             self._log("the session checkpointed by itself, but was cleared for that %d times "
                       "this hour — left as it is" % len(self.own_clears))
+            return False
+        if self.own_clears and self.own_next and self.own_next == self.folder.next_steps() \
+                and not self._user_typed_since(path, self.own_clears[-1]):
+            self._log("the session checkpointed by itself, but RESUME.md says the same comes "
+                      "next as at the last clear — left as it is")
             return False
         return True
 
@@ -3175,7 +3190,7 @@ class Watcher:
         return "\n".join(out)
 
     def _confirmed(self):
-        seen = self.cfg.sentinel in self._new_text_since_nudge()
+        seen = self.cfg.sentinel in self._new_text_since_nudge() or self._said_saved()
         resume_fresh = self.folder.resume_mtime() > self.nudge_at
         # Sentinel is primary; RESUME freshness corroborates.
         if seen and resume_fresh:
@@ -3183,6 +3198,16 @@ class Watcher:
         if seen and (time.time() - self.nudge_at) > CONFIRM_FALLBACK_S:
             return True
         return False
+
+    def _said_saved(self):
+        """True when the turn since the nudge ended on the skill's closing words, not the token."""
+        if _ccage_typed is None or not self.nudge_path:
+            return False
+        try:
+            at = _ccage_typed.ended_on(Path(self.nudge_path), self.cfg.sentinel)
+        except OSError:
+            return False
+        return at is not None and at > self.nudge_at
 
     def _config_dir(self):
         """self.sdir is <config>/projects/<slug>; the config root is two up.
