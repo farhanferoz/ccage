@@ -241,10 +241,13 @@ def under_ccage_auto(pid: int) -> bool:
     return _at_or_above(pid, lambda argv: any(Path(arg).name == "ccage-auto" for arg in argv[:3]))
 
 
+SLOT_SEPARATOR = "--"  # fact: how the claude wrapper joins a project's name and its slot
+
+
 def slot_of(slug: str, project_dir: Path) -> str:
     """The slot of cage `name--slot` (CCAGE_SLOT), or '' for a project's main session, which a
     folder that is itself called `name--slot` has too."""
-    return "" if project_dir.name == slug else slug.partition("--")[2]
+    return "" if project_dir.name == slug else slug.partition(SLOT_SEPARATOR)[2]
 
 
 # ---- a project's live terminal session ---------------------------------------------------
@@ -453,6 +456,27 @@ def _call(settings: Settings, cage_dir: Path, card: str, method: str, action: st
     return json.loads(text) if text.strip() else None
 
 
+class Removal(enum.Enum):
+    """What became of a request to take a card off the phone."""
+
+    REMOVED = "removed"
+    NOT_KNOWN = "was unknown to the service"
+    FAILED = "failed"  # the service could not be asked
+
+
+def archive_card(settings: Settings, cage_dir: Path, card: str, call: Callable[..., object] | None = None) -> Removal:
+    try:
+        (call or _call)(settings, cage_dir, card, "POST", "/archive", {})
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        if getattr(exc, "code", None) != NOT_FOUND:
+            log(settings, "card-not-removed", f"card={card} {type(exc).__name__}: {exc}")
+            return Removal.FAILED
+        log(settings, "card-removed", f"card={card} {Removal.NOT_KNOWN.value}")
+        return Removal.NOT_KNOWN
+    log(settings, "card-removed", f"card={card}")
+    return Removal.REMOVED
+
+
 def _fetch_session(settings: Settings, cage_dir: Path, card: str) -> object:
     return _call(settings, cage_dir, card, "GET")
 
@@ -496,24 +520,23 @@ def remove_listener_cards(
         archived = set()
     all_gone, still_named = True, set()
     for pointer in sorted((cage_dir / "projects").glob("*/bridge-pointer.json")):
-        card = "?"
         try:
             data = json.loads(pointer.read_text(encoding="utf-8"))
             card = str(data["sessionId"])
-            # fact: a listener's pointer says `standalone`; another kind is not ours to archive
-            if card == keep or data.get("source", "standalone") != "standalone":
-                continue
-            if card not in archived:
-                (call or _call)(settings, cage_dir, card, "POST", "/archive", {})
-                log(settings, "card-removed", f"card={card}")
-            still_named.add(card)
         except (OSError, ValueError, KeyError, TypeError) as exc:
-            if getattr(exc, "code", None) == NOT_FOUND:
-                pointer.unlink(missing_ok=True)  # nothing left to take over
-                log(settings, "card-removed", f"card={card} was unknown to the service")
-            else:
-                log(settings, "card-not-removed", f"card={card} {type(exc).__name__}: {exc}")
-                all_gone = False
+            log(settings, "card-not-removed", f"card=? {type(exc).__name__}: {exc}")
+            all_gone = False
+            continue
+        # fact: a listener's pointer says `standalone`; another kind is not ours to archive
+        if card == keep or data.get("source", "standalone") != "standalone":
+            continue
+        removal = Removal.REMOVED if card in archived else archive_card(settings, cage_dir, card, call)
+        if removal is Removal.REMOVED:
+            still_named.add(card)
+        elif removal is Removal.NOT_KNOWN:
+            pointer.unlink(missing_ok=True)  # nothing left to take over
+        else:
+            all_gone = False
     if still_named != archived:
         settings.state_dir.mkdir(parents=True, exist_ok=True)
         record.write_text(json.dumps(sorted(still_named)), encoding="utf-8")

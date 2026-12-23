@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Protocol
 
 import ccage_remote as remote
-from ccage_remote import CardState, Settings
+from ccage_remote import CardState, Removal, Settings
 
 # Facts: what `claude remote-control` prints (2.1.352, read from its journal 2026-12-18).
 REFUSED_TEXT = "already served by a terminal"
@@ -116,6 +116,7 @@ def check(
     send: Callable[[str, Path, str], bool] = say,
     can_close: Callable[[int], bool] = remote.under_ccage_auto,
     set_title: Callable[[Settings, Path, str, str], bool] = remote.set_card_title,
+    archive: Callable[[Settings, Path, str], Removal] = remote.archive_card,
     hourly: bool = False,
 ) -> Next:
     """Bring `slug` to the state it should be in: one card, held by whoever should hold it.
@@ -138,6 +139,7 @@ def check(
                 remote.log(settings, "listener-restart", f"slug={slug} it holds no session")
                 listener.stop(slug)
                 listener.start(slug)
+            remove_dead_card(settings, slug, cage, archive)
             return Next.DONE
 
         if listener.active(slug):
@@ -147,6 +149,8 @@ def check(
         cards_gone = remote.remove_listener_cards(settings, cage, keep=session.card)
         seen = read_seen(settings, slug)
         if session.card:
+            if seen is not None and seen.card != session.card and not remove_dead_card(settings, slug, cage, archive):
+                return Next.AGAIN  # what is remembered is all that names that card
             known = seen is not None and (seen.pid, seen.card) == (session.pid, session.card)
             now = seen if seen is not None and known else SeenCard(session.pid, session.card)
             wanted = settings.card_name(slug)
@@ -174,6 +178,24 @@ def check(
             remote.log(settings, "close-sent", f"slug={slug} card={seen.card}")
         write_seen(settings, slug, dataclasses.replace(seen, close_sent=True))
         return Next.DONE
+
+
+def remove_dead_card(
+    settings: Settings, slug: str, cage: Path, archive: Callable[[Settings, Path, str], Removal]
+) -> bool:
+    """Archive the last card of a terminal session that is gone. False when that failed.
+
+    Claude archives its own card when it ends. One that was killed could not, and its card
+    stays on the phone beside the listener's, "not connected to the computer" (2026-12-22).
+    When the service cannot be asked, the next change or the hourly check tries again.
+    """
+    seen = read_seen(settings, slug)
+    if seen is None or remote.start_ticks(seen.pid):
+        return True
+    if archive(settings, cage, seen.card) is Removal.FAILED:
+        return False
+    _seen_path(settings, slug).unlink(missing_ok=True)
+    return True
 
 
 def sessions_stamp(cage: Path) -> frozenset[tuple[str, int, int]]:

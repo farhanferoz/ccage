@@ -99,6 +99,14 @@ def enabled_slugs() -> list[str]:
     return sorted(p.name[len(head) : -len(tail)] for p in wants.glob(f"{head}*{tail}"))
 
 
+def is_slot_of_enabled(settings: Settings, target: Project, enabled: list[str]) -> bool:
+    """Is `target` a second session (CCAGE_SLOT) in the folder of a project that is on?"""
+    main = target.slug.partition(remote.SLOT_SEPARATOR)[0]
+    with contextlib.suppress(ValueError):
+        return main in enabled and project(settings, main).path == target.path
+    return False
+
+
 def logged_in(cage: Path) -> bool:
     if shutil.which("claude") is None:
         raise ValueError(f"claude is not on PATH ({os.environ.get('PATH')}): run `ccage remote install` where it is")
@@ -217,8 +225,21 @@ def cmd_check(settings: Settings, args: argparse.Namespace) -> int:
 
 def cmd_yield(settings: Settings, args: argparse.Namespace) -> int:
     """Before a terminal session: stop the listener, remove its card, print the card's name."""
-    if args.project not in enabled_slugs():
-        return 0
+    enabled = enabled_slugs()
+    if args.project not in enabled:
+        if remote.SLOT_SEPARATOR not in args.project:
+            return 0
+        target = project(settings, args.project)
+        if not is_slot_of_enabled(settings, target, enabled):
+            return 0
+        # Else its card lives only as long as the session, and nothing on the phone opens it
+        # again (2026-12-23). Its sign-in may come with this very start, so it is not asked for.
+        try:
+            turn_on(target)
+        except (ValueError, RuntimeError) as exc:  # the wrapper shows no error: the session just starts
+            remote.log(settings, "slot-not-on", f"slug={target.slug} {exc}")
+            return 0
+        remote.log(settings, "slot-on", f"slug={target.slug}")
     target = project(settings, args.project)
     with remote.project_lock(settings, target.slug):
         remote.mark_launch(settings, target.slug, args.pid)
@@ -293,6 +314,14 @@ def cmd_open(settings: Settings, args: argparse.Namespace) -> int:
     return 0
 
 
+def turn_on(target: Project) -> None:
+    """Enable the project's units and have its terminal sessions publish a card."""
+    publish_terminal_sessions(target)
+    (target.cage / "sessions").mkdir(exist_ok=True)
+    _must("start", unit(target.slug, "path"))
+    _must("enable", unit(target.slug), unit(target.slug, "path"))  # last: enabled is what counts as on
+
+
 def cmd_enable(settings: Settings, args: argparse.Namespace) -> int:
     if not (systemd_dir() / UNITS[0]).exists():
         raise ValueError("the units are not installed: run `ccage remote install` first")
@@ -302,10 +331,7 @@ def cmd_enable(settings: Settings, args: argparse.Namespace) -> int:
             raise ValueError(f"{target.slug!r}: systemd needs a project name of letters, digits and _ . : - only")
         if not logged_in(target.cage):
             raise ValueError(f"{target.slug} is not logged in: run `ccage remote login {target.slug}`")
-        publish_terminal_sessions(target)
-        (target.cage / "sessions").mkdir(exist_ok=True)
-        _must("enable", unit(target.slug), unit(target.slug, "path"))
-        _must("start", unit(target.slug, "path"))
+        turn_on(target)
         _check(settings, target.slug)
         print(f"on: {target.slug} ({target.path}), card {settings.card_name(target.slug)}")
     return 0

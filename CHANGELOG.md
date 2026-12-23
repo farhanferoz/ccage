@@ -4,6 +4,16 @@ All notable changes to ccage. Format follows [Keep a Changelog](https://keepacha
 
 ## [Unreleased]
 
+## [0.40.1] — 2026-12-23
+
+Patch: a session that has closed can always be opened again from the phone.
+
+### Fixed
+
+- **A second session in a project's folder keeps its phone card when it closes.** Only the project's main session had a card that stays. A slot (`CCAGE_SLOT`) had one only while it ran: once it had marked itself finished, it was gone from the phone, or stood there as "not connected to the computer", and nothing on the phone could open it. A slot of a project that is on now gets its own card when it starts. For one that is closed today, run `ccage remote enable <project>--<slot>` once. As before, only you open it: a message from another session is kept for you.
+- **The card of a session that was killed leaves the phone.** Claude takes its card away when it ends, which a killed one cannot do, so a dead card stayed beside the new one.
+- **A finished session is closed only after its closing reply.** `ccage-auto` took ten seconds without a new line in the transcript for the end of the turn. The independent check added in 0.39.0 runs longer than that, so six sessions in one evening were closed during it and never gave their last answer. The transcript now has to say that the turn is over. It is closed all the same after ten minutes (was three; `CCAGE_AUTOCK_DONE_CLOSE_CEILING`).
+
 ## [0.40.0] — 2026-12-22
 
 Minor: only you open a project; what other sessions send to a closed one waits for you.

@@ -18,8 +18,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 
 import ccage_remote as remote
 import ccage_remote_listener as listener_side
-from ccage_remote import CardState
-from ccage_remote_listener import Ended, Next
+from ccage_remote import CardState, Removal
+from ccage_remote_listener import Ended, Next, SeenCard
 
 pytestmark = pytest.mark.skipif(not Path("/proc/self/stat").exists(), reason="reads /proc (Linux only)")
 
@@ -103,6 +103,33 @@ def test_crashed_or_headless_session_does_not_hold_the_card(project):
     project.session(entrypoint="sdk-cli")  # the listener's own session
     project.check()
     assert project.listener.calls == ["start"]
+
+
+@pytest.mark.parametrize("next_one_runs", [False, True])  # the owner may start it again before any check
+def test_card_of_a_killed_session_leaves_the_phone(project, next_one_runs):
+    """Claude archives its own card when it ends; killed, it left one "not connected to the computer" (2026-12-22)."""
+    if next_one_runs:
+        project.session(card="session_2")
+    asked, answers = [], [Removal.FAILED, Removal.REMOVED]
+
+    def check():
+        return project.check(archive=lambda settings, cage, card: asked.append(card) or answers.pop(0))
+
+    listener_side.write_seen(project.settings, "proj", SeenCard(dead_pid(), "session_1"))
+    assert check() is (Next.AGAIN if next_one_runs else Next.DONE)  # the service cannot be reached: not forgotten
+    assert (check(), check()) == (Next.DONE, Next.DONE)
+    assert asked == ["session_1", "session_1"]
+
+
+def test_card_of_a_session_that_is_still_ending_or_resumed_is_left_alone(project):
+    def never(*_):
+        pytest.fail("archived")
+
+    listener_side.write_seen(project.settings, "proj", SeenCard(os.getpid(), "session_1"))
+    assert project.check(archive=never) is Next.DONE  # Claude does it itself
+    listener_side.write_seen(project.settings, "proj", SeenCard(dead_pid(), "session_1"))
+    project.session(card="session_1")
+    assert project.check(archive=never) is Next.DONE
 
 
 def test_listener_that_holds_no_card_is_restarted_by_the_hourly_check_only(project):

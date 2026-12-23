@@ -917,6 +917,8 @@ One Remote Control card per project in the Claude app, whether or not anything i
 | Send more messages | You are talking to that terminal session. |
 | Archive the card | The session saves a checkpoint and closes, then a fresh card appears. |
 
+A session that has closed keeps its card: it waits on the phone under the same name, and your next message opens the project again. This holds for a second session in the same folder too (`CCAGE_SLOT=review`): while its project is on, each start of it turns its own card on, `<prefix>:<project>--review`. For a slot without a card, set `"remoteControlAtStartup": false` in its `settings.json`. When you give a slot up, run `ccage remote disable <project>--<slot>`: turning the project off leaves the cards of its slots.
+
 On the computer, open the same session by the project's name: `shpool attach <project>` or `tmux attach -t <project>` (tmux shows a dot in the name as `_`). While another program is open in that terminal, the phone's session is called `<project>-2` (or the next free number) instead, and the program is left alone; a program opened less than `CCAGE_REMOTE_SETTLE_S` ago is taken for a Claude session starting, and the message is refused; the phone card keeps its name. A session you start there with `claude` or `ccage-auto` takes the card, and closing it gives the card back. Only a session under `ccage-auto` can be closed by archiving; a plain `claude` just loses its card.
 
 ### Messages from other sessions
@@ -975,7 +977,7 @@ A systemd path unit watches each project's `sessions` folder. Claude writes ther
 
 - `enable` sets `remoteControlAtStartup` in the project's settings, because a terminal session has no card without it.
 - Every start of a terminal session archives the listener's card, so they collect in the app's archived list.
-- Slots of one folder share ccage's "session done" marker, so archiving the card of one closes every `ccage-auto` session in that folder.
+- A session that was killed leaves a card that says it is not connected. It is archived at the next change in the project, or by the hourly check.
 - A message over 100,000 bytes stays in the phone's own session.
 - The services use the `PATH` you installed from; run `ccage remote install` again when Claude or ccage moves. Without lingering (`loginctl enable-linger`) the cards go when you log out.
 
@@ -1016,7 +1018,7 @@ Every duration, window, cap and count the tools use is a variable with today's v
 | `CCAGE_AUTOCK_ESC_TAIL` | `0.2` | Extra seconds after Escape before the next key, so the two are not read as one Alt-key. |
 | `CCAGE_AUTOCK_EXIT_GRACE` | `8.0` | Seconds to wait for a typed `/exit` to take before signalling the child. |
 | `CCAGE_AUTOCK_EXIT_KILL_GRACE` | `3.0` | Seconds to wait after SIGHUP, then again after SIGKILL, for the child to exit. |
-| `CCAGE_AUTOCK_DONE_CLOSE_CEILING` | `180.0` | Longest wait (s) for the transcript to go quiet before the done-marker close types `/exit` anyway. |
+| `CCAGE_AUTOCK_DONE_CLOSE_CEILING` | `600.0` | Longest wait (s) for the turn that wrote the done marker to end and the transcript to go quiet, before the done-marker close types `/exit` anyway. |
 | `CCAGE_AUTOCK_MAX_RENUDGE` | `1` | Soft re-nudges before escalating to the hard path. |
 | `CCAGE_AUTOCK_HARD_MARGIN` | `20.0` | Percentage points above soft at which hard defaults when `CCAGE_AUTOCK_HARD` is unset (capped at 100). |
 | `CCAGE_AUTOCK_RENUDGE_MARGIN` | `5.0` | Percentage points below hard at which the occupancy-anchored re-nudge fires. |

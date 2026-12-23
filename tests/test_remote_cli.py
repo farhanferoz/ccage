@@ -148,6 +148,36 @@ def test_yield_names_the_card_only_for_a_project_that_is_on(home, capsys, monkey
     assert remote.launch_under_way(remote.Settings.load(), "proj")
 
 
+def test_slot_of_a_project_that_is_on_gets_its_own_standing_card(home, capsys, monkeypatch):
+    """Else nothing on the phone opens it again once it has closed (automl--rbc, 2026-12-23)."""
+    home_dir, calls = home
+    monkeypatch.setattr(remote, "_call", lambda *a, **k: None)
+
+    def cage(slug, folder):
+        (home_dir / folder).mkdir(exist_ok=True)
+        (home_dir / f".claude-{slug}").mkdir(exist_ok=True)
+        (home_dir / f".claude-{slug}/.owning_path").write_text(f"{home_dir / folder}\n")
+
+    def start(slug):
+        calls.clear()
+        assert cli.main(["yield", slug, str(os.getpid())]) == 0
+        return capsys.readouterr().out, [c for c in calls if c.startswith("enable")]
+
+    cage("proj--two", "work")
+    assert start("proj--two") == ("", [])  # the project itself is not on
+    turn_on(home_dir)
+    assert start("proj--two") == ("box:proj--two\n", ["enable ccage-remote@proj--two.service ccage-remote@proj--two.path"])
+    assert "start ccage-remote@proj--two.path" in calls
+    assert json.loads((home_dir / ".claude-proj--two/settings.json").read_text())["remoteControlAtStartup"] is True
+    cage("proj--three", "elsewhere")  # another folder's session, not a slot of this project
+    cage("proj--four", "proj--four")  # a folder of that very name
+    assert start("proj--three") == start("proj--four") == ("", [])
+    cage("proj--five", "work")
+    (home_dir / ".claude-proj--five/settings.json").write_text('{"remoteControlAtStartup": false}')
+    assert start("proj--five") == ("", [])  # the user said no; the wrapper hides the error, so the log has it
+    assert "slot-not-on slug=proj--five" in (remote.Settings.load().state_dir / "remote.log").read_text()
+
+
 def test_yield_that_fails_leaves_no_launch_behind(home, monkeypatch):
     home_dir, _ = home
     turn_on(home_dir)
