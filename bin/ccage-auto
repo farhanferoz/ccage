@@ -300,7 +300,7 @@ ESC_TAIL = _num(os.environ.get("CCAGE_AUTOCK_ESC_TAIL"), 0.2)   # _clean_input: 
 EXIT_GRACE = _num(os.environ.get("CCAGE_AUTOCK_EXIT_GRACE"), 8.0)   # wait for /exit to take before signalling the pty child
 EXIT_KILL_GRACE = _num(os.environ.get("CCAGE_AUTOCK_EXIT_KILL_GRACE"), 3.0)   # wait after SIGHUP, then after SIGKILL
 DONE_IDLE_GRACE = 10.0  # transcript quiet for this long before closing on done
-DONE_CLOSE_CEILING = _num(os.environ.get("CCAGE_AUTOCK_DONE_CLOSE_CEILING"), 180.0)   # ...but never wait longer than this to close
+DONE_CLOSE_CEILING = _num(os.environ.get("CCAGE_AUTOCK_DONE_CLOSE_CEILING"), 600.0)   # ...but never wait longer than this to close (of 125 such turns the longest took 356 s)
 COOLDOWN = 30.0         # ignore thresholds for this long after a reset
 NUDGE_TIMEOUT = 600.0   # weekly-floor stand-down only: re-nudge if the model
                         # hasn't confirmed after this long (no occupancy signal
@@ -1179,19 +1179,22 @@ def _row_time(row):
         return None
 
 
+def _conversation_backwards(path):
+    """The user and assistant rows of the main conversation in the transcript's tail, newest first."""
+    for line in reversed(_tail(path)):
+        if b'"assistant"' not in line and b'"user"' not in line:       # cheap prefilter only
+            continue
+        row = _json_row(line)
+        if row is not None and not row.get("isSidechain") and row.get("type") in ("user", "assistant"):
+            yield row
+
+
 def last_turn_times(path):
     """(newest user or assistant row, newest answer of a model), epoch seconds, None where the tail has none.
 
     The file's own time says neither: Claude Code adds bookkeeping rows with no request behind them."""
     newest = None
-    for line in reversed(_tail(path)):
-        if b'"assistant"' not in line and b'"user"' not in line:
-            continue
-        row = _json_row(line)
-        if row is None:
-            continue
-        if row.get("isSidechain") or row.get("type") not in ("user", "assistant"):
-            continue
+    for row in _conversation_backwards(path):
         at = _row_time(row)
         if at is None:
             continue
@@ -1304,6 +1307,16 @@ def has_pending_tool_use(path, unknown=True):
             answered.update(b.get("tool_use_id") for b in content
                             if isinstance(b, dict) and b.get("type") == "tool_result")
     return bool(issued - answered) if seen else unknown
+
+
+def turn_over(path):
+    """Did the last answer in this transcript end its turn? True where no turn can be seen.
+
+    The time since the file last grew cannot tell: a long command, or a long answer being
+    written, adds no row until it is done. A turn still runs after a user row (a prompt, a
+    command's result, a hook's refusal) and after an answer that called a tool."""
+    row = next(_conversation_backwards(path), None)
+    return row is None or (row["type"] == "assistant" and (row.get("message") or {}).get("stop_reason") != "tool_use")
 
 
 def parse_window_map(spec):
@@ -3946,8 +3959,8 @@ class Watcher:
 
     def _transcript_quiet_for(self):
         """Seconds since the active transcript last grew, or a large number when
-        there is nothing to read. Used by the done-marker close to tell "the turn
-        that wrote the marker has finished" from "it is still running", without
+        there is nothing to read. Used by the done-marker close, beside turn_over(), to
+        leave a hook time to refuse the last answer, without
         depending on self.last_growth -- which is only refreshed further down the
         poll body, past the point the done branch returns from."""
         path = self.folder.transcript(self.start_time)
@@ -4082,15 +4095,19 @@ class Watcher:
                 # part-way through one: the checkpoint skill writes it at step 8
                 # and `--final --tidy` then runs the whole tidy pass afterwards
                 # ("both run, in that order"). Closing 12s after the marker would
-                # cut that off. The transcript's own mtime is the fact that says
-                # the turn ended -- no model claim involved -- with a ceiling so a
-                # session that never goes quiet still closes.
+                # cut that off. The transcript's own rows say whether the turn ended
+                # -- no model claim involved -- and its mtime that nothing followed,
+                # with a ceiling so a session that never ends its turn still closes.
+                # The mtime alone closed six sessions on 2026-12-22 during the
+                # checkpoint's independent check, before their closing reply.
                 quiet_for = self._transcript_quiet_for()
                 waited = time.time() - self.done_seen_at
-                if quiet_for < cfg.done_grace and waited < DONE_CLOSE_CEILING:
+                transcript = self.folder.transcript(self.start_time)
+                over = transcript is None or turn_over(transcript)
+                if (quiet_for < cfg.done_grace or not over) and waited < DONE_CLOSE_CEILING:
                     continue
-                self._log("closing claude session (transcript quiet %.0fs, "
-                          "waited %.0fs since the marker)" % (quiet_for, waited))
+                self._log("closing claude session (transcript quiet %.0fs, turn %s, waited %.0fs since the marker)"
+                          % (quiet_for, "over" if over else "STILL RUNNING", waited))
                 self._close_session()
                 self.stop = True
                 break

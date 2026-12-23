@@ -401,7 +401,7 @@ confirmed = False
 cleared = False
 busy_until = 0.0      # done_busy: keep the turn producing output until this time
 clear_seen_at = 0.0   # clear_queued: when /clear was typed (rotation comes later)
-busy_logged = False
+busy_logged = silent = False
 # A run that ends on its asserted condition has the deadline only as a backstop, so it gets
 # room for a loaded machine: a passing run is no longer for it, a tight one failed at load 59.
 BACKSTOP_S = 90.0
@@ -570,10 +570,17 @@ while time.time() < deadline:
             with open(os.path.join(os.getcwd(), ".ccage-session-done"), "w") as f:
                 f.write("done\n")
             confirmed = True
-            busy_until = time.time() + 6
-        if confirmed and time.time() < busy_until:
+            busy_until = time.time() + 8
+        if confirmed and time.time() < busy_until - 5:
             append_turn(300000, text="still tidying")
+        elif confirmed and time.time() < busy_until:
+            # Then a command that prints nothing for longer than the grace (2 s): six sessions
+            # were closed during one on 2026-12-22, the checkpoint's independent check.
+            if not silent:
+                append_turn(300000, text="checking", stop_reason="tool_use")
+                silent = True
         elif confirmed and not busy_logged:
+            append_turn(300000, text="the closing reply", stop_reason="end_turn")
             # Stamp the capture so the test can prove /exit came AFTER the turn
             # finished, not during it.
             cap.write(b"MARKER_DONE\n")
