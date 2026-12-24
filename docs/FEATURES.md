@@ -692,7 +692,7 @@ An idle stretch ends, and the counter and the logged skip reasons start over, on
 
 ### Observability
 
-Every ping is logged to `<cage>/ccage-autock.log` as `keep-warm ping 2/6 at 412k tokens (1h tier)`. A ping that is due but blocked logs its reason once per idle stretch (`keep-warm skipped: …`: tier, token floor, cap, pending tool call, unsent keystrokes, paused). A poll where the quiet interval simply has not elapsed logs nothing. The watcher's start line and `ccage-auto --status` show the settings in force and any control-file override.
+The Stop guard lets a turn end that a ping opened and in which nothing else was done (`path=cache-refresh` in its log): the stop before it was judged, and "ok" names no open item. Every ping is logged to `<cage>/ccage-autock.log` as `keep-warm ping 2/6 at 412k tokens (1h tier)`. A ping that is due but blocked logs its reason once per idle stretch (`keep-warm skipped: …`: tier, token floor, cap, pending tool call, unsent keystrokes, paused). A poll where the quiet interval simply has not elapsed logs nothing. The watcher's start line and `ccage-auto --status` show the settings in force and any control-file override.
 
 ### With the idle supervisor
 

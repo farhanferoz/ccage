@@ -228,6 +228,26 @@ def test_unreadable_watchers_do_not_manufacture_a_block(tmp_path):
     assert c.stop("Waiting.", path_only_stub=True) == ""
 
 
+# A cache refresh asks for "ok" alone, which names no item (24 Dec 2026: two refreshes, two long replies on top).
+def test_a_cache_refresh_ends_with_its_ok_and_nothing_else_does(tmp_path):
+    c = new_cage(tmp_path, plan="- [ ] 1.1 A choice\n  Carrier: owner\n")
+    ping = {"type": "user", "origin": {"kind": "human"}, "message": {
+        "content": "[keep-warm] Automated cache refresh while you are away. Reply with only: ok"}}
+    ok = {"type": "assistant", "message": {"content": [{"type": "text", "text": "ok"}]}}
+    c.append(ping)
+    c.append(ok)
+    assert c.stop("ok") == ""
+    assert "DECISION=allow path=cache-refresh" in c.last_log()
+    for then in (c.tool_call, c.typed,
+                 lambda: c.append({"type": "attachment", "attachment": {
+                     "type": "queued_command", "prompt": "and the paper?", "origin": {"kind": "human"}}})):
+        c.append(ping)
+        then()
+        c.append(ok)
+        assert "1.1: " in c.stop("ok")
+        c.tool_call()                       # its own counter starts again
+
+
 # (6) anti-loop by this guard's own counter, reset by real work.
 def test_yields_after_max_blocks_with_no_tool_call(tmp_path):
     plan = "- [ ] 1.1 Workable item\n"

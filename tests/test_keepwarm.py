@@ -186,6 +186,7 @@ def test_all_gates_open_types_one_ping_and_logs_it(h):
     assert h.tick() == 1
     assert h.typed == [AUTO.KEEPWARM_PING]
     assert "\n" not in AUTO.KEEPWARM_PING            # one line, so Enter submits it
+    assert AUTO.KEEPWARM_PING.startswith(AUTO._ccage_typed.ccage_plan.KEEPWARM_PREFIX)   # the Stop guard knows it by this
     assert h.w.kw_pings == 1
     assert h.logged(f"keep-warm ping 1/{AUTO.KEEPWARM_MAX} at 300k tokens (1h tier)")
 

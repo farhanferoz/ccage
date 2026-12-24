@@ -684,6 +684,16 @@ def user_recently_typed():
         return True
 
 
+def only_refreshed_cache():
+    """True if ccage-auto's cache refresh opened this turn and nothing else was done in it (ccage_typed). The stop
+    before it was judged, and its reply is "ok" alone, which names no item: judged too, every refresh cost a second,
+    long reply (autocast-private, 24 Dec 2026, twice). Unreadable: judged like any other turn."""
+    try:
+        return ccage_typed is not None and ccage_typed.only_refreshed_cache(pathlib.Path(TRANSCRIPT))
+    except OSError:
+        return False
+
+
 def serial_gate_path():
     """This session's serial-gate marker: the file that declares a wait serial by design."""
     return os.path.join(SESSION_DIR, "serial-gate")
@@ -1270,6 +1280,10 @@ write_parked()
 # where this check used to live).
 if MODE == "off":
     log_decision("allow", "mode-off")
+    allow()
+
+if only_refreshed_cache():
+    log_decision("allow", "cache-refresh")
     allow()
 
 # `stop_hook_active` is LOGGED, NEVER OBEYED (2026-11-28). The platform sets it when ANY Stop

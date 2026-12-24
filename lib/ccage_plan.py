@@ -123,10 +123,11 @@ GUARD_BUDGET_S = 480
 # MACHINE_PREFIXES, and goes quiet if it is renamed.
 PEER_PREFIXES = ("<cross-session-message", "Another Claude session sent a message",
                  "A peer session sent a message")   # lib/ccage_remote.py opens no session for one of these
+KEEPWARM_PREFIX = "[keep-warm]"                # ccage-auto's cache refresh (KEEPWARM_PING); its turn asks for "ok" alone
 STARTED_BY = "Started by the session "        # the first text of a session that another one opened (`ccage remote open`)
 MACHINE_PREFIXES = ("<system-reminder>", "<teammate-message", *PEER_PREFIXES,
                     "[SYSTEM NOTIFICATION", "Stop hook feedback",
-                    "[auto-checkpoint]", "[supervisor]", "[keep-warm]",
+                    "[auto-checkpoint]", "[supervisor]", KEEPWARM_PREFIX,
                     "[weekly-limit floor]", "[ccage circuit-breaker]", "Resume the task from RESUME.md", "[queued ",
                     "The owner archived this session's phone card",
                     STARTED_BY)

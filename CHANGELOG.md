@@ -4,6 +4,10 @@ All notable changes to ccage. Format follows [Keep a Changelog](https://keepacha
 
 ## [Unreleased]
 
+### Fixed
+
+- **A cache refresh no longer costs a second, long reply.** While you are away `ccage-auto` types a refresh that asks for "ok" alone. The Stop hook then refused that "ok", because it names none of the open items that wait for you, and the session wrote its whole list again. A turn that a refresh opened, in which no tool was called and nothing else arrived, now ends with its "ok", logged as `path=cache-refresh`. Every other turn is judged as before.
+
 ## [0.40.1] — 2026-12-23
 
 Patch: a session that has closed can always be opened again from the phone.

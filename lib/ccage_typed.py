@@ -300,6 +300,21 @@ def typed_within(transcript: Path, window_s: float, *, now: float | None = None,
     return typed_since(transcript, (time.time() if now is None else now) - window_s, **kw)
 
 
+def only_refreshed_cache(transcript: Path) -> bool:
+    """True if the turn that ends now is ccage-auto's cache refresh and nothing more: its text is the last thing the
+    session was sent, and no tool was called since. Raises OSError."""
+    for raw in _lines_reversed(transcript, READ_CHUNK_BYTES):
+        row = ccage_plan.json_row(raw)
+        if row is None:
+            continue
+        if row.get("type") == "user" or ccage_plan.queued_command(row) is not None:   # a tool's result is a user row too
+            return typed_text(row).lstrip().startswith(ccage_plan.KEEPWARM_PREFIX)
+        content = (row.get("message") or {}).get("content") if row.get("type") == "assistant" else None
+        if any(isinstance(part, dict) and part.get("type") == "tool_use" for part in content or []):
+            return False
+    return False
+
+
 def writes_file(tool: str, given: dict, target: Path) -> bool:
     """True if a tool call writes `target`. A shell command counts when it names the file and holds a writing form; a
     script that only reads it and writes another file is taken for a write too, as the file it opens is not known."""
