@@ -447,6 +447,43 @@ def test_transcript_quiet_for_tracks_the_active_transcript(tmp_path):
     assert 59 <= quiet < 61
 
 
+@pytest.mark.parametrize("prompt, origin, draft, after, stays", [
+    ("Ensure it is not throwaway", "human", False, True, True),     # 2026-12-24: closed six minutes into this work
+    ("Ensure it is not throwaway", "human", False, False, False),   # written before the mark: already dealt with
+    ("[keep-warm] Automated cache refresh", "human", False, True, False),
+    ("a task finished", "task-notification", False, True, False),
+    (None, None, True, True, True),                                 # half a message in the box
+])
+def test_the_owners_next_message_keeps_a_finished_session_open(tmp_path, monkeypatch, prompt, origin, draft, after, stays):
+    monkeypatch.delenv("CCAGE_SLOT", raising=False)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "cage"))
+    rw = RecordingWatcher(tmp_path, poll=0.01, done_grace=0.0, exit_on_done=True, init_prompt="", soft=50.0, hard=70.0, renudge=65.0)
+    w, now = rw.w, time.time()
+    w.start_time = now - 600
+    marker = tmp_path / ".ccage-session-done"
+    marker.touch()
+    os.utime(marker, (now - 300,) * 2)
+    injected = tmp_path / "cage" / "stop_guard_state" / (AUTO.cwd_slug(str(tmp_path)) + ".injected")
+    injected.parent.mkdir(parents=True)
+    injected.touch()
+    typed = now - 275 if after else now - 400
+    os.utime(injected, (typed,) * 2)      # typed beside our own keystrokes, it still counts
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(typed))
+    rows = [{"type": "user", "timestamp": stamp, "origin": {"kind": origin}, "message": {"role": "user", "content": prompt}}] if prompt else []
+    rows.append({"type": "assistant", "timestamp": stamp, "message": {"role": "assistant", "stop_reason": "end_turn", "content": []}})
+    (tmp_path / "s.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    w.gate.draft = draft
+    closed = []
+    monkeypatch.setattr(w, "_close_session", lambda: closed.append(True))
+    thread = threading.Thread(target=w.run, daemon=True)
+    thread.start()
+    thread.join(1.0)
+    w.stop = True
+    thread.join(5.0)
+    assert bool(closed) is not stays, rw.logs
+    assert marker.exists() is (not stays or draft), rw.logs
+
+
 def test_exit_on_done_defaults_on_and_flags_win(monkeypatch):
     monkeypatch.delenv("CCAGE_AUTOCK_EXIT_ON_DONE", raising=False)
     assert AUTO.Config([]).exit_on_done is True

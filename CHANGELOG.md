@@ -6,6 +6,8 @@ All notable changes to ccage. Format follows [Keep a Changelog](https://keepacha
 
 ### Fixed
 
+- **A session you are talking to is no longer closed.** `/checkpoint --final` marks a session finished, and `ccage-auto` closes it at the next quiet moment. The mark stood even when you wrote again: the session went on with your new request and was closed between two turns, six minutes later. Your message now withdraws the mark, and the session is closed only once it is marked finished again. A message half typed in the prompt box also holds the close, for ten minutes at most. The circuit breaker, and the watcher under `--no-exit-on-done`, go on after a withdrawn mark; both used to end for good.
+- **Mechanical work no longer runs on at the analytical effort level unasked.** The effort rules asked "is this analytical now?" beside each of your messages, and the reverse only after a commit, a push or a checkpoint. They now ask it beside each message at the analytical level too, in one sentence, and again after every 25 calls (`askAgainAfter` in `effort-rules.json`).
 - **A cache refresh no longer costs a second, long reply.** While you are away `ccage-auto` types a refresh that asks for "ok" alone. The Stop hook then refused that "ok", because it names none of the open items that wait for you, and the session wrote its whole list again. A turn that a refresh opened, in which no tool was called and nothing else arrived, now ends with its "ok", logged as `path=cache-refresh`. Every other turn is judged as before.
 
 ## [0.40.1] — 2026-12-23

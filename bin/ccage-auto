@@ -3450,7 +3450,29 @@ class Watcher:
         self.sup_acted_at = self.question_wake_at
         return True
 
-    def _user_typed_since(self, path, when):
+    def _mark_withdrawn(self, marked):
+        """True if the owner wrote after the session was marked done: the mark is removed.
+
+        The mark says "nothing is left to do", and a message is new work. Until 2026-12-24
+        it stood: the owner wrote 25 s after `/checkpoint --final`, the session worked on for
+        six minutes, and the first quiet moment between two turns closed it under them.
+        The time of our own keystrokes is not subtracted here: what we type is known by how
+        it opens, and an owner's message missed for being typed beside it would close the
+        session on them."""
+        path = self.folder.transcript(self.start_time)
+        if not path or not self._user_typed_since(path, marked, beside_ours=True):
+            return False
+        try:
+            os.remove(os.path.join(self.cwd, session_done_marker()))
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            self._log("cannot remove %s: %s; the session stays open all the same" % (session_done_marker(), exc))
+        self._log("the owner wrote after the session was marked done — mark withdrawn, the session stays open")
+        self.done_seen_at = 0.0
+        return True
+
+    def _user_typed_since(self, path, when, beside_ours=False):
         """True if the HUMAN typed into this session after `when`.
 
         The same reader as share/hooks/stop_continuation_guard.sh's
@@ -3468,16 +3490,18 @@ class Watcher:
         would clear the hold it just respected, and the fourth exit would
         silently be a one-tick no-op.
 
+        `beside_ours` keeps a row stamped near our own last keystrokes.
+
         An absent or unreadable reader answers False (the hold stays)."""
         if _ccage_typed is None:
             self._log("lib/ccage_typed.py not found; treating the hold as unanswered. Re-run install.sh")
             return False
-        try:
-            injected = os.path.getmtime(
-                os.path.join(self._config_dir(), "stop_guard_state",
-                             cwd_slug(self.cwd) + slot_suffix() + ".injected"))
-        except OSError:
-            injected = None
+        injected = None
+        if not beside_ours:
+            with contextlib.suppress(OSError):
+                injected = os.path.getmtime(
+                    os.path.join(self._config_dir(), "stop_guard_state",
+                                 cwd_slug(self.cwd) + slot_suffix() + ".injected"))
         try:
             return _ccage_typed.typed_since(
                 Path(path), when, injected_at=injected, tolerance_s=INJECTION_TOLERANCE_S)
@@ -4035,7 +4059,8 @@ class Watcher:
             # /clear-survival caveat: this is the load-bearing consumer. Standing
             # down stops the nudge/clear state machine but leaves the claude
             # session itself running for the user.
-            if session_done_mtime(self.cwd) > self.start_time:
+            marked = session_done_mtime(self.cwd)
+            if marked > self.start_time and not self._mark_withdrawn(marked):
                 # INVARIANT: never leave a session CLEARED BUT UNINSTRUCTED.
                 # Once /clear has been typed, either the resume prompt follows
                 # (rotation seen) or the session is closed -- never neither.
@@ -4082,10 +4107,12 @@ class Watcher:
                         self.state = self.NORMAL
                         self.sup_driving = False
                 if not cfg.exit_on_done:
-                    self._log("session marked done (%s) — standing down; "
-                              "no more nudges/clears" % session_done_marker())
-                    self.stop = True
-                    break
+                    # Idle, not ended: a message from the owner withdraws the mark.
+                    if self.done_seen_at == 0.0:
+                        self.done_seen_at = time.time()
+                        self._log("session marked done (%s) — standing down; "
+                                  "no more nudges/clears" % session_done_marker())
+                    continue
                 if self.done_seen_at == 0.0:
                     self.done_seen_at = time.time()
                     self._log("session marked done (%s) — closing the claude "
@@ -4104,7 +4131,8 @@ class Watcher:
                 waited = time.time() - self.done_seen_at
                 transcript = self.folder.transcript(self.start_time)
                 over = transcript is None or turn_over(transcript)
-                if (quiet_for < cfg.done_grace or not over) and waited < DONE_CLOSE_CEILING:
+                # A draft in the box is the owner about to write; closing would wipe it.
+                if (quiet_for < cfg.done_grace or not over or self.gate.draft) and waited < DONE_CLOSE_CEILING:
                     continue
                 self._log("closing claude session (transcript quiet %.0fs, turn %s, waited %.0fs since the marker)"
                           % (quiet_for, "over" if over else "STILL RUNNING", waited))
@@ -4523,15 +4551,21 @@ class SubagentWatcher:
         self._log("ccb watcher start: max_tier=%s soft=%dmin stale=%dmin hard=%dmin poll=%.0fs"
                   % (self.cfg.max_tier.value, self.cfg.t_soft_min, self.cfg.t_stale_min,
                      self.cfg.t_hard_min, self.poll))
+        standing_down = False
         while not self.stop:
             time.sleep(self.poll)
             # Stand down with the session when its work is marked done, matching
             # the context watcher (line ~845). ccage-auto owns the /clear cycle,
             # so the done-marker is read with no /clear-survival caveat.
+            # Idle, not ended: the owner's next message withdraws the mark (Watcher._mark_withdrawn).
             if session_done_mtime(self.cwd) > self.start_time:
-                self._log("session marked done — ccb standing down")
-                self.stop = True
-                break
+                if not standing_down:
+                    self._log("session marked done — ccb standing down")
+                standing_down = True
+                continue
+            if standing_down:
+                self._log("mark withdrawn — ccb watching again")
+            standing_down = False
             try:
                 with self.tick_lock:
                     self._tick()

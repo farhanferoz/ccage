@@ -683,6 +683,9 @@ You never write or delete this file by hand — §3 step 8 calls
 is slot-scoped like RESUME (`.ccage-session-done.<slot>` under `CCAGE_SLOT`), so
 finishing one session does not close another one open in the same folder.
 
+**A message from the owner after `--final` withdraws the mark** (`ccage-auto` removes the file and the session stays
+open): it is new work. When that is done, run `/checkpoint --final` again.
+
 **When to reach for `--final`:** the session's actual task is done and you're
 winding down — the human is wrapping up for the day, or an autonomous `ccage-auto`
 run (where installed) has finished its objective. Not for routine mid-work saves (that's plain
