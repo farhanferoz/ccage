@@ -452,6 +452,21 @@ test('mechanical work at the analytical level is asked about, once for each mess
   expect(await w.told('Skill', { skill: 'checkpoint' })).toBe(undefined)
 })
 
+test('a long stretch at the analytical level is asked about again, whatever its calls', async ($, on) => {
+  const w = await world($, on, { [PROJECT]: '{"askAgainAfter":3}' })
+  const run = () => w.told('Bash', { command: 'gcloud iam service-accounts list' })
+  await w.step()
+  await w.skill('analytical')
+  expect(await w.told('Skill', { skill: 'checkpoint' })).toMatch(/that call was mechanical/)
+  for (let round = 0; round < 2; round++) {
+    expect(await run()).toBe(undefined)
+    expect(await run()).toBe(undefined)
+    expect(await run()).toMatch(/3 calls have gone by.*`mechanical`/)
+  }
+  await w.skill('mechanical')
+  for (let i = 0; i < 4; i++) expect(await run()).toBe(undefined)
+})
+
 test('which calls count as mechanical is a setting', async ($, on) => {
   const w = await world($, on, { [PROJECT]: '{"mechanicalCalls":["(","^Bash make release"]}' })
   await w.step()
@@ -488,7 +503,9 @@ test('at the mechanical level a new message, then an analytical call, brings the
   expect(await w.told('Skill', { skill: 'writing-style' })).toMatch(/still medium.*`analytical`/)
   expect(await w.told('Skill', { skill: 'my-plugin:writing-plans' })).toBe(undefined)
   await w.skill('analytical')
-  expect(await beside('And the next one')).toBe(undefined)
+  // Session 46a5d226, 2026-12-24: the design was approved with this one letter, and was built at xhigh.
+  expect(await beside('y')).toMatch(/is at xhigh.*`mechanical`/)
+  expect(await beside('a task finished', 'task-notification')).toBe(undefined)
   expect(await w.told('Skill', { skill: 'writing-style' })).toBe(undefined)
   await w.skill('mechanical')
   await w.owner('analytical=medium')

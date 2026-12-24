@@ -27,6 +27,8 @@ export type Session = {
   isProvisional?: boolean
   /** A call of the other kind of work was seen and the session was asked about it, since the owner's last message. */
   isAsked?: boolean
+  /** Calls made at the analytical level since the session was last asked, or last declared its work. */
+  calls?: number
   /** What the owner typed lately, for checking a quote. */
   typed?: string[]
 }

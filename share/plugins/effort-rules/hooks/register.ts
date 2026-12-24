@@ -15,6 +15,8 @@ type Config = {
   mechanicalCalls: readonly string[]
   /** The same for analytical work. */
   analyticalCalls: readonly string[]
+  /** At the analytical level the question comes back after this many calls, whatever they were. */
+  askAgainAfter: number
 }
 type Scope = 'session' | 'project' | 'global'
 type Outcome = { text: string; isRefused?: true }
@@ -38,6 +40,7 @@ const DEFAULTS: Config = {
     '^EnterPlanMode$',
     String.raw`^Skill (?:\S+:)?(?:brainstorming|systematic-debugging|writing-(?:plans|style)|research-(?:plan|report)|results-note|explainer-page|figure-workflow|programme-plan|methodology-review)$`,
   ],
+  askAgainAfter: 25,
 }
 const PLUGIN = 'effort-rules'
 const SKILL = 'effort-rules:set'
@@ -59,9 +62,9 @@ const USAGE =
   ' (add --session, --project or --global to say how far it reaches)'
 
 const SECTION = `# Effort rules
-This session's effort level follows the kind of work, by rules the user set. You switch it yourself: do not ask the user to run /effort. When the kind of work changes, and before you start it, call the Skill tool with skill \`${SKILL}\` and one of these as args:
+This session's effort level follows the kind of work, by rules the user set. You switch it yourself: do not ask the user to run /effort. When the kind of work changes, also in the middle of a turn, and before you start it, call the Skill tool with skill \`${SKILL}\` and one of these as args:
 - \`analytical\`: design, planning, debugging, finding a cause, unclear trade-offs, review, interpreting results, writing or explaining for a reader.
-- \`mechanical\`: carrying out a settled spec, commits, moves, renames, formatting, running known commands, status reports.
+- \`mechanical\`: carrying out a settled spec, commits, moves, renames, formatting, running known commands, status reports. Once a cause is found or a design is settled, building it is mechanical.
 Make that call alone and wait for its result: anything sent beside it still runs at the old level. Call it at the first piece of work too. Do not call it again while the kind stays the same, nor for a one-line answer. Say the new level in one short line of your reply. A level name as args (\`high\`) is your own choice, and is refused unless the user has permitted that. If a call is refused, carry on at the level in force.
 When the user asks for something about effort in their own words, call the same skill with the request, then their whole sentence copied exactly in double quotes: \`fix <level> "<words>"\` (stay at one level), \`auto "<words>"\` (back to these rules), \`discretion on "<words>"\` or \`discretion off "<words>"\` (you may choose levels yourself, or not), \`analytical=<level> mechanical=<level> "<words>"\` (this project's rules), \`off "<words>"\` or \`on "<words>"\` (this project). Never quote words that do not ask for it.`
 
@@ -116,6 +119,7 @@ const checked = (raw: any): Partial<Config> => {
     if (typeof raw?.[key] === 'boolean') out[key] = raw[key]
   for (const key of ['mechanicalCalls', 'analyticalCalls'] as const)
     if (Array.isArray(raw?.[key])) out[key] = raw[key].filter(isPattern)
+  if (Number.isInteger(raw?.askAgainAfter) && raw.askAgainAfter > 0) out.askAgainAfter = raw.askAgainAfter
   return out
 }
 
@@ -346,7 +350,7 @@ const sessionRequest = async ($: EngineInterface, args: string): Promise<Outcome
 
   const asked = args.trim()
   if (isKind(asked)) {
-    await update($, session, (was: Session) => ({ ...was, kind: asked, level: c[asked], isAsked: false }))
+    await update($, session, (was: Session) => ({ ...was, kind: asked, level: c[asked], isAsked: false, calls: 0 }))
     return { text: `Effort is now ${c[asked]} (${asked} work).` }
   }
   if (isLevel(asked)) {
@@ -367,7 +371,7 @@ const sessionRequest = async ($: EngineInterface, args: string): Promise<Outcome
 }
 
 /** The kind of work in force and the other one, when the session may switch and the switch would change the level. */
-const other = async ($: EngineInterface): Promise<{ level: Level; to: Kind; calls: readonly string[] } | undefined> => {
+const other = async ($: EngineInterface): Promise<{ level: Level; to: Kind; calls: readonly string[]; askAgainAfter: number } | undefined> => {
   const s = await read($, session)
   if (s.fixed || s.isOwners || (s.level && !s.kind)) return
   const c = await config($)
@@ -375,9 +379,10 @@ const other = async ($: EngineInterface): Promise<{ level: Level; to: Kind; call
   if (!c.enabled || !isLevel(level)) return
   const to = s.kind === 'mechanical' ? 'analytical' : 'mechanical'
   const change = LEVELS.indexOf(c[to]) - LEVELS.indexOf(level)
-  return (to === 'analytical' ? change > 0 : change < 0) ? { level, to, calls: c[`${to}Calls`] } : undefined
+  return (to === 'analytical' ? change > 0 : change < 0) ? { level, to, calls: c[`${to}Calls`], askAgainAfter: c.askAgainAfter } : undefined
 }
 const asked = async ($: EngineInterface, about: string, { level, to }: { level: Level; to: Kind }): Promise<string> => {
+  await update($, session, (was: Session) => ({ ...was, calls: 0 }))
   await log($, 'plugin', about.slice(0, 80), { text: `asked whether the work is ${to} now (${level})` })
   return `call the Skill tool with skill \`${SKILL}\` and args \`${to}\`, alone, before anything else.`
 }
@@ -386,26 +391,35 @@ const asked = async ($: EngineInterface, about: string, { level, to }: { level: 
  * The question the session did not ask itself: a call of the other kind of work than the one in force. The rule
  * alone, read once at the start, let 13 of 22 analytical stretches run on into mechanical work (2026-12-20). Asked
  * once for each message of the owner's and each declared kind: one commit inside analytical work is no reason to switch.
+ * At the analytical level it also comes back after `askAgainAfter` calls: on 2026-12-24 accounts were set up and a
+ * settled script written at xhigh, by commands no pattern names.
  */
 const question = async ($: EngineInterface, e: any): Promise<string | undefined> => {
-  if ((await read($, session)).isAsked) return
   const next = await other($)
+  if (!next) return
   const call = signature(e)
-  if (!next?.calls.some(pattern => new RegExp(pattern).test(call))) return
+  const { isAsked, calls = 0 } = await update($, session, (was: Session) => ({ ...was, calls: (was.calls ?? 0) + 1 }))
+  const isLong = next.to === 'mechanical' && calls >= next.askAgainAfter
+  const isShown = !isAsked && next.calls.some(pattern => new RegExp(pattern).test(call))
+  if (!isShown && !isLong) return
   await update($, session, (was: Session) => ({ ...was, isAsked: true }))
   const how = await asked($, call, next)
-  return `Effort is still ${next.level}, and that call was ${next.to} work. If what is left to do now is ${next.to} too, ${how} If it was one step inside ${next.to === 'mechanical' ? 'analytical' : 'mechanical'} work, carry on.`
+  const why = isShown ? `that call was ${next.to} work` : `${calls} calls have gone by since the kind of work was last considered`
+  return `Effort is still ${next.level}, and ${why}. If what is left to do now is ${next.to} too, ${how} If ${isShown ? 'it was one step inside' : 'it is still'} ${next.to === 'mechanical' ? 'analytical' : 'mechanical'} work, carry on.`
 }
 
 /**
- * The same at the mechanical level, beside a new message: 19 of the 23 long mechanical stretches of 20-21 December
+ * The same beside a new message, at either level. At the mechanical one: 19 of the 23 long mechanical stretches of 20-21 December
  * had one, and most that drifted into design or writing did so there, with no call to show it. It comes before the
- * work, and does not use up the question a call may bring.
+ * work, and does not use up the question a call may bring. At the analytical one, a "yes" or "go on" is where a design
+ * ends and its carrying out begins: until 2026-12-24 nothing was asked there, and the work ran on at xhigh.
  */
 const messageQuestion = async ($: EngineInterface, from: string): Promise<string | undefined> => {
   const next = await other($)
-  if (next?.to !== 'analytical') return
+  if (!next) return
   const how = await asked($, `message (${from})`, next)
+  if (next.to === 'mechanical')
+    return `Effort is at ${next.level}, for analytical work. If only carrying out what is settled is left, ${how}`
   return `Effort is at ${next.level}, for mechanical work. If this message needs design, planning, finding a cause, weighing options, review, or writing or explaining for a reader, ${how} If it carries on settled work or needs only a short answer, carry on.`
 }
 
