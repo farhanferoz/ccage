@@ -150,6 +150,7 @@ _PASTED = re.compile(r"<pasted_content\b[^>]*>.*?(?:</pasted_content\b[^>]*>|\Z)
 _QUOTE_LINE = re.compile(r'\bowner\b[^"\n]{0,80}:\s*"(?P<words>[^"\n]+)"(?:\s*,?\s*to:?\s*"(?P<question>[^"\n]+)")?', re.IGNORECASE)
 _GAP = re.compile(r"\.{3}|\u2026")
 _SENTENCES = re.compile(r"(?<=[.?!])\s+|\n+")
+QUEUED_AT_MOST_S = 3600                  # how far back a message handed over just now may have been typed
 QUOTE_ALONE_WORDS = 8                    # fewer say nothing without their question: 36 of 1,426 messages were a bare yes
 
 
@@ -293,6 +294,30 @@ def last_typed_row(transcript: Path, since: float, **kw: object) -> tuple[float,
 def typed_since(transcript: Path, since: float, **kw: object) -> bool:
     """True if the owner typed into `transcript` after epoch time `since` (see last_typed_at)."""
     return last_typed_at(transcript, since, **kw) is not None   # type: ignore[arg-type]
+
+
+def reached_since(transcript: Path, since: float, **kw: object) -> bool:
+    """True if a message of the owner's was typed, or reached the session, after epoch time `since`.
+
+    One sent while the session works is stamped when it was typed and handed over at the next step, which can be
+    minutes later: the queue's own `remove` row, with the same words, tells when."""
+    if typed_since(transcript, since, **kw):
+        return True
+    handed = set()
+    try:
+        for raw in _lines_reversed(transcript, READ_CHUNK_BYTES):
+            if b'"timestamp"' not in raw or (row := ccage_plan.json_row(raw)) is None:
+                continue
+            when = epoch(row.get("timestamp"))
+            if when is not None and when <= since - DEFAULT_REORDER_S:
+                break
+            if when is not None and when > since and row.get("type") == "queue-operation" and row.get("operation") == "remove":
+                handed.add(row.get("content"))
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        raise TypedReadError(f"cannot read the transcript {transcript}: {exc}") from exc
+    return bool(handed) and any(typed_text(row) in handed for _, row in typed_rows(transcript, since - QUEUED_AT_MOST_S, **kw))
 
 
 def typed_within(transcript: Path, window_s: float, *, now: float | None = None, **kw: object) -> bool:

@@ -1382,6 +1382,7 @@ def read_weekly_state(config_dir, now=None):
 # skill), one per slot, like RESUME: two sessions can share a folder, and with one
 # shared name finishing one closed the other too (2026-12-18).
 SESSION_DONE_MARKER = ".ccage-session-done"
+MARK_COPY_OF = "copy of: "        # fact: checkpoint-init.sh mark-done writes it before the first one's path
 
 
 def session_done_marker():
@@ -3460,19 +3461,34 @@ class Watcher:
         it opens, and an owner's message missed for being typed beside it would close the
         session on them."""
         path = self.folder.transcript(self.start_time)
-        if not path or not self._user_typed_since(path, marked, beside_ours=True):
+        if not path or not self._reached_since(path, marked):
             return False
+        marker = os.path.join(self.cwd, session_done_marker())
+        with contextlib.suppress(OSError):
+            for line in Path(marker).read_text().splitlines():
+                if line.startswith(MARK_COPY_OF):            # the session's worktree has one too
+                    os.remove(line[len(MARK_COPY_OF):])
         try:
-            os.remove(os.path.join(self.cwd, session_done_marker()))
+            os.remove(marker)
         except FileNotFoundError:
             pass
         except OSError as exc:
-            self._log("cannot remove %s: %s; the session stays open all the same" % (session_done_marker(), exc))
+            self._log("cannot remove %s: %s; the session stays open all the same" % (marker, exc))
         self._log("the owner wrote after the session was marked done — mark withdrawn, the session stays open")
-        self.done_seen_at = 0.0
         return True
 
-    def _user_typed_since(self, path, when, beside_ours=False):
+    def _reached_since(self, path, when):
+        """True if a message of the owner's reached the session after `when`; False when that cannot be read."""
+        if _ccage_typed is None:
+            self._log("lib/ccage_typed.py not found; the mark stands. Re-run install.sh")
+            return False
+        try:
+            return _ccage_typed.reached_since(Path(path), when)
+        except _ccage_typed.TypedReadError as exc:
+            self._log("%s; the mark stands" % exc)
+            return False
+
+    def _user_typed_since(self, path, when):
         """True if the HUMAN typed into this session after `when`.
 
         The same reader as share/hooks/stop_continuation_guard.sh's
@@ -3490,18 +3506,16 @@ class Watcher:
         would clear the hold it just respected, and the fourth exit would
         silently be a one-tick no-op.
 
-        `beside_ours` keeps a row stamped near our own last keystrokes.
-
         An absent or unreadable reader answers False (the hold stays)."""
         if _ccage_typed is None:
             self._log("lib/ccage_typed.py not found; treating the hold as unanswered. Re-run install.sh")
             return False
-        injected = None
-        if not beside_ours:
-            with contextlib.suppress(OSError):
-                injected = os.path.getmtime(
-                    os.path.join(self._config_dir(), "stop_guard_state",
-                                 cwd_slug(self.cwd) + slot_suffix() + ".injected"))
+        try:
+            injected = os.path.getmtime(
+                os.path.join(self._config_dir(), "stop_guard_state",
+                             cwd_slug(self.cwd) + slot_suffix() + ".injected"))
+        except OSError:
+            injected = None
         try:
             return _ccage_typed.typed_since(
                 Path(path), when, injected_at=injected, tolerance_s=INJECTION_TOLERANCE_S)
@@ -4060,7 +4074,10 @@ class Watcher:
             # down stops the nudge/clear state machine but leaves the claude
             # session itself running for the user.
             marked = session_done_mtime(self.cwd)
-            if marked > self.start_time and not self._mark_withdrawn(marked):
+            is_done = marked > self.start_time and not self._mark_withdrawn(marked)
+            if not is_done:
+                self.done_seen_at = 0.0       # a later mark waits its own time
+            if is_done:
                 # INVARIANT: never leave a session CLEARED BUT UNINSTRUCTED.
                 # Once /clear has been typed, either the resume prompt follows
                 # (rotation seen) or the session is closed -- never neither.

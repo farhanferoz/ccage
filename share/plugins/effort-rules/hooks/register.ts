@@ -398,11 +398,18 @@ const question = async ($: EngineInterface, e: any): Promise<string | undefined>
   const next = await other($)
   if (!next) return
   const call = signature(e)
-  const { isAsked, calls = 0 } = await update($, session, (was: Session) => ({ ...was, calls: (was.calls ?? 0) + 1 }))
-  const isLong = next.to === 'mechanical' && calls >= next.askAgainAfter
-  const isShown = !isAsked && next.calls.some(pattern => new RegExp(pattern).test(call))
+  const isMatch = next.calls.some(pattern => new RegExp(pattern).test(call))
+  let isShown = false
+  let isLong = false
+  let calls = 0
+  // Decided and noted in one step: of two calls that run side by side, one asks.
+  await update($, session, (was: Session) => {
+    calls = (was.calls ?? 0) + 1
+    isShown = isMatch && !was.isAsked
+    isLong = next.to === 'mechanical' && calls >= next.askAgainAfter
+    return { ...was, calls: isShown || isLong ? 0 : calls, isAsked: was.isAsked || isShown || isLong }
+  })
   if (!isShown && !isLong) return
-  await update($, session, (was: Session) => ({ ...was, isAsked: true }))
   const how = await asked($, call, next)
   const why = isShown ? `that call was ${next.to} work` : `${calls} calls have gone by since the kind of work was last considered`
   return `Effort is still ${next.level}, and ${why}. If what is left to do now is ${next.to} too, ${how} If ${isShown ? 'it was one step inside' : 'it is still'} ${next.to === 'mechanical' ? 'analytical' : 'mechanical'} work, carry on.`
@@ -456,7 +463,7 @@ export const register: Register = on => {
   // /clear starts new work in the same process: what the owner fixed stays, the declared kind goes.
   on('session.end', async ($, e, next) => {
     if (e.reason === 'clear' || e.reason === 'resume') {
-      await update($, session, (s: Session) => ({ ...s, kind: undefined, level: undefined, isAsked: false }))
+      await update($, session, (s: Session) => ({ ...s, kind: undefined, level: undefined, isAsked: false, calls: 0 }))
       await show($)
     }
     return next(e)

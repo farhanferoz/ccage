@@ -453,6 +453,7 @@ def test_transcript_quiet_for_tracks_the_active_transcript(tmp_path):
     ("[keep-warm] Automated cache refresh", "human", False, True, False),
     ("a task finished", "task-notification", False, True, False),
     (None, None, True, True, True),                                 # half a message in the box
+    ("Ensure it is not throwaway", "queued", False, False, True),   # typed before the mark, handed over after it
 ])
 def test_the_owners_next_message_keeps_a_finished_session_open(tmp_path, monkeypatch, prompt, origin, draft, after, stays):
     monkeypatch.delenv("CCAGE_SLOT", raising=False)
@@ -470,6 +471,18 @@ def test_the_owners_next_message_keeps_a_finished_session_open(tmp_path, monkeyp
     os.utime(injected, (typed,) * 2)      # typed beside our own keystrokes, it still counts
     stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(typed))
     rows = [{"type": "user", "timestamp": stamp, "origin": {"kind": origin}, "message": {"role": "user", "content": prompt}}] if prompt else []
+    copy = tmp_path / "worktree-marker"
+    copy.touch()
+    marker.write_text("session marked done\ncopy of: %s\n" % copy)
+    os.utime(marker, (now - 300,) * 2)
+    w.done_seen_at = now - 3600 if draft else 0.0    # left by an earlier mark, cleared since
+    if draft:
+        marker.unlink()
+        threading.Timer(0.4, marker.touch).start()
+    if origin == "queued":
+        handed = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - 280))
+        rows = [{"type": "queue-operation", "operation": "remove", "timestamp": handed, "content": prompt},
+                {"type": "attachment", "timestamp": stamp, "attachment": {"type": "queued_command", "prompt": prompt, "origin": {"kind": "human"}}}]
     rows.append({"type": "assistant", "timestamp": stamp, "message": {"role": "assistant", "stop_reason": "end_turn", "content": []}})
     (tmp_path / "s.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
     w.gate.draft = draft
@@ -481,7 +494,7 @@ def test_the_owners_next_message_keeps_a_finished_session_open(tmp_path, monkeyp
     w.stop = True
     thread.join(5.0)
     assert bool(closed) is not stays, rw.logs
-    assert marker.exists() is (not stays or draft), rw.logs
+    assert marker.exists() is copy.exists() is (not stays or draft), rw.logs
 
 
 def test_exit_on_done_defaults_on_and_flags_win(monkeypatch):

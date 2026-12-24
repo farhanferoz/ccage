@@ -249,7 +249,8 @@ EOF
         exclude_add "$marker"
         printf 'marked done: %s\n' "$marker"
         launched="$(launch_marker)"
-        [ -z "$launched" ] || { cp -- "$marker" "$launched" && printf 'marked done: %s\n' "$launched"; }
+        # The path of this one goes in, so that ccage-auto takes both away when the user writes again.
+        [ -z "$launched" ] || { { cat -- "$marker"; printf 'copy of: %s\n' "$PWD/$marker"; } > "$launched" && printf 'marked done: %s\n' "$launched"; }
         ;;
 
     clear-done)
