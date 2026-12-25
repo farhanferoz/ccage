@@ -3,7 +3,7 @@ name: checkpoint-threshold
 description: >-
   Retune ccage-auto's auto-checkpoint thresholds live, mid-session: raise or lower
   the soft or hard percentage, pause, resume, reset to launch values, or show current
-  settings. Use on "/checkpoint-threshold", "raise/lower the checkpoint threshold",
+  settings; or set how many hours a session waits for its jobs before it closes. Use on "/checkpoint-threshold", "raise/lower the checkpoint threshold",
   "checkpoint at N%", "checkpoint later/sooner", "give me more room before
   checkpointing", "pause / hold off auto-checkpoint", "resume auto-checkpoint". Only
   affects a session under `ccage-auto`.
@@ -41,6 +41,7 @@ forced backstop (always kept above soft).
 | "pause" / "hold off" / "suspend" / "don't checkpoint for a while" | `ccage-auto --pause` |
 | "resume" / "re-enable" / "continue auto-checkpoint" | `ccage-auto --resume` |
 | "reset" / "back to default/launch" | `ccage-auto --reset` |
+| "wait up to N hours for the jobs" / "don't close before N hours" | `ccage-auto --set wait_hours=N` (this slot's session only; `wait_hours=default` takes it back). Only at the user's word. |
 | "status" / "what is it now" / no argument | *(nothing — go to step 3)* |
 
 A lone number is the **soft** threshold — that is the one people mean by "the

@@ -4,6 +4,15 @@ All notable changes to ccage. Format follows [Keep a Changelog](https://keepacha
 
 ## [Unreleased]
 
+### Changed
+
+- **A session that only waits for its jobs closes after a few hours, and you can change how many.** It used to close as soon as no job was known to end within an hour, so one whose jobs have no known end closed at once. It now stays while a job is known to end within three hours; where an end is not known, or a stated one has passed, it stays until it has only waited for three hours. `ccage-auto` has an idle session look again when the time is up; before, nothing did. A reply that says "waiting for job 695" no longer counts as a question to you, which kept such a session open. `ccage-auto --set wait_hours=8` gives one session its own limit, `CCAGE_STOPGUARD_FINAL_MIN_WAIT_S` (now 10800) sets the default.
+
+### Fixed
+
+- **A session no longer closes on you just after a `/clear`.** "Has the owner typed lately" was read from the new conversation only. A message typed three minutes before the `/clear` was not seen, and the session closed six minutes after it. The Stop guard, `checkpoint-init.sh mark-done` and `ccage-auto` now read the conversations before the `/clear` as well, also for a message quoted with `mark-done --owner`.
+- **A job whose stated end has passed no longer holds a session for ever**, and one with no known end is no longer hidden by another that has one.
+
 ## [0.40.2] — 2026-12-24
 
 Patch: a session you are talking to stays open, and mechanical work comes down from the high effort level.

@@ -107,3 +107,18 @@ def test_a_message_not_the_owners_is_no_proof(tmp_path):
 def test_the_slash_command_needs_no_quote(tmp_path, args, asked):
     assert recent(tmp_path, [(30, SLASH.format(args), False)]) == (t.EXIT_OWNER_FINAL if asked else t.EXIT_TYPED)
     assert recent(tmp_path, [(60, SLASH.format("final"), False), (20, "actually wait", False)]) == t.EXIT_TYPED
+
+
+def test_a_clear_does_not_hide_what_the_owner_typed_before_it(tmp_path, monkeypatch):
+    """Replay of 25 Dec 2026: typed 12:05:22, /clear 12:08:45, mark-done 12:11 let through; closed over a present owner."""
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "s")
+    folder = tmp_path / "projects" / t.project_slug("/p")
+    folder.mkdir(parents=True)
+    recent(tmp_path, [(20000, "Mark it final.", False), (330, "Go on.", False), (320, ASKED[0], False)])
+    (tmp_path / "s.jsonl").rename(folder / "before.jsonl")
+    (folder / "s.jsonl").write_text("")
+    assert t.main(["recent"]) == t.EXIT_TYPED
+    assert t.main(["recent", "--owner-words", ASKED[0]]) == t.EXIT_OWNER_FINAL
+    assert t.main(["recent", "--owner-words", "Mark it final."]) == t.EXIT_TYPED     # hours ago, for other work
+    os.utime(folder / "before.jsonl", (time.time() - 2000,) * 2)       # over before the window began
+    assert t.main(["recent"]) == t.EXIT_NOT_TYPED

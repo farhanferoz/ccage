@@ -686,6 +686,10 @@ finishing one session does not close another one open in the same folder.
 **A message from the owner after `--final` withdraws the mark** (`ccage-auto` removes the file and the session stays
 open): it is new work. When that is done, run `/checkpoint --final` again.
 
+**When only jobs are left**, the session waits for them for 3 hours, or for as long as the owner said for this session
+(`ccage-auto --set wait_hours=8`; only at their word). It closes at once only when every job is known to end later than
+that. The Stop guard and `ccage-auto` say when it is time: do not close earlier because an end is not known.
+
 **When to reach for `--final`:** the session's actual task is done and you're
 winding down — the human is wrapping up for the day, or an autonomous `ccage-auto`
 run (where installed) has finished its objective. Not for routine mid-work saves (that's plain

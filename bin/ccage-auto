@@ -1620,6 +1620,14 @@ def remove_watcher_pidfile(cwd, pid):
 AUTOCK_CONF = ".ccage-autock.conf"
 
 
+WAIT_HOURS = "wait_hours"       # one per slot: `wait_hours` or `wait_hours.<slot>`; lib/ccage_typed.py control_wait_s reads it
+
+
+def wait_hours_key():
+    """The control file's key for this slot's own wait limit: unlike the thresholds it is one session's."""
+    return (WAIT_HOURS + slot_suffix()).lower()
+
+
 def control_path(cwd):
     return os.path.join(cwd, AUTOCK_CONF)
 
@@ -1671,6 +1679,8 @@ def read_control_file(cwd):
                 pass
         elif key in ("paused", "keepwarm"):
             out[key] = _truthy(val, False)
+        elif key.startswith(WAIT_HOURS) and 0 < _num(val, 0.0) < float("inf"):
+            out[key] = _num(val, 0.0)       # every slot's, as the file is rewritten whole
     return out
 
 
@@ -1725,6 +1735,7 @@ def write_control_file(cwd, updates):
         lines.append("paused=%d" % (1 if cur["paused"] else 0))
     if "keepwarm" in cur:
         lines.append("keepwarm=%s" % ("on" if cur["keepwarm"] else "off"))
+    lines += ["%s=%g" % (key, cur[key]) for key in sorted(cur) if key.startswith(WAIT_HOURS)]
     with open(control_path(cwd), "w") as f:
         f.write("\n".join(lines) + "\n")
     _git_exclude(cwd, AUTOCK_CONF)
@@ -2184,7 +2195,7 @@ class Watcher:
     _REBUILT: ClassVar[frozenset] = frozenset((
         "cfg", "fd", "lock", "cwd", "sdir", "config_root", "folder", "log", "pid", "child_status", "gate",
         "tui_ready", "takeover", "stop", "polls", "failed", "done_seen_at", "base_soft", "base_hard", "base_hard_explicit",
-        "paused", "keepwarm", "conf_mtime", "kw_turns", "kw_tier"))
+        "paused", "keepwarm", "wait_hours", "conf_mtime", "kw_turns", "kw_tier"))
 
     def __init__(self, cfg, master_fd, write_lock, cwd, sdir, logf, pid: Optional[int] = None,
                  gate=None):
@@ -2224,6 +2235,8 @@ class Watcher:
         self.base_hard_explicit = cfg.hard_explicit
         self.paused = False        # set by a `paused=1` control file
         self.conf_mtime = -1.0     # last-seen mtime of the control file
+        self.wait_hours: Optional[float] = None   # the owner's own limit for this session's waits, from that file
+        self.wait_told: list = []  # [start, known end] of the wait whose end the session was told of (_wait_is_over)
         # A `.ccage-session-done` marker newer than this counts as "this run's
         # work is finished." Anchoring on start time means a stale marker from a
         # previous run (which the SessionStart hook also clears at startup) can
@@ -2716,6 +2729,10 @@ class Watcher:
         if keepwarm != self.keepwarm:
             self._log("control update: keep-warm %s" % ("on" if keepwarm else "off"))
             self.keepwarm = keepwarm
+        wait_hours = ov.get(wait_hours_key())
+        if wait_hours != self.wait_hours:
+            self._log("control update: waits for its jobs up to %s" % ("%g h" % wait_hours if wait_hours else "the default"))
+            self.wait_hours = wait_hours
         if (soft != self.cfg.soft or hard != self.cfg.hard
                 or renudge != self.cfg.renudge or paused != self.paused):
             self._log("control update: soft=%.0f%% hard=%.0f%% renudge=%.0f%% paused=%s"
@@ -3489,7 +3506,7 @@ class Watcher:
             return False
 
     def _user_typed_since(self, path, when):
-        """True if the HUMAN typed into this session after `when`.
+        """True if the HUMAN typed into this session after `when`, before a /clear included.
 
         The same reader as share/hooks/stop_continuation_guard.sh's
         user_recently_typed() (lib/ccage_typed.py), asked over a different span:
@@ -3511,17 +3528,64 @@ class Watcher:
             self._log("lib/ccage_typed.py not found; treating the hold as unanswered. Re-run install.sh")
             return False
         try:
+            return self._last_typed(path, when) is not None
+        except _ccage_typed.TypedReadError as exc:
+            self._log("%s; treating the hold as unanswered" % exc)
+            return False
+
+    def _last_typed(self, path, when):
+        """Epoch time of the owner's newest message after `when`, or None. Raises TypedReadError."""
+        try:
             injected = os.path.getmtime(
                 os.path.join(self._config_dir(), "stop_guard_state",
                              cwd_slug(self.cwd) + slot_suffix() + ".injected"))
         except OSError:
             injected = None
-        try:
-            return _ccage_typed.typed_since(
-                Path(path), when, injected_at=injected, tolerance_s=INJECTION_TOLERANCE_S)
-        except _ccage_typed.TypedReadError as exc:
-            self._log("%s; treating the hold as unanswered" % exc)
+        found = _ccage_typed.last_typed_in(self._conversations(path, when), when, injected_at=injected,
+                                           tolerance_s=INJECTION_TOLERANCE_S)
+        return found[0] if found else None
+
+    def _conversations(self, path, since):
+        """This run's transcripts written after `since`, the live one (`path`) first: a /clear starts a new one."""
+        def written(p):
+            try:
+                return p.stat().st_mtime
+            except OSError:
+                return 0.0
+        older = sorted((p for p in self.own_transcripts if p != Path(path)), key=written, reverse=True)
+        return [Path(path), *(p for p in older if written(p) >= since)]
+
+    def _wait_is_over(self, path):
+        """Have an idle session stop once more when it has waited for its jobs as long as it may (the Stop guard's record
+        and rule, share/hooks/stop_continuation_guard.sh). The guard judges each stop, but an idle session makes none:
+        without this a job with no known end held it for days. The ends on record are those of the last stop, so the
+        line asks for a stop and the guard, which reads the queues, says whether to close. True when it typed."""
+        if _ccage_typed is None:
             return False
+        now = time.time()
+        try:
+            wait = json.loads(_ccage_typed.waiting_record(self._config_dir(), self.cwd, slot_suffix()[1:]).read_text())
+            began, known_end = float(wait["waits_from"]), wait["known_end"]
+            limit = self.wait_hours * 3600 if self.wait_hours else float(wait["limit_s"])
+            if self.wait_told == [began, known_end] or _ccage_typed.close_at(began, limit, known_end, now) > now:
+                return False
+            told = [began, known_end]
+            began = max(began, self._last_typed(path, began) or 0.0)    # a turn that broke off made no stop
+            if _ccage_typed.close_at(began, limit, known_end, now) > now \
+                    or now - max(began, self.gate.user_at) < _ccage_typed.DEFAULT_ATTENDED_WINDOW_S:
+                return False
+        except (OSError, ValueError, KeyError, TypeError):      # an unreadable transcript too: the owner may be there
+            return False
+        if not self._inject(Inject.SUPERVISOR, (
+                "[supervisor] This session has only waited for its jobs for %.1f hours; the limit is %g hours. Look whether "
+                "one of them has ended or something can be worked now, and do that. If not, end your reply with one line on "
+                "each job it waits for: the Stop hook then reads the queues and says whether the session should close."
+                % ((now - began) / 3600, limit / 3600))):
+            return False
+        self._log("SUPERVISOR: waited %.1f h for jobs (limit %g h) — asked for a stop, which the guard judges" % ((now - began) / 3600, limit / 3600))
+        self.wait_told = told
+        self.sup_acted_at = now
+        return True
 
     def _spec_is_ours(self, spec):
         """True if `spec` was written by a session that reads the SAME RESUME
@@ -3859,6 +3923,8 @@ class Watcher:
                 # the ladder below measures its escalate timer against.
                 self.sup_pokes = 1
             return          # held by the gate: the same poke is asked for next poll
+        if self._wait_is_over(path):
+            return
         if waiting:
             # A LANDED job still poked, above: that is news the session can act
             # on without the user, so a declared wait must not bury it -- that
@@ -5146,8 +5212,11 @@ def control_command(argv):
     action = argv[0]
 
     if action == "--reset":
+        others = {k: v for k, v in read_control_file(cwd).items() if k.startswith(WAIT_HOURS) and k != wait_hours_key()}
         try:
             os.remove(control_path(cwd))
+            if others:              # other slots' sessions keep the hours their owner gave them
+                write_control_file(cwd, others)
             print("ccage-auto: control file cleared — reverting to launch thresholds")
         except OSError:
             print("ccage-auto: no control file to reset (already at launch thresholds)")
@@ -5213,6 +5282,13 @@ def control_command(argv):
             k, _, v = pair.partition("=")
             k = k.strip().lower()
             v = v.strip()
+            if k == WAIT_HOURS:
+                hours = _num(v, 0.0)
+                if v.lower() != "default" and not 0 < hours < float("inf"):
+                    sys.stderr.write("[ccage-auto] ignored %s=%s (want hours above 0, or default)\n" % (k, v))
+                    continue
+                updates[wait_hours_key()] = None if v.lower() == "default" else hours
+                continue
             if k not in ("soft", "hard", "paused"):
                 sys.stderr.write("[ccage-auto] ignored unknown key '%s'\n" % k)
                 continue
@@ -5224,7 +5300,7 @@ def control_command(argv):
             except ValueError:
                 sys.stderr.write("[ccage-auto] ignored %s=%s (not a number)\n" % (k, v))
     if not updates:
-        sys.stderr.write("[ccage-auto] --set: nothing to set (usage: --set soft=50 [hard=65])\n")
+        sys.stderr.write("[ccage-auto] --set: nothing to set (usage: --set soft=50 [hard=65] or --set wait_hours=8)\n")
         return 2
     # Validate against the *merged* view (existing control-file overrides plus
     # this call's updates) so a lone `soft` is derived/checked against the
@@ -5252,6 +5328,8 @@ def control_command(argv):
         parts.append("hard=%g%%" % result["hard"])
     if result.get("paused"):
         parts.append("PAUSED")
+    if wait_hours_key() in result:
+        parts.append("waits up to %g h for its jobs before it closes" % result[wait_hours_key()])
     print("ccage-auto: control file updated — %s" % (", ".join(parts) or "(empty)"))
     print("            takes effect within one poll if a watcher is running here.")
     return 0
@@ -5282,6 +5360,8 @@ def print_status(cfg, cwd, config_dir, sdir):
             parts.append("paused=%s" % ov["paused"])
         if "keepwarm" in ov:
             parts.append("keepwarm=%s" % ("on" if ov["keepwarm"] else "off"))
+        if wait_hours_key() in ov:
+            parts.append("wait_hours=%g" % ov[wait_hours_key()])
         print("  control file :", control_path(cwd))
         print("  overrides    :", ", ".join(parts))
         print("  effective    : %.0f%% / %.0f%% (re-nudge %.0f%%)%s"

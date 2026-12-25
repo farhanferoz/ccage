@@ -515,3 +515,62 @@ def test_the_wait_is_a_setting_and_zero_turns_it_off(tmp_path, monkeypatch):
         assert c.idle_tick() == 0
     monkeypatch.setenv("CCAGE_QUESTION_AWAY_S", "5")
     assert c.idle_tick() == 1
+
+
+# ---------------------------------------------------------------- the end of a wait (owner, 25 Dec 2026)
+
+def _waits(c, hours, limit_h=3.0, known_end=None):
+    """The Stop guard's record of a wait that began `hours` ago."""
+    record = AUTO._ccage_typed.waiting_record(c.w._config_dir(), c.w.cwd, "")
+    record.parent.mkdir(exist_ok=True)
+    record.write_text(json.dumps({"waits_from": time.time() - hours * 3600, "known_end": known_end, "limit_s": limit_h * 3600}))
+
+
+def test_an_idle_session_is_told_once_that_it_waited_long_enough(tmp_path):
+    c = Conversation(tmp_path)
+    c.h.spec()                                                  # its watcher is armed, so it is silent otherwise
+    c.row(4 * 3600, "Both jobs are queued.")
+    assert c.idle_tick() == 0                                   # no record: the guard saw no such wait
+    _waits(c, 2.9)
+    assert c.idle_tick() == 0
+    _waits(c, 3.1)
+    assert c.idle_tick() == 1 and c.idle_tick() == 1            # once a wait
+    assert c.typed[0].startswith("[supervisor] ") and "Stop hook" in c.typed[0]
+    _waits(c, 3.2)
+    assert c.idle_tick() == 2                                   # another one
+    c.row(26 * 3600, "Go on.", owner=True)                      # its turn broke off, so no stop renewed the record
+    _waits(c, 30, known_end=1.0)
+    assert c.idle_tick() == 3
+
+
+@pytest.mark.parametrize("why, build", [
+    ("a job is known to end within the limit", lambda c: _waits(c, 3.1, known_end=time.time() + 3600)),
+    ("the owner gave it 8 hours", lambda c: (_waits(c, 7), (c.h.cage / ".ccage-autock.conf").write_text("wait_hours=8\n"),
+                                              c.w._refresh_control())),
+    ("the owner typed since, before a /clear", lambda c: (
+        _waits(c, 3.1), c.row(3600, "Look at the page.", name="before", owner=True),
+        c.w.own_transcripts.add(c.h.transcript.with_name("before.jsonl")))),
+    ("the owner is at the keyboard", lambda c: (_waits(c, 3.1), setattr(c.w.gate, "user_at", time.time() - 60))),
+])
+def test_a_wait_is_not_over_when(tmp_path, why, build):
+    c = Conversation(tmp_path)
+    c.h.spec()
+    c.row(4 * 3600, "Both jobs are queued.")
+    build(c)
+    assert c.idle_tick() == 0
+
+
+def test_the_owners_hours_are_one_slots(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("CCAGE_SLOT", "Bg")
+    assert AUTO.control_command(["--set", "wait_hours=8"]) == 0 and "waits up to 8 h" in capsys.readouterr().out
+    monkeypatch.setenv("CCAGE_SLOT", "")
+    typed = AUTO._ccage_typed
+    assert typed.control_wait_s(str(tmp_path), "Bg") == 8 * 3600 and typed.control_wait_s(str(tmp_path), None) is None
+    assert AUTO.control_command(["--set", "wait_hours=2", "soft=50"]) == 0
+    assert AUTO.control_command(["--set", "wait_hours=-1"]) == 2
+    assert typed.control_wait_s(str(tmp_path), "Bg") == 8 * 3600 and typed.control_wait_s(str(tmp_path), None) == 2 * 3600
+    assert AUTO.control_command(["--set", "wait_hours=default"]) == 0
+    assert AUTO.control_command(["--reset"]) == 0 and typed.control_wait_s(str(tmp_path), "Bg") == 8 * 3600
+    assert AUTO.control_command(["--set", "soft=50"]) == 0
+    assert typed.control_wait_s(str(tmp_path), None) is None and AUTO.read_control_file(str(tmp_path))["soft"] == 50

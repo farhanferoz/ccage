@@ -236,6 +236,32 @@ memdir() {
     [ -e "$REPO/.ccage-autock.conf" ]
 }
 
+@test "a wait for jobs begins anew in a session opened again, not after a clear" {
+    export CLAUDE_CONFIG_DIR="$REPO/cfg"
+    record="$CLAUDE_CONFIG_DIR/stop_guard_state/$(printf '%s' "$REPO" | LC_ALL=C tr -c 'A-Za-z0-9' '-').waiting.json"
+    mkdir -p "${record%/*}"
+    : > "$record"
+    run run_hook_src clear
+    [ -e "$record" ]
+    pidfile_for "$$"                # a watched session of this slot is still open: this one is a script or a second window
+    run run_hook_src startup
+    [ -e "$record" ]
+    rm -f "$REPO/.ccage-autock.pid.$$"
+    run run_hook_src startup
+    [ "$status" -eq 0 ]
+    [ ! -e "$record" ]
+}
+
+@test "the owner's wait hours of a slot go with its session, another slot's stay" {
+    printf 'soft=50\nwait_hours=2\nwait_hours.bg=8\n' > "$REPO/.ccage-autock.conf"
+    sleep 30 & other=$!
+    printf 'pid=%d\nslot=.bg\n' "$other" > "$REPO/.ccage-autock.pid.$other"
+    run run_hook_src startup
+    kill "$other"
+    [ "$status" -eq 0 ]
+    [ "$(cat "$REPO/.ccage-autock.conf")" = "$(printf 'soft=50\nwait_hours.bg=8')" ]
+}
+
 # ===== bounded injection =====
 #
 # The runaway-RESUME cut (2x the line budget) moved with the body to

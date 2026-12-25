@@ -100,7 +100,7 @@ def test_several_items_need_one_result(tmp_path, line, held):
     assert (asks in c.stop("Waiting for 596.", extra=WAITS)) == held      # nothing uncarried: on its own
 
 
-@pytest.mark.parametrize("ends, closed", [("", True), (5, False), (90, True)])
+@pytest.mark.parametrize("ends, closed", [("", True), (5, False), (90, True), (300, True)])
 def test_a_batch_that_only_waits_is_closed_when_another_has_work(tmp_path, ends, closed):
     stated = ends and time.strftime(" (ends %Y-%m-%dT%H:%M:%SZ)", time.gmtime(time.time() + 60 * ends))
     plan = BATCH_16 + "- Batch 17, JUPITER: 0.132.\n" + ITEMS.replace("job 596", f"job 596{stated}")
@@ -109,7 +109,8 @@ def test_a_batch_that_only_waits_is_closed_when_another_has_work(tmp_path, ends,
     reason = c.stop("Job 596 is still queued.", extra=WAITS)
     assert ("Batch 16, this session's, only waits (0.124:job_596" in reason) == closed == bool(reason)
     Path(c.project, "plan.md").write_text(plan.replace("[ ] 0.132", "[x] 0.132"))
-    assert "/checkpoint --final" in c.stop("Waiting.", extra=WAITS) or ends == 5    # nothing else to work
+    due = "/checkpoint --final" in c.stop("Waiting.", extra=WAITS)      # nothing else to work
+    assert due == (ends == 300)                                         # beyond the hours a session waits
 
 
 def test_a_later_item_that_only_waits_is_no_work_to_clear_for(tmp_path):

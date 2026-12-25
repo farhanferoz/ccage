@@ -158,9 +158,12 @@ resume="$base/RESUME${slot}.md"
 # leaving a dead record behind) cannot unrepresent a live one. The legacy
 # unsuffixed name is still read, so a watcher started before an upgrade keeps
 # its protection.
+slug=$(printf '%s' "$base" | LC_ALL=C tr -c 'A-Za-z0-9' '-')     # Claude Code's own: see the memory check below
 if [ "$src" = "startup" ] || [ "$src" = "resume" ]; then
+    # How long the session has only waited for its jobs (the Stop guard's record): opened again, it has not waited yet.
+    wait_record="$log_dir/stop_guard_state/$slug$slot.waiting.json"
     done_marker="$base/.ccage-session-done${slot}"
-    if [ -f "$done_marker" ] || [ -f "$base/.ccage-autock.conf" ]; then
+    if [ -f "$done_marker" ] || [ -f "$base/.ccage-autock.conf" ] || [ -f "$wait_record" ]; then
         # The control file is shared by every slot here; the done marker is this slot's own,
         # so only a live watcher of the same slot keeps it.
         watcher_elsewhere=0
@@ -215,8 +218,18 @@ if [ "$src" = "startup" ] || [ "$src" = "resume" ]; then
                 break
             fi
         done
-        [ "$watcher_same_slot" -eq 1 ] || rm -f "$done_marker" 2>/dev/null
-        [ "$watcher_elsewhere" -eq 1 ] || rm -f "$base/.ccage-autock.conf" 2>/dev/null
+        [ "$watcher_same_slot" -eq 1 ] || rm -f "$done_marker" "$wait_record" 2>/dev/null
+        if [ "$watcher_elsewhere" -eq 0 ]; then
+            rm -f "$base/.ccage-autock.conf" 2>/dev/null
+        elif [ "$watcher_same_slot" -eq 0 ] && [ -f "$base/.ccage-autock.conf" ]; then
+            # Another slot still reads the file; the hours its owner gave this slot's last session to wait are over.
+            conf_tmp="$base/.ccage-autock.conf.$$"
+            wait_key="$(printf 'wait_hours%s=' "$slot" | tr '[:upper:]' '[:lower:]')"
+            if awk -v key="$wait_key" 'index($0, key) != 1' "$base/.ccage-autock.conf" > "$conf_tmp" 2>/dev/null; then
+                mv -f "$conf_tmp" "$base/.ccage-autock.conf" 2>/dev/null
+            fi
+            rm -f "$conf_tmp" 2>/dev/null
+        fi
     fi
 fi
 
@@ -573,8 +586,7 @@ fi
 # Claude Code's project slug: EVERY non-alphanumeric character becomes "-"
 # (verified against real projects/ dirs: "/", "_" and "." all convert). tr, not
 # a ${var//[^…]/} bracket class — macOS bash 3.2 mishandles such a class, so
-# the tidy NOTE would silently never fire there.
-slug=$(printf '%s' "$base" | LC_ALL=C tr -c 'A-Za-z0-9' '-')
+# the tidy NOTE would silently never fire there. Set at the top of this file.
 memdir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/$slug/memory"
 index="$memdir/MEMORY.md"
 if [ -f "$index" ]; then

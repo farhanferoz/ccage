@@ -340,6 +340,22 @@ def only_refreshed_cache(transcript: Path) -> bool:
     return False
 
 
+def turn_began(transcript: Path) -> float | None:
+    """Epoch time of the row that opened the turn now ending: the newest user row that is no tool's result. None when
+    there is none or it cannot be read."""
+    try:
+        for raw in _lines_reversed(transcript, READ_CHUNK_BYTES):
+            if b'"user"' not in raw or (row := ccage_plan.json_row(raw)) is None or row.get("type") != "user":
+                continue
+            content = (row.get("message") or {}).get("content")
+            if isinstance(content, list) and any(isinstance(b, dict) and b.get("type") == "tool_result" for b in content):
+                continue
+            return epoch(row.get("timestamp"))
+    except OSError:
+        pass
+    return None
+
+
 def writes_file(tool: str, given: dict, target: Path) -> bool:
     """True if a tool call writes `target`. A shell command counts when it names the file and holds a writing form; a
     script that only reads it and writes another file is taken for a write too, as the file it opens is not known."""
@@ -790,14 +806,38 @@ def previous_transcripts(config: str, project: str, session_id: str | None) -> I
     """The transcripts of the project's sessions that are over, newest first: not `session_id`, not one still open in
     another terminal, not a script's `claude -p` run. One that ended in a worktree lies in the worktree's folder; it
     is the project's if it began here."""
-    current, slug = {session_id, *_open_elsewhere(Path(config))}, project_slug(project)
+    current, slug = {session_id, *open_elsewhere(Path(config))}, project_slug(project)
     folders = (Path(config) / "projects").glob(f"{slug}*")
     here = [f for f in folders if f.name == slug or f.name.startswith(f"{slug}--claude-worktrees-")]
     return (p for p in _transcripts(*here) if p.stem not in current and not _is_scripted(p)
             and (p.parent.name == slug or _first_value(p, "cwd") == project))
 
 
-def _open_elsewhere(config: Path) -> set[str]:
+def session_transcripts(transcript: Path, config: str, project: str, since: float) -> Iterator[Path]:
+    """The session's transcript, then those of the project's sessions that are over and were written after `since`,
+    newest first: a /clear starts a new transcript, and what the owner typed a minute before it stays in the old one
+    (preflight, 25 Dec 2026: typed 12:05, cleared 12:08, closed 12:11 as if nobody were there)."""
+    yield transcript
+    for path in previous_transcripts(config, project, transcript.stem):
+        try:
+            if path.stat().st_mtime < since:
+                return
+        except OSError:
+            continue
+        yield path
+
+
+def last_typed_in(transcripts: Iterable[Path], since: float, **kw: object) -> tuple[float, dict, Path] | None:
+    """(epoch time, row, transcript) of the owner's newest message after `since`; `transcripts` newest first, read one
+    by one until one has it (session_transcripts). None when nobody typed. Raises TypedReadError."""
+    for path in transcripts:
+        found = last_typed_row(path, since, **kw)
+        if found:
+            return (*found, path)
+    return None
+
+
+def open_elsewhere(config: Path) -> set[str]:
     """Ids of the sessions running in other processes than the one this was started from, from Claude Code's
     `sessions/<pid>.json`. Our own record is left out: after /clear it may still name the conversation just left."""
     records = [record for _, record in _records(config)]
@@ -910,18 +950,52 @@ def _first_value(transcript: Path, key: str) -> str:
 
 
 def _transcripts(*folders: Path, name: str = "*.jsonl") -> list[Path]:
-    """The folders' transcripts, newest first; empty when they cannot be read."""
-    try:
-        return sorted((p for folder in folders for p in folder.glob(name)),
-                      key=lambda p: p.stat().st_mtime, reverse=True)
-    except OSError:
-        return []
+    """The folders' transcripts, newest first; one that cannot be read is left out, not all of them."""
+    found = []
+    for folder in folders:
+        with contextlib.suppress(OSError):
+            for path in folder.glob(name):
+                with contextlib.suppress(OSError):
+                    found.append((path.stat().st_mtime, path))
+    return [path for _, path in sorted(found, key=lambda item: item[0], reverse=True)]
 
 
 def find_transcript(config: str, project: str, session_id: str | None) -> Path | None:
     """The session's transcript under `config`, else the project's newest transcript, else None."""
     return (transcript_by_id(Path(config), session_id or "")
             or next(iter(_transcripts(Path(config) / "projects" / project_slug(project))), None))
+
+
+# How long a session waits for its jobs before it closes (owner, 25 Dec 2026: "if it's waiting for a few hours, we should
+# close it", "it should have some flexibility. So I can overrule it in a session"). The Stop guard judges it at each stop;
+# an idle session makes none, so ccage-auto looks at the guard's record (`waiting_record`) meanwhile.
+def control_wait_s(project: str, slot: str | None) -> float | None:
+    """The owner's own limit for this session in seconds, set by `ccage-auto --set wait_hours=N`, or None. A line of
+    ccage-auto's control file (AUTOCK_CONF there), one per slot as the file is shared by all of them."""
+    try:
+        text = Path(project, ".ccage-autock.conf").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    key = ("wait_hours" + slot_suffix(slot)).lower()
+    said = [value for name, _, value in (line.partition("=") for line in text.splitlines()) if name.strip().lower() == key]
+    try:
+        hours = float(said[-1]) if said else 0.0
+    except ValueError:
+        return None
+    return hours * 3600 if 0 < hours < float("inf") else None
+
+
+def waiting_record(config: str, project: str, slot: str | None) -> Path:
+    """What the Stop guard keeps while only jobs are left: {session, seen, since, carried, limit_s, waits_from, known_end, close_at}.
+    By project and slot, not by session: the wait outlives a /clear."""
+    return Path(config, "stop_guard_state", project_slug(project) + slot_suffix(slot) + ".waiting.json")
+
+
+def close_at(waits_from: float, limit_s: float, known_end: float | None, now: float) -> float:
+    """When a wait that began at `waits_from` is over: the limit after it, but not while a job is known to end within
+    the limit from then."""
+    over = max(waits_from + limit_s, now)
+    return known_end if known_end is not None and over < known_end <= over + limit_s else waits_from + limit_s
 
 
 def _recent(args: argparse.Namespace) -> int:
@@ -944,20 +1018,23 @@ def _recent(args: argparse.Namespace) -> int:
     except OSError:
         injected = None
     try:
-        found = last_typed_row(transcript, time.time() - window, injected_at=injected, tolerance_s=tol)
+        since = time.time() - window
+        found = last_typed_in(session_transcripts(transcript, args.config, args.project, since), since,
+                              injected_at=injected, tolerance_s=tol)
         # No injection tolerance here: the words are proof enough, and it hid a request typed beside a nudge.
-        session = list(typed_rows(transcript, 0.0)) if found and args.owner_words else []
+        session = [(*typed, path) for path in session_transcripts(transcript, args.config, args.project, since)
+                   for typed in typed_rows(path, 0.0 if path == transcript else since)] if found and args.owner_words else []
     except TypedReadError as exc:
         print(exc)
         return EXIT_UNREADABLE
     if found is None:
-        print(f"owner has not typed within {window:g}s in {transcript}")
+        print(f"owner has not typed within {window:g}s in {transcript} or in a session of the project before it")
         return EXIT_NOT_TYPED
-    for since, (at, row) in enumerate(session):
+    for later, (at, row, path) in enumerate(session):
         if is_whole_message(args.owner_words, row):
-            print(f"owner asked {time.time() - at:.0f}s ago, {since} message(s) typed since, in {transcript}: {' '.join(args.owner_words.split())}")
+            print(f"owner asked {time.time() - at:.0f}s ago, {later} message(s) typed since, in {path}: {' '.join(args.owner_words.split())}")
             return EXIT_OWNER_FINAL
-    at, row = found
+    at, row, transcript = found
     if ran_final_command(row):
         print(f"owner invoked /checkpoint final {time.time() - at:.0f}s ago in {transcript}")
         return EXIT_OWNER_FINAL

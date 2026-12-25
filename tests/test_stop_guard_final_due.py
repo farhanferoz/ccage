@@ -61,14 +61,17 @@ REPLY_WAIT = "Both jobs are queued; 8987300 is the scoring job, and its read dec
 
 
 def run(plan, tasks, reply=REPLY_WAIT, marker=False, serial_gate=False, transcript=None, injected_ago=None, guard=None, log_lines=None,
-        extra_env=None):
+        extra_env=None, before=None, waiting=None, wait_hours=None):
     """(blocked, stdout) of a plain stop of a project governed by PLAN while TASKS run.
 
     SERIAL_GATE writes the session's serial-gate marker, which stands down the idle-with-subagents trigger, so a
     stop with a running agent reaches trigger 7 and its own exclusion of agent carriers is what decides.
     TRANSCRIPT is a function of `now` returning the session transcript's rows; INJECTED_AGO leaves ccage-auto's
     `.injected` marker with that mtime. GUARD runs another copy of the guard; LOG_LINES, a list, receives the
-    guard's log lines. EXTRA_ENV is added to the guard's environment (a job-end command, say)."""
+    guard's log lines. EXTRA_ENV is added to the guard's environment (a job-end command, say); without one there the
+    queue puts every job's end 5 h away, beyond the hours a session waits. BEFORE is the transcript of the conversation
+    before a /clear, as TRANSCRIPT. WAITING maps `now` to the record of a wait that began earlier; WAIT_HOURS is the
+    control file's text."""
     with tempfile.TemporaryDirectory() as tmp:
         project = os.path.join(tmp, "proj")
         os.makedirs(project)
@@ -83,6 +86,16 @@ def run(plan, tasks, reply=REPLY_WAIT, marker=False, serial_gate=False, transcri
                 mark = os.path.join(tmp, "stop_guard_state", slug + ".injected")
                 open(mark, "w").close()
                 os.utime(mark, (now - injected_ago, now - injected_ago))
+        slug = re.sub(r"[^A-Za-z0-9]", "-", project)
+        if before is not None:
+            os.makedirs(os.path.join(tmp, "projects", slug), exist_ok=True)
+            with open(os.path.join(tmp, "projects", slug, "s-before-clear.jsonl"), "w") as f:
+                f.writelines(json.dumps(r) + "\n" for r in before(time.time()))
+        if waiting is not None:
+            os.makedirs(os.path.join(tmp, "stop_guard_state"), exist_ok=True)
+            Path(tmp, "stop_guard_state", slug + ".waiting.json").write_text(json.dumps(waiting(time.time())))
+        if wait_hours is not None:
+            Path(project, ".ccage-autock.conf").write_text(wait_hours)
         with open(os.path.join(project, "plan.md"), "w") as f:
             f.write(plan)
         slot = (extra_env or {}).get("CCAGE_SLOT", "")
@@ -98,8 +111,8 @@ def run(plan, tasks, reply=REPLY_WAIT, marker=False, serial_gate=False, transcri
                    CLAUDE_PROJECT_DIR=project, PATH=PATH_NO_WATCH)
         env.pop("CCAGE_AUTONOMOUS", None)
         env.pop("CCAGE_SLOT", None)
-        env.pop("CCAGE_STOPGUARD_JOB_END_CMD", None)   # the machine's real queue reader must not reach a test
-        env.update(extra_env or {})
+        # never the machine's real queue reader
+        env.update({**_end_cmd(Path(tmp), [("8987300", 5 * 3600)]), **(extra_env or {})})
         payload = {"session_id": "s-final-due", "cwd": project, "last_assistant_message": reply,
                    "background_tasks": tasks}
         r = subprocess.run(["bash", guard or GUARD], input=json.dumps(payload), capture_output=True, text=True,
@@ -295,13 +308,22 @@ def _plan_stating_end(ahead_s):
 WAIT_LENGTH = [
     # (name, plan, queue rows (job, seconds ahead), final is due, log line it must write)
     ("the queue puts the job's end 10 min away: a short wait, no --final push", lambda: PLAN_JOBS,
-     [("8987300", 600)], False, "FINAL-HELD-SHORT-WAIT"),
-    ("the queue puts the job's end 3 h away: a long wait, --final is due", lambda: PLAN_JOBS,
-     [("8987300", 3 * 3600)], True, "FINAL-WAIT-LONG"),
-    ("the queue knows no end (no time limit): counts as long, --final is due", lambda: PLAN_JOBS,
-     [], True, "none known"),
+     [("8987300", 600)], False, "FINAL-HELD-WAITS"),
+    ("the queue puts the job's end 2 h away: within the limit", lambda: PLAN_JOBS,
+     [("8987300", 2 * 3600)], False, "FINAL-HELD-WAITS"),
+    ("the queue puts the job's end 4 h away: beyond it, --final is due", lambda: PLAN_JOBS,
+     [("8987300", 4 * 3600)], True, "FINAL-WAIT-OVER"),
+    ("the queue knows no end (no time limit): the wait has only begun", lambda: PLAN_JOBS,
+     [], False, "end not known: B2:8987300"),
+    ("the stated end has passed: not known", lambda: _plan_stating_end(-600), [], False, "end not known: B2:8987300"),
+    ("a job with no known end is not hidden by one that ends in 5 h", lambda: PLAN_JOBS.replace(
+        "job 8987300", "job 8987300, job 777"), [("8987300", 5 * 3600)], False, "end not known: B2:777"),
+    ("nor is one that only the words after the id name (25 Dec 2026)", lambda: PLAN_JOBS.replace(
+        "job 8987300", "job 8987300 and the TPU run"), [("8987300", 5 * 3600)], False, "end not known: B2:8987300"),
+    ("nor by one whose end is stated on the same line", lambda: _plan_stating_end(5 * 3600).replace("Z)", "Z), job 777"),
+     [], False, "end not known: B2:777"),
     ("the item states an end 20 min away, the queue's limit is 5 h: the stated end wins, no push",
-     lambda: _plan_stating_end(1200), [("8987300", 5 * 3600)], False, "FINAL-HELD-SHORT-WAIT"),
+     lambda: _plan_stating_end(1200), [("8987300", 5 * 3600)], False, "FINAL-HELD-WAITS"),
 ]
 
 
@@ -312,6 +334,122 @@ def test_final_due_needs_a_long_wait(tmp_path, name, plan, rows, due, logged):
     assert got == due, name
     assert ("/checkpoint --final" in out) == due, name
     assert any(logged in ln for ln in lines), (name, lines[-3:])
+
+
+CARRIED = ["B2:8987300", "C3:after"]          # PLAN_JOBS's, as the guard records them
+
+
+def _since(hours, carried=CARRIED):
+    return lambda now: {"since": now - hours * 3600, "seen": now - 60, "carried": carried}
+
+
+# No end is known in any of these.
+WAITED = [
+    # (name, the record, control file, the owner typed before the /clear (s ago), final is due)
+    ("2.9 h", _since(2.9), None, None, False),
+    ("3.1 h, so it outlived a /clear", _since(3.1), None, None, True),
+    ("3.1 h for other jobs", _since(3.1, ["B2:1", "C3:after"]), None, None, False),
+    ("3.1 h, but the owner wrote 1 h ago", _since(3.1), None, 3600, False),
+    ("7 h of the owner's 8", _since(7), "soft=50\nwait_hours=8\n", None, False),
+    ("8.1 h of the owner's 8", _since(8.1), "wait_hours=8\n", None, True),
+    ("7 h, and the 8 are another slot's", _since(7), "wait_hours.bg=8\n", None, True),
+    ("a broken record", lambda now: ["x"], "wait_hours=soon\n", None, False),
+]
+
+
+@pytest.mark.parametrize("name, record, control, typed, due", WAITED, ids=[c[0] for c in WAITED])
+def test_a_session_waits_for_hours_not_for_ever(tmp_path, name, record, control, typed, due):
+    before = typed and _transcript([(typed, "typed")], 0, False)
+    lines = []
+    got, out = run(PLAN_JOBS, [WAITER], extra_env=_end_cmd(tmp_path, []), waiting=record, wait_hours=control,
+                   before=before, log_lines=lines)
+    assert got == due and ("/checkpoint --final" in out) == due, (name, lines[-3:])
+
+
+@pytest.mark.parametrize("carrier, rows", [
+    ("job 8987300 on our DGX", [("8987300", 600)]),                             # the queue is asked all the same
+    ("job 111 (ends 2026-01-01T00:00Z), job 8987300", [("8987300", 7200)]),     # an end belongs to the job before it
+    ("job disk-gate-G, job 8987300", [("8987300", 600)]),                       # a name the queue's reader refuses
+])
+def test_a_known_end_holds_whatever_else_the_line_says(tmp_path, carrier, rows):
+    plan = PLAN_JOBS.replace("job 8987300", carrier)
+    jobs = sorted("B2:" + j for j in re.findall(r"job ([^ ,]+)", carrier))
+    env = _end_cmd(tmp_path, rows)
+    ends = tmp_path / "job_ends.sh"
+    ends.write_text(ends.read_text().replace("#!/bin/sh\n", '#!/bin/sh\ncase "$*" in *[!0-9_\\ ]*) exit 2;; esac\n'))
+    lines = []
+    got, _ = run(plan, [WAITER], extra_env=env, waiting=_since(3.1, [*jobs, "C3:after"]), log_lines=lines)
+    assert not got and any("soonest known end: item B2 job 8987300" in ln and "waited 186" in ln for ln in lines), lines[-3:]
+
+
+def test_waiting_for_a_job_is_no_question_to_the_owner():
+    assert run(PLAN_JOBS, [WAITER], reply="Still waiting for job 8987300.")[0] is True
+    assert run(PLAN_JOBS, [WAITER], reply="Job 8987300 runs; I am waiting for you on the title.")[0] is False
+
+
+def test_a_turn_of_work_is_no_waiting(tmp_path):
+    """One turn of 3 h: the wait on record from before it goes on where it stood."""
+    def worked(now):
+        out = [_owner_row(now - 5 * 3600, "typed"), {"type": "user", "message": {"content": "[supervisor] go on"},
+                                                     "timestamp": _iso(now - 3 * 3600)}]
+        return out + [{"type": "user", "timestamp": _iso(now - 60 * i), "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "t", "content": "ok"}]}} for i in range(170, 0, -10)]
+
+    def record(now):
+        return {"since": now - 4 * 3600, "seen": now - 3 * 3600 - 60, "carried": CARRIED}
+    lines = []
+    got, _ = run(PLAN_JOBS, [WAITER], extra_env=_end_cmd(tmp_path, []), waiting=record, transcript=worked, log_lines=lines)
+    assert not got and any("waited 60 min" in ln for ln in lines), lines[-3:]
+
+
+def test_the_owner_is_there_after_a_clear():
+    """Replay of 25 Dec 2026, 12:10:34: typed at 12:05, /clear at 12:08, then a stop that only the new transcript was
+    read for. The job ends in 5 h here, so nothing but the owner's presence keeps the session."""
+    after = _transcript([], 10_000, False)
+    assert run(PLAN_JOBS, [WAITER], transcript=after, before=_transcript([(320, "typed")], 0, False))[0] is False
+    assert run(PLAN_JOBS, [WAITER], transcript=after, before=_transcript([(1200, "typed")], 0, False))[0] is True
+
+
+def test_work_ends_the_wait(tmp_path):
+    """The record goes at a stop with work left, so the next wait begins anew; stops that only wait keep its start."""
+    project, state = tmp_path / "proj", tmp_path / "stop_guard_state"
+    project.mkdir()
+    (project / "RESUME.md").write_text("# RESUME\n\n### Plan\n- `plan.md` - the plan.\n\n## Next\n")
+    env = {**os.environ, "CLAUDE_CONFIG_DIR": str(tmp_path), "CLAUDE_PROJECT_DIR": str(project), "PATH": PATH_NO_WATCH,
+           "CCLAUDE_STOPGUARD_MODE": "enforce", "CCAGE_SLOT": "", **_end_cmd(tmp_path, [])}
+    record = state / (re.sub(r"[^A-Za-z0-9]", "-", str(project)) + ".waiting.json")
+
+    def stop(plan, reply=REPLY_WAIT, session="s"):
+        (project / "plan.md").write_text(plan)
+        task = {**WAITER, "command": WAITER["command"].replace("8987300", re.search(r"job (\w+)", plan).group(1)), "description": ""}
+        payload = {"session_id": session, "cwd": str(project), "last_assistant_message": reply, "background_tasks": [task]}
+        subprocess.run(["bash", GUARD], input=json.dumps(payload), capture_output=True, text=True, env=env, timeout=60)
+        return json.loads(record.read_text())["since"] if record.exists() else None
+
+    began = stop(PLAN_JOBS)
+    assert began and stop(PLAN_JOBS.replace("job 8987300", "job 8987300 (still queued)")) == began
+    assert stop(PLAN_JOBS + "- [ ] **D4 write it up.**\n") is None
+    began = stop(PLAN_JOBS.replace("8987300", "flash_all"))
+    assert stop(PLAN_JOBS.replace("8987300", "flash_rest")) > began                       # another job
+    work = PLAN_JOBS + "- [ ] **D4 write it up.**\n"
+    stop(PLAN_JOBS)
+    (state / "s.checkasked").touch()
+    assert stop(work, "Saved.\n\nCHECKPOINTED") is None                                    # handed over with work left
+    began = stop(PLAN_JOBS)
+    here = subprocess.Popen([shutil.which("bash"), "-c", "exec -a claude sleep 30"])
+    try:                                    # `s` is open in another window: a script's run leaves its wait alone
+        (tmp_path / "sessions").mkdir()
+        (tmp_path / "sessions" / "1.json").write_text(json.dumps({"sessionId": "s", "pid": here.pid}))
+        fake = tmp_path / "bin"
+        fake.mkdir()
+        (fake / "ps").write_text("#!/bin/sh\necho '%d 1 claude'\n" % here.pid)
+        (fake / "ps").chmod(0o755)
+        env["PATH"] = "%s:%s" % (fake, PATH_NO_WATCH)
+        assert stop(work, session="script") == began and stop(PLAN_JOBS, session="script") == began
+        assert json.loads(record.read_text())["session"] == "s"
+    finally:
+        here.kill()
+        here.wait()
 
 
 def test_job_end_reader_beside_the_hook_is_used(tmp_path):
@@ -325,9 +463,10 @@ def test_job_end_reader_beside_the_hook_is_used(tmp_path):
     stamp = datetime.datetime.fromtimestamp(time.time() + 600, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     (hooks / "job_end_times.py").write_text("print('8987300 %s')\n" % stamp)
     lines = []
-    got, out = run(PLAN_JOBS, [WAITER], guard=str(hooks / "stop_continuation_guard.sh"), log_lines=lines)
+    got, out = run(PLAN_JOBS, [WAITER], guard=str(hooks / "stop_continuation_guard.sh"), log_lines=lines,
+                   extra_env={"CCAGE_STOPGUARD_JOB_END_CMD": ""})
     assert not got and "/checkpoint --final" not in out
-    assert any("FINAL-HELD-SHORT-WAIT" in ln for ln in lines), lines[-3:]
+    assert any("FINAL-HELD-WAITS soonest known end: item B2" in ln for ln in lines), lines[-3:]
 
 
 def test_missing_reader_counts_as_attended(tmp_path):

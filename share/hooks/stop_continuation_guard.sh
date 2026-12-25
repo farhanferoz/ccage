@@ -644,8 +644,8 @@ def _note_typed(line):
         _SETTING_WARNINGS.append(line)
 
 
-def user_recently_typed():
-    """True if the human typed into THIS session within ATTENDED_WINDOW_S.
+def owner_typed_at(since):
+    """Epoch time of the human's newest message to THIS session after `since`, or None.
 
     The distinction that makes this possible: a genuinely typed turn carries
     `origin: {"kind": "human"}`; so does a message typed while the session was
@@ -664,24 +664,33 @@ def user_recently_typed():
     sessions run against the SAME project concurrently, and an unscoped marker
     would let one slot's injection mask another slot's genuine typing.
 
-    Fails open: a missing reader or an unreadable transcript counts as attended
+    A /clear starts a new transcript, so the conversations before it are read too
+    (session_transcripts, 25 Dec 2026).
+
+    Fails open: a missing reader or an unreadable transcript counts as typed just now
     (never a push of `--final` at a present owner) and one line goes to the log.
     """
     if ccage_typed is None:
         _note_typed("TYPED-READER-MISSING lib/ccage_typed.py not found beside the hook; "
                     "session counted as attended. Re-run install.sh")
-        return True
+        return time.time()
     try:
         injected = os.path.getmtime(os.path.join(state_dir, slug + SLOT_SUFFIX + ".injected"))
     except OSError:
         injected = None
     try:
-        return ccage_typed.typed_within(
-            pathlib.Path(TRANSCRIPT), ATTENDED_WINDOW_S, injected_at=injected,
-            tolerance_s=INJECTION_TOLERANCE_S)
+        found = ccage_typed.last_typed_in(
+            ccage_typed.session_transcripts(pathlib.Path(TRANSCRIPT), config, project, since), since,
+            injected_at=injected, tolerance_s=INJECTION_TOLERANCE_S)
     except ccage_typed.TypedReadError as exc:
         _note_typed("TYPED-READ-FAILED %s; session counted as attended" % exc)
-        return True
+        return time.time()
+    return found[0] if found else None
+
+
+def user_recently_typed():
+    """True if the human typed into this session within ATTENDED_WINDOW_S."""
+    return owner_typed_at(time.time() - ATTENDED_WINDOW_S) is not None
 
 
 def only_refreshed_cache():
@@ -749,6 +758,7 @@ COMMIT = re.compile(
 # no mechanical ground truth the way a live subagent or a file size does. So the
 # pattern is widened to the ways a person actually writes it, and, more
 # importantly, trigger 5's message below now states what it really checked.
+MACHINE_WAIT = re.compile(r"\b(?:waiting (?:on|for)|blocked (?:on|by))\b(?!\s+(?:you|the owner)\b)", re.I)
 ASKED_USER = re.compile(
     r"(?:\?\s*$)"
     r"|\b(?:which do you want|your call|let me know|want me to|shall i|"
@@ -844,16 +854,20 @@ TOKEN_FORM = re.compile(r"^(job|agent|after)\s+(.+)$|^(owner)(?:\s+\(.*)?$", re.
 STATED_END = re.compile(r"\bends\s+(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?Z)")       # when a carried job ends
 
 
-def _carrier_tokens(block):
-    """(token, is it the rest of a bracket) of each `Carrier:` line in the block: `owner (paused, see chat)` is cut at its
-    comma, and its second part names no carrier. The line of a ticked sub-item (deeper than its box) carries nothing."""
-    lines, ticked_at = [], None
+def _carrier_lines(block):
+    """The `Carrier:` lines of a block; that of a ticked sub-item (deeper than its box) carries nothing."""
+    ticked_at = None
     for ln in block.expandtabs(4).splitlines():
         if box := ccage_batches.CHECKBOX.match(ln):
             ticked_at = len(box.group(1)) if box.group(2) != " " else None
         elif (ticked_at is None or len(ln) - len(ln.lstrip()) <= ticked_at) and (m := CARRIER_LINE.match(ln)):
-            lines.append(m.group(1))
-    for line in lines:
+            yield m.group(1)
+
+
+def _carrier_tokens(block):
+    """(token, is it the rest of a bracket) of each `Carrier:` line in the block: `owner (paused, see chat)` is cut at its
+    comma, and its second part names no carrier."""
+    for line in _carrier_lines(block):
         depth = 0
         for tok in line.split(","):
             yield tok.strip(), depth > 0
@@ -1458,7 +1472,41 @@ CHECK = check_refusal()
 STOOD_DOWN = bool(WAITING and WORK_LEFT and AUTONOMOUS and not ATTENDED and os.path.exists(os.path.join(project, FINAL_MARKER)))
 HANDED_OVER = ((UNCARRIED or OWNER_LISTED or CURRENT or agents) and _saved and not STOOD_DOWN
                and _resume_age is not None and _resume_age <= CHECKPOINT_WINDOW_S)
+
+
+def only_waits():
+    """True if jobs alone, and what comes after them, are left of the plan."""
+    return bool(_boxes and not UNCARRIED and not WAITING and CARRIED_LOG and not agents
+                and all(c.split(":", 1)[1].lower().startswith(("job", "after")) for c in CARRIED_LOG))
+
+
+def other_sessions_wait(record):
+    """True if the wait on record is that of another session of this folder, still open: a script's `claude -p` run or a
+    second window ended it otherwise, and an idle session writes no new one."""
+    return record.get("session") not in (None, session_id) and record["session"] in ccage_typed.open_elsewhere(pathlib.Path(config))
+
+
+def read_wait():
+    """The wait on record (ccage_typed.waiting_record), {} when there is none that can be read."""
+    try:
+        record = json.loads(ccage_typed.waiting_record(config, project, SLOT).read_text())
+    except (OSError, ValueError):
+        return {}
+    return record if isinstance(record, dict) else {}
+
+
+def end_wait():
+    """There is work again, so the next wait begins anew."""
+    if ccage_typed and project and not other_sessions_wait(read_wait()):
+        try:
+            os.remove(ccage_typed.waiting_record(config, project, SLOT))
+        except OSError:
+            pass
+
+
 if HANDED_OVER and not (ORDER or CHECK):
+    if not only_waits():
+        end_wait()
     log_decision("allow", "checkpoint-handover")
     if LEFT:            # saved: if nobody clears it (no ccage-auto), it may go on with the batch it was sent to
         ccage_batches.record_batch(state_dir, session_id, _pile)
@@ -1704,21 +1752,28 @@ def unpushed_vs_ci():
 # (no agent at work, no question to the owner in this reply); the owner has not typed recently (the
 # drill: an owner mid-conversation forbids --final); the reply is not already checkpointing; and no
 # done marker exists. The hold names the drill's steps; a stop with work still running never fires it.
+# "Waiting for 695" names what it waits for and asks the owner nothing.
+_asks_owner = ASKED_USER.search(MACHINE_WAIT.sub(" ", tail)) or ccage_typed is not None and ccage_typed.closing_question(last_msg)
 _final_due = (
-    reason is None and _boxes and not UNCARRIED and not WAITING and CARRIED_LOG and not asked
-    and all(c.split(":", 1)[1].startswith(("job", "after")) for c in CARRIED_LOG)
+    only_waits() and reason is None and not _asks_owner
     and not re.search(r"--final|" + re.escape(CHECKPOINT_TOKEN), tail)
     and not (project and os.path.exists(os.path.join(project, FINAL_MARKER)))
     and not user_recently_typed()
 )
-# A SHORT WAIT IS NOT A STAND-DOWN (3 Dec 2026; owner 'y' to "Should the close also require the
-# soonest-ending job to be at least an hour away, and otherwise keep the session waiting with its
-# in-session waiter? Where no end time is known, the job counts as long"). Nothing wakes a closed
-# session when a job ends (ccage-watch never launches one), so closing over a job that ends in ten
-# minutes loses hours. Each job carrier's end: an `ends <YYYY-MM-DDTHH:MM[:SS]Z>` written in the item's
-# own Carrier line (its stated estimate), else the queue's end from CCAGE_STOPGUARD_JOB_END_CMD (run
-# with the job ids as arguments; prints "<id> <ISO UTC>" lines), else unknown, which counts as long.
-FINAL_MIN_WAIT_S = _setting("CCAGE_STOPGUARD_FINAL_MIN_WAIT_S", 3600)
+# A SESSION WAITS A FEW HOURS, NOT FOR EVER (owner, 25 Dec 2026: "if it's waiting for a few hours, we should close it";
+# "it should have some flexibility. So I can overrule it in a session"). Nothing wakes a closed session when a job ends
+# (ccage-watch never launches one), so closing over a job that ends in ten minutes loses hours. The limit is
+# FINAL_MIN_WAIT_S, or the owner's own hours for the session (`ccage-auto --set wait_hours=N`):
+#   every end is known, the soonest within the limit         stays
+#   every end is known, the soonest beyond it                --final is due at this stop
+#   an end is not known, or a stated end has passed          stays until it has only waited for the limit, from the first
+#                                                            stop where only these jobs were left or the owner's last
+#                                                            message, whichever is later
+# Each job carrier's end: an `ends <YYYY-MM-DDTHH:MM[:SS]Z>` written in its own Carrier line (its stated estimate), else
+# the queue's end from CCAGE_STOPGUARD_JOB_END_CMD (run with the job ids as arguments; prints "<id> <ISO UTC>" lines),
+# else unknown. An idle session makes no stop: ccage-auto reads the record written here and speaks when the limit passes.
+FINAL_MIN_WAIT_S = _setting("CCAGE_STOPGUARD_FINAL_MIN_WAIT_S", 10800)
+WAIT_LIMIT_S = (ccage_typed and project and ccage_typed.control_wait_s(project, SLOT)) or FINAL_MIN_WAIT_S
 # The command: CCAGE_STOPGUARD_JOB_END_CMD (split on spaces), else a job_end_times.py installed beside
 # this hook (the machine's own queue reader; cage settings do not inherit `env`, so a file beside the
 # hook reaches every cage where a setting would not), else none.
@@ -1727,7 +1782,8 @@ JOB_END_CMD = (os.environ.get("CCAGE_STOPGUARD_JOB_END_CMD", "").split()
                or ([sys.executable, _JOB_END_BESIDE] if _JOB_END_BESIDE and os.path.isfile(_JOB_END_BESIDE) else []))
 JOB_END_TIMEOUT_S = _setting("CCAGE_STOPGUARD_JOB_END_TIMEOUT_S", 60)
 JOB_END_FIELDS = 2  # "<id> <ISO UTC>": the format CCAGE_STOPGUARD_JOB_END_CMD must print
-CARRIED_JOB = re.compile(r"^job_(\d+(?:_\d+)?)")
+QUEUE_ID = re.compile(r"\d+(?:_\d+)?")
+JOB_NAMED = re.compile(r"^job\s+([^\s(]+)\s*(\(.*)?(.*)$", re.I)        # its id, a note in brackets, words that may name more
 
 
 def _utc_epoch(stamp):
@@ -1759,27 +1815,35 @@ def queue_job_ends(job_ids):
     return ends
 
 
-def soonest_job_end(carried):
-    """(seconds until the soonest known end, item id, job id) of the `carried` entries (CARRIED_LOG's form), or None
-    when no carried job's end is known (then every wait counts as long). Reads the item's stated end first, then the
-    queue."""
+def carried_jobs(carried):
+    """(item id, job id, words after it, stated end or None) of every job on the `Carrier:` lines of the `carried` entries
+    (CARRIED_LOG's form) that a job carries. An `ends` belongs to the job it follows."""
     blocks = {b["id"]: b["block"] for b in _boxes}
-    jobs = {}
-    for entry in carried:
-        bid, tok = entry.split(":", 1)
-        m = CARRIED_JOB.match(tok)
-        if m:
-            jobs[bid] = m.group(1)
-    stated = {}
-    for bid in jobs:
-        for line in CARRIER_LINE.findall(blocks.get(bid, "")):
-            found = STATED_END.search(line)
-            if found and _utc_epoch(found.group(1)) is not None:
-                stated[bid] = _utc_epoch(found.group(1))
-    queue = queue_job_ends({j for b, j in jobs.items() if b not in stated})
-    known = [((stated[b] if b in stated else queue[j]) - time.time(), b, j)
-             for b, j in jobs.items() if b in stated or j in queue]
-    return min(known) if known else None
+    for bid in dict.fromkeys(e.split(":", 1)[0] for e in carried if e.split(":", 1)[1].lower().startswith("job_")):
+        for line in _carrier_lines(blocks.get(bid, "")):
+            for part in re.split(r",\s*(?=job\s)", line, flags=re.I):
+                if m := JOB_NAMED.match(part.strip()):
+                    end = STATED_END.search(part)
+                    yield bid, m.group(1), m.group(3).split(",")[0].strip(), _utc_epoch(end.group(1)) if end else None
+
+
+def job_ends(carried):
+    """(soonest, unknown) for those jobs: `soonest` is (epoch, item id, job id) of the next known end still ahead, or None;
+    `unknown` the "item:job" whose end nobody knows or has passed. Every job counts, so that one with a known end does
+    not hide one without: its stated end first, then the queue. Words after the id outside brackets ("695 and the TPU
+    run") may name something the queue does not, so the job counts as both."""
+    jobs = list(carried_jobs(carried))
+    # The queue reader refuses the whole question over one id that is not a queue's.
+    ask = {j for _b, j, _w, end in jobs if end is None and QUEUE_ID.fullmatch(j)}
+    queue = queue_job_ends(ask) if ask else {}
+    now, known, unknown = time.time(), [], []
+    for bid, job, words, stated in jobs:
+        end = stated if stated is not None else queue.get(job)
+        if end is not None and end > now:
+            known.append((end, bid, job))
+        if end is None or end <= now or (words and stated is None):
+            unknown.append("%s:%s" % (bid, job))
+    return min(known, default=None), unknown
 
 
 # AN AGENT NAMED ON ANY CARRIER LINE IS WORK IN FLIGHT (3 Dec 2026 ~15:15 UTC, autocast-private): the carried
@@ -1796,18 +1860,51 @@ if _final_due and AGENTS_AT_WORK:
     append_log("%s %s FINAL-HELD-AGENT-AT-WORK %s: no --final push"
                % (time.strftime("%Y-%m-%dT%H:%M:%S"), MODE.upper(), ",".join(AGENTS_AT_WORK)))
     _final_due = False
-if _final_due:
-    _soonest = soonest_job_end(CARRIED_LOG)
-    if _soonest is not None and _soonest[0] < FINAL_MIN_WAIT_S:
-        append_log("%s %s FINAL-HELD-SHORT-WAIT item %s job %s ends in %.0f min (< %.0f min): no --final push"
-                   % (time.strftime("%Y-%m-%dT%H:%M:%S"), MODE.upper(), _soonest[1], _soonest[2],
-                      _soonest[0] / 60, FINAL_MIN_WAIT_S / 60))
-        _final_due = False
-    else:
-        append_log("%s %s FINAL-WAIT-LONG soonest known end: %s" % (
-            time.strftime("%Y-%m-%dT%H:%M:%S"), MODE.upper(),
-            "none known (all count as long)" if _soonest is None
-            else "item %s job %s in %.0f min" % (_soonest[1], _soonest[2], _soonest[0] / 60)))
+
+
+def keep_wait(soonest):
+    """The record of this wait, written anew and returned. `since` stays while the same jobs carry the same items, a
+    /clear or a new note on a Carrier line notwithstanding; the turn that ends now was no waiting, so it moves by that."""
+    now = time.time()
+    carried = sorted({"%s:%s" % (b, j) for b, j, _w, _e in carried_jobs(CARRIED_LOG)}
+                     | {"%s:after" % c.split(":", 1)[0] for c in CARRIED_LOG if c.split(":", 1)[1].lower().startswith("after")})
+    before, since = read_wait(), now
+    if before.get("carried") == carried:
+        try:
+            turn = max(ccage_typed.turn_began(pathlib.Path(TRANSCRIPT)) or now, float(before["seen"]))
+            since = min(now, float(before["since"]) + max(0.0, now - turn))
+        except (KeyError, TypeError, ValueError):
+            pass
+    waits_from = max(since, owner_typed_at(since) or 0.0)
+    end = soonest[0] if soonest else None
+    record = {"session": session_id, "seen": now, "since": since, "carried": carried, "limit_s": WAIT_LIMIT_S,
+              "waits_from": waits_from, "known_end": end, "close_at": ccage_typed.close_at(waits_from, WAIT_LIMIT_S, end, now)}
+    if other_sessions_wait(before):
+        return record
+    path = ccage_typed.waiting_record(config, project, SLOT)
+    tmp = path.with_name(path.name + ".%d.tmp" % os.getpid())
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_text(json.dumps(record))
+        os.replace(tmp, path)
+    except OSError as exc:
+        append_log("%s %s WAITING-RECORD unwritten: %s" % (time.strftime("%Y-%m-%dT%H:%M:%S"), MODE.upper(), exc))
+    return record
+
+
+if AGENTS_AT_WORK or not only_waits():
+    _final_due = False
+    end_wait()
+elif ccage_typed and project:
+    _soonest, _unknown = job_ends(CARRIED_LOG)
+    _wait = keep_wait(_soonest)
+    _now = time.time()
+    _over = _wait["close_at"] <= _now if _unknown or _soonest is None else _soonest[0] - _now > WAIT_LIMIT_S
+    append_log("%s %s %s soonest known end: %s; end not known: %s; waited %.0f min of %.0f" % (
+        time.strftime("%Y-%m-%dT%H:%M:%S"), MODE.upper(), "FINAL-WAIT-OVER" if _over else "FINAL-HELD-WAITS",
+        "item %s job %s in %.0f min" % (_soonest[1], _soonest[2], (_soonest[0] - _now) / 60) if _soonest else "none",
+        ",".join(_unknown) or "-", (_now - _wait["waits_from"]) / 60, WAIT_LIMIT_S / 60))
+    _final_due = _final_due and _over
 
 # ------------------------------------- BATCH RULE 3: A BATCH THAT ONLY WAITS IS CLOSED, IF ANOTHER HAS WORK
 # Batch 16 of 21 Dec 2026 was one item waiting for a job; it held the session, which then took up whatever else was open.
@@ -1822,11 +1919,11 @@ if (_own_left and WAITING and not (MOVED or UNCARRIED or agents or AGENTS_AT_WOR
         # a watcher to arm or this session's own open tasks come first; an action it names is mostly the next batch's
         and (reason is None or kind in ("PLAN_ITEMS_OPEN", "UNKEPT_INTENT"))
         and not (_asked_now and (not WORK_LEFT or any(c.split(":", 1)[1].lower().startswith("owner") for c in _own_waits)))):
-    _soonest = soonest_job_end(_own_waits) if any(CARRIED_JOB.match(c.split(":", 1)[1]) for c in _own_waits) else None
-    if _soonest is not None and _soonest[0] < BATCH_MIN_WAIT_S:
+    _soonest, _unknown = job_ends(_own_waits)
+    if _soonest is not None and _soonest[0] - time.time() < BATCH_MIN_WAIT_S:
         append_log("%s %s BATCH-HELD-SHORT-WAIT item %s job %s ends in %.0f min (< %.0f min): batch %s kept open"
                    % (time.strftime("%Y-%m-%dT%H:%M:%S"), MODE.upper(), _soonest[1], _soonest[2],
-                      _soonest[0] / 60, BATCH_MIN_WAIT_S / 60, OWN_NAME))
+                      (_soonest[0] - time.time()) / 60, BATCH_MIN_WAIT_S / 60, OWN_NAME))
     elif not WORK_LEFT:                     # nothing to send it on for: what the later items' carriers lack is said instead
         if kind != "UNKEPT_INTENT":         # what it said it would do comes first
             kind = "PLAN_ITEM_UNCARRIED"
