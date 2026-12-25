@@ -4,6 +4,10 @@ All notable changes to ccage. Format follows [Keep a Changelog](https://keepacha
 
 ## [Unreleased]
 
+## [0.41.0] — 2026-12-25
+
+Minor: a session that waits for its jobs stays for a few hours, and you can say how many.
+
 ### Changed
 
 - **A session that only waits for its jobs closes after a few hours, and you can change how many.** It used to close as soon as no job was known to end within an hour, so one whose jobs have no known end closed at once. It now stays while a job is known to end within three hours; where an end is not known, or a stated one has passed, it stays until it has only waited for three hours. `ccage-auto` has an idle session look again when the time is up; before, nothing did. A reply that says "waiting for job 695" no longer counts as a question to you, which kept such a session open. `ccage-auto --set wait_hours=8` gives one session its own limit, `CCAGE_STOPGUARD_FINAL_MIN_WAIT_S` (now 10800) sets the default.
