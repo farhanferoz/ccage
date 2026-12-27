@@ -4,6 +4,10 @@ All notable changes to ccage. Format follows [Keep a Changelog](https://keepacha
 
 ## [Unreleased]
 
+### Fixed
+
+- **The PLAN SPREAD line at session start no longer counts test fixtures.** Plan files under a `fixtures/` folder are a test's input; in ccage's own repository they were named as five live plans, and hid the real ones.
+
 ## [0.42.1] — 2026-12-27
 
 Patch: gaps in 0.42.0's fix to the effort rules.

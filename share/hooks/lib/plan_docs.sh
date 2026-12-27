@@ -84,11 +84,11 @@ plan_ticked_missing() {
 
 # _plan_keep_live
 #   Filter: reads relative .md paths on stdin, prints the ones that are plans (name rule in
-#   plan_live_files) outside archive/ and records/ folders and hold an open box. One grep over
+#   plan_live_files) outside archive/, records/ and fixtures/ folders and hold an open box. One grep over
 #   every candidate, not one per file. Run from the directory the paths are relative to.
 _plan_keep_live() {
     grep -iE '(^|/)plan(s|ning)?/|(^|[/_.-])plan(s|ning)?([^/[:alpha:]][^/]*)?\.md$' \
-        | grep -viE '(^|/)(archive|archived|records?)/' \
+        | grep -viE '(^|/)(archive|archived|records?|fixtures)/' \
         | xargs -r -d '\n' grep -lE '^[[:space:]]*[-*][[:space:]]+\[[[:space:]]\]' -- 2>/dev/null
 }
 
@@ -97,7 +97,8 @@ _plan_keep_live() {
 #   (BASE/relative). A plan is a file in a plan/, plans/ or planning/ folder, or whose name has
 #   the word "plan", "plans" or "planning" (coverage-plan-2026.md, X_PLAN.md; not explanation.md
 #   or plant-care.md). Files under archive/ or records/ folders are left out: that is where
-#   superseded plans go (the programme-plan skill). The git-tracked files are read first; when
+#   superseded plans go (the programme-plan skill). So are those under fixtures/, a test's input.
+#   The git-tracked files are read first; when
 #   they hold no live plan, the files on disk are (find, pruned of CCAGE_PLAN_FIND_PRUNE folders,
 #   at most CCAGE_PLAN_FIND_MAXDEPTH deep, for at most CCAGE_PLAN_FIND_TIMEOUT_S seconds), because
 #   a project that keeps its plans out of git (notes/ in .git/info/exclude) is otherwise seen as

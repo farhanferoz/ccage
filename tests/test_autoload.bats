@@ -862,11 +862,11 @@ Prose only. Several things remain to be done, described in sentences.
 }
 
 @test "plan spread: three live plans are counted and the ones RESUME omits are named" {
-    # live: a tracked plan file with an open box; archive/ and plan-less names do not count
+    # live: a tracked plan file with an open box; archive/, a test's fixtures/ and plan-less names do not count
     git -C "$REPO" init -q
-    mkdir -p "$REPO/plans/archive" "$REPO/docs" "$REPO/notes"
+    mkdir -p "$REPO/plans/archive" "$REPO/tests/fixtures/docs" "$REPO/docs" "$REPO/notes"
     printf '# RESUME\n\n### Plan\n- %s/plans/a-plan.md\n' "$REPO" > "$REPO/RESUME.md"
-    for f in plans/a-plan.md plans/b.md docs/X_PLAN.md plans/archive/old.md notes/explanation.md notes/plant-care.md; do
+    for f in plans/a-plan.md plans/b.md docs/X_PLAN.md plans/archive/old.md tests/fixtures/docs/plan_y.md notes/explanation.md notes/plant-care.md; do
         printf -- '- [ ] open, `x.py`\n' > "$REPO/$f"
     done
     printf -- '- [x] done, `x.py`\n' > "$REPO/plans/c.md"
