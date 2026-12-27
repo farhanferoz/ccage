@@ -723,3 +723,94 @@ def test_an_own_checkpoint_held_by_a_draft_is_cleared_once_it_may_be(rig):
     rig.clear_box()
     assert rig.w._clear_own_checkpoint(str(rig.transcript), 20.0) and rig.typed() == b"/clear\r"
     assert rig.w.state == rig.w.CLEARING and len(rig.w.own_clears) == 1
+
+
+def _owner_row(rig, text, ago):
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - ago))
+    with rig.transcript.open("a") as fh:
+        fh.write(json.dumps({"type": "user", "origin": {"kind": "human"}, "timestamp": stamp, "message": {"content": text}}) + "\n")
+
+
+@pytest.mark.parametrize("cuts, why, after", [
+    (False, "nothing followed", lambda r: None),
+    (True, "the owner wrote and the turn runs", lambda r: _owner_row(r, "Yes, run it on our own machine.", 20)),
+    (False, "the owner wrote, and it was saved again", lambda r: (_owner_row(r, "Yes, run it.", 20), _reply(r, DONE, ago=5))),
+    (True, "a later reply only mentions the token", lambda r: (
+        _owner_row(r, "Yes, run it.", 20), _reply(r, "I have not CHECKPOINTED this new work yet.", ago=5))),
+    (False, "ccage-auto's own words", lambda r: _owner_row(r, "[auto-checkpoint] Context is at 65%.", 20)),
+    (False, "a plugin set the effort level", lambda r: _plugin_row(r, "<command-name>/effort</command-name>")),
+])
+def test_a_clear_does_not_cut_off_the_owners_turn(rig, cuts, why, after):
+    """2026-12-25 21:49: their yes was eight seconds old when Escape and /clear ended its turn."""
+    rig.w.nudge_at = time.time() - 300
+    _owner_row(rig, "An older message.", 200)
+    _reply(rig, DONE, ago=60)
+    after(rig)
+    at = rig.w._saved_at(str(rig.transcript))
+    assert (at is not None and rig.w._reached_since(str(rig.transcript), at)) is cuts, why
+
+
+def test_a_plugins_command_after_the_last_answer_is_no_turn(rig):
+    _reply(rig, DONE)
+    assert AUTO.turn_over(str(rig.transcript)) is True
+    _plugin_row(rig, "<command-name>/effort</command-name>")
+    _plugin_row(rig, "<local-command-stdout>Set effort level to medium</local-command-stdout>")
+    assert AUTO.turn_over(str(rig.transcript)) is True
+    _owner_row(rig, "One more thing.", 1)
+    assert AUTO.turn_over(str(rig.transcript)) is False
+
+
+def _nudged_loop(rig, monkeypatch, pct, polls, nudged_in=None):
+    """The loop on a session that was nudged and says it is saved: the state at each poll."""
+    w, seen = rig.w, []
+    w.cfg.poll = 0
+    monkeypatch.setattr(w, "_refresh_control", lambda: None)
+    monkeypatch.setattr(AUTO, "latest_usage", lambda path: (pct * w.cfg.window_for("claude-opus-5-6") / 100, "claude-opus-5-6"))
+    w.state, w.stop, w.nudge_at = w.NUDGED, False, time.time() - 300
+    w.nudge_path, w.nudge_offset = str(nudged_in or rig.transcript), 0
+    (rig.cwd / "RESUME.md").write_text("# R\n")
+
+    def poll():
+        seen.append(w.state)
+        w.stop = len(seen) == polls
+        return False
+
+    monkeypatch.setattr(w, "_deliver_say", poll)
+    w.run()
+    return seen, rig.typed()
+
+
+def test_a_checkpointed_session_is_cleared(rig, monkeypatch):
+    _reply(rig, DONE, ago=60)
+    seen, typed = _nudged_loop(rig, monkeypatch, 10, 2)
+    assert seen == [rig.w.NUDGED, rig.w.CLEARING] and b"/clear" in typed, rig.logs
+
+
+@pytest.mark.parametrize("saved_ago", [60, 5], ids=["settled", "a hook may still refuse it"])
+@pytest.mark.parametrize("pct", [10, 99], ids=["low", "past the hard line"])
+def test_the_owners_turn_after_a_checkpoint_gets_no_escape(rig, monkeypatch, saved_ago, pct):
+    _reply(rig, DONE, ago=saved_ago)
+    _owner_row(rig, "Yes, run it.", 2)
+    seen, typed = _nudged_loop(rig, monkeypatch, pct, 5)
+    assert b"\x1b" not in typed and b"/clear" not in typed, rig.logs
+    assert (b"[auto-checkpoint]" in typed) is (pct > 50)          # it is still asked to save the new work
+
+
+def test_a_session_that_has_just_saved_is_not_pushed_again(rig, monkeypatch):
+    _reply(rig, DONE, ago=5)                                      # too new to clear: a hook may still refuse it
+    seen, typed = _nudged_loop(rig, monkeypatch, 99, 3)
+    assert typed == b"" and seen == [rig.w.NUDGED] * 3
+
+
+def test_the_backstop_still_interrupts_a_turn_the_owner_did_not_just_begin(rig, monkeypatch):
+    _owner_row(rig, "Go on with the build.", 400)
+    _seen, typed = _nudged_loop(rig, monkeypatch, 99, 2)
+    assert b"\x1b" in typed and b"hard backstop" in typed
+
+
+def test_a_session_cleared_by_hand_is_not_cleared_again(rig, monkeypatch):
+    _reply(rig, DONE, ago=60)
+    old = rig.transcript.rename(rig.transcript.with_name("before-the-clear.jsonl"))
+    _owner_row(rig, "Now the second figure.", 5)
+    seen, typed = _nudged_loop(rig, monkeypatch, 10, 3, nudged_in=old)
+    assert b"/clear" not in typed and seen[-1] == rig.w.NORMAL, rig.logs

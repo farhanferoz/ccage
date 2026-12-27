@@ -509,6 +509,10 @@ INSTALL_STAMP = os.path.join(os.path.dirname(SCRIPT), "..", "share", "ccage", "i
 _WS = re.compile(rb"\s+")
 
 
+# With the day: a log runs for weeks, and an undated line of 3 December was taken for one of the 23rd.
+LOG_STAMP = "%Y-%m-%d %H:%M:%S"
+
+
 def bypass_screen_visible(clean_buf):
     """True if the `--dangerously-skip-permissions` acceptance screen is up.
 
@@ -1185,8 +1189,11 @@ def _conversation_backwards(path):
         if b'"assistant"' not in line and b'"user"' not in line:       # cheap prefilter only
             continue
         row = _json_row(line)
-        if row is not None and not row.get("isSidechain") and row.get("type") in ("user", "assistant"):
-            yield row
+        if row is None or row.get("isSidechain") or row.get("type") not in ("user", "assistant"):
+            continue
+        if _ccage_typed is not None and _ccage_typed.is_plugin_command(row):     # no request behind it, no turn
+            continue
+        yield row
 
 
 def last_turn_times(path):
@@ -1314,7 +1321,9 @@ def turn_over(path):
 
     The time since the file last grew cannot tell: a long command, or a long answer being
     written, adds no row until it is done. A turn still runs after a user row (a prompt, a
-    command's result, a hook's refusal) and after an answer that called a tool."""
+    command's result, a hook's refusal) and after an answer that called a tool. The rows of a
+    plugin's own command do not count (_conversation_backwards): the `/effort` that effort-rules
+    runs after the last answer held two finished sessions open for ten minutes (December 2026)."""
     row = next(_conversation_backwards(path), None)
     return row is None or (row["type"] == "assistant" and (row.get("message") or {}).get("stop_reason") != "tool_use")
 
@@ -2244,6 +2253,7 @@ class Watcher:
         self.start_time = time.time()
         self.tui_ready = threading.Event()
         self.nudge_at = 0.0
+        self.owners_turn = False      # the turn of a message the owner sent just after a checkpoint: no Escape into it
         self.nudge_offset = 0     # transcript byte offset at nudge time
         self.nudge_path = None    # transcript file current at nudge time
         self.renudges = 0
@@ -2316,7 +2326,7 @@ class Watcher:
 
     def _log(self, msg):
         try:
-            self.log.write("%s  %s\n" % (time.strftime("%H:%M:%S"), msg))
+            self.log.write("%s  %s\n" % (time.strftime(LOG_STAMP), msg))
             self.log.flush()
         except Exception:
             pass
@@ -3324,6 +3334,15 @@ class Watcher:
             return True
         return False
 
+    def _saved_at(self, path):
+        """When the session last said, since our nudge, that it is saved; None when it has not, or that cannot be read."""
+        if _ccage_typed is None:
+            return None
+        try:
+            return _ccage_typed.saved_at(Path(path), self.cfg.sentinel, self.nudge_at)
+        except OSError:
+            return None
+
     def _said_saved(self):
         """True when the turn since the nudge ended on the skill's closing words, not the token."""
         if _ccage_typed is None or not self.nudge_path:
@@ -3497,12 +3516,12 @@ class Watcher:
     def _reached_since(self, path, when):
         """True if a message of the owner's reached the session after `when`; False when that cannot be read."""
         if _ccage_typed is None:
-            self._log("lib/ccage_typed.py not found; the mark stands. Re-run install.sh")
+            self._log("lib/ccage_typed.py not found; taken as no message of the owner's. Re-run install.sh")
             return False
         try:
             return _ccage_typed.reached_since(Path(path), when)
         except _ccage_typed.TypedReadError as exc:
-            self._log("%s; the mark stands" % exc)
+            self._log("%s; taken as no message of the owner's" % exc)
             return False
 
     def _user_typed_since(self, path, when):
@@ -4217,8 +4236,9 @@ class Watcher:
                 # A draft in the box is the owner about to write; closing would wipe it.
                 if (quiet_for < cfg.done_grace or not over or self.gate.draft) and waited < DONE_CLOSE_CEILING:
                     continue
-                self._log("closing claude session (transcript quiet %.0fs, turn %s, waited %.0fs since the marker)"
-                          % (quiet_for, "over" if over else "STILL RUNNING", waited))
+                self._log("closing claude session (transcript quiet %.0fs, turn %s%s, waited %.0fs since the marker)"
+                          % (quiet_for, "over" if over else "STILL RUNNING",
+                             ", a draft in the box" if self.gate.draft else "", waited))
                 self._close_session()
                 self.stop = True
                 break
@@ -4363,7 +4383,26 @@ class Watcher:
                 continue
 
             if self.state == self.NUDGED:
-                if self._confirmed():
+                self.owners_turn = self.owners_turn and not turn_over(path)
+                saved_at = self._saved_at(path)
+                if saved_at is not None and self._reached_since(path, saved_at):
+                    # Escape, before /clear or the hard nudge, would cut off the turn their message began: 8 of the 19
+                    # sent just after a checkpoint in the week to 27 December 2026 ended so.
+                    self._log("checkpointed at %.1f%%, but the owner wrote after it — not clearing; "
+                              "their turn goes on" % pct)
+                    self.state = self.NORMAL      # above the threshold the next poll asks for a new checkpoint
+                    self.sup_driving = False
+                    self.owners_turn = True
+                    continue
+                if saved_at is not None and self._may_be_refused(saved_at):
+                    continue                      # saved, and a hook may still be reading it: no further nudge meanwhile
+                confirmed = self._confirmed()
+                if confirmed and Path(path).stem != Path(self.nudge_path).stem:
+                    self._log("checkpoint confirmed, and the session was cleared by hand since — nothing left to clear")
+                    self.state = self.NORMAL
+                    self.sup_driving = False
+                    continue
+                if confirmed:
                     # FIRST, ahead of the below-soft cancellation: a confirmed
                     # checkpoint is work the model has already done, and the
                     # only thing that finishes it is the /clear. Observed:
@@ -4461,7 +4500,7 @@ class Watcher:
                     # every poll would re-interrupt the model mid-checkpoint; after
                     # this, later polls see hard_fired and just wait for
                     # confirmation — no further chatter.
-                    if self._arm_nudge(path, pct, kind=self.HARD, interrupt=cfg.hard_interrupt):
+                    if self._arm_nudge(path, pct, kind=self.HARD, interrupt=cfg.hard_interrupt and not self.owners_turn):
                         self._log("HARD threshold at %.1f%% — forcing checkpoint" % pct)
                         self.hard_fired = True
                 elif self.renudges < MAX_RENUDGE and pct >= cfg.renudge:
@@ -4562,7 +4601,7 @@ class SubagentWatcher:
 
     def _log(self, msg):
         try:
-            self.log.write("%s  [ccb] %s\n" % (time.strftime("%H:%M:%S"), msg))
+            self.log.write("%s  [ccb] %s\n" % (time.strftime(LOG_STAMP), msg))
             self.log.flush()
         except Exception:
             pass
@@ -5090,12 +5129,12 @@ def run_proxy(cfg: Config, cwd: str, sdir: str, logpath: str, installed: Install
                         out_buf = b""
                         watcher.tui_ready.clear()
                         logf.write("%s  auto-accepted bypass-permissions prompt\n"
-                                   % time.strftime("%H:%M:%S"))
+                                   % time.strftime(LOG_STAMP))
                         logf.flush()
                     elif not watcher.tui_ready.is_set() and cfg.ready_marker in out_buf:
                         watcher.tui_ready.set()
                         logf.write("%s  TUI ready-marker seen (%.1fs after launch)\n"
-                                   % (time.strftime("%H:%M:%S"), time.time() - started))
+                                   % (time.strftime(LOG_STAMP), time.time() - started))
                         logf.flush()
             if stdin_ok and 0 in rfds:
                 try:

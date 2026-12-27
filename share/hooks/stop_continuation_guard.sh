@@ -143,8 +143,8 @@ ATTENDED_WINDOW_S = _setting(
 # claim it as its own rather than the user's. Wide enough for the pty write +
 # the transcript recording the row (KEY_DELAY is 250ms; the rest is
 # sub-second submission), far below any real human's gap between two typed
-# prompts -- ASSERTED, not measured against a dated watcher log (none of the
-# sampled ccage-autock.log files carry a date field, so a submit-to-transcript
+# prompts -- ASSERTED, not measured against a dated watcher log (until
+# 2026-12-27 ccage-autock.log lines carried no date, so a submit-to-transcript
 # latency could not be pinned down precisely here). TRADE, stated rather than
 # hidden: a human who types again within this many seconds of ANY watcher
 # injection (a poke, a nudge, a resume prompt) has that one turn read as the
@@ -1452,7 +1452,7 @@ CHECK_ASKED = os.path.join(state_dir, session_id + ".checkasked")       # writte
 def check_refusal():
     if not (_saved and ccage_check):
         return ""
-    missing = ccage_check.line_missing(pathlib.Path(config), session_id, last_msg)
+    missing = ccage_check.line_missing(pathlib.Path(config), session_id, last_msg, transcript=pathlib.Path(TRANSCRIPT))
     try:
         asked_before = time.time() - os.path.getmtime(CHECK_ASKED) <= CHECKPOINT_WINDOW_S
     except OSError:

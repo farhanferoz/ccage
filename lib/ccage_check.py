@@ -17,6 +17,7 @@ was wrong in the plan itself. Dependencies: standard library, ccage_plan, ccage_
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
 import json
 import os
@@ -98,16 +99,24 @@ def _squeezed(text: str) -> str:
     return " ".join(text.split())
 
 
-def line_missing(config: Path, session_id: str, reply: str, now: float | None = None) -> str:
-    """Why a closing reply does not carry its check, "" when it does."""
+def line_missing(config: Path, session_id: str, reply: str, now: float | None = None, transcript: Path | None = None) -> str:
+    """Why the owner has not been shown the session's check, "" when they have: in this closing reply, or in one
+    since the check ran that no message of theirs has followed. A helper's late message brings a second closing reply;
+    asking that one for the line again was 117 of 148 refusals (22 to 27 December 2026), each a needless second check."""
     try:
         path = line_file(config, session_id)
-        line, age = path.read_text(encoding="utf-8"), (time.time() if now is None else now) - path.stat().st_mtime
+        line, made_at = path.read_text(encoding="utf-8"), path.stat().st_mtime
     except OSError:
         return "no check was made"
-    if age > LINE_FRESH_S:
+    if (time.time() if now is None else now) - made_at > LINE_FRESH_S:
         return "the last check is of an earlier checkpoint"
-    return "" if _squeezed(line) in _squeezed(reply) else f"the reply does not carry the check's line as it was printed: {line.strip()}"
+    if _squeezed(line) in _squeezed(reply):
+        return ""
+    with contextlib.suppress(OSError):
+        shown = [at for at, kind, said in _session_rows(transcript, made_at) if kind == "reply" and _squeezed(line) in _squeezed(said)] if transcript else []
+        if shown and transcript and not ccage_typed.reached_since(transcript, shown[-1]):
+            return ""
+    return f"the reply does not carry the check's line as it was printed: {line.strip()}"
 
 
 def _section(kind: str, mark: str, rows: list[str]) -> str:

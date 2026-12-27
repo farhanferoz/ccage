@@ -60,6 +60,18 @@ def test_the_line_stands_in_the_reply_as_it_was_printed(tmp_path, reply, ago, he
     assert held in said and bool(said) == bool(held)
 
 
+@pytest.mark.parametrize("shown_ago, held", [(3, False), (60, True)])      # since the check ran, or before it
+def test_a_line_shown_a_moment_ago_is_not_asked_for_again(tmp_path, shown_ago, held):
+    c = new_cage(tmp_path, plan="- [x] 1. Done\n")
+    _made(c, ago=10)
+    c.append({"type": "assistant", "timestamp": _stamp(shown_ago), "message": {"stop_reason": "end_turn", "content": [{"type": "text", "text": SAID}]}})
+    said = c.stop("A helper's late report; nothing changed.\n\nCHECKPOINTED")
+    assert bool(said) is held, said
+    if not held:                      # new work the owner asked for since then needs a check of its own
+        c.append({"type": "user", "origin": {"kind": "human"}, "timestamp": _stamp(1), "message": {"content": "One more thing."}})
+        assert "lacks the independent check" in c.stop("That is done too.\n\nCHECKPOINTED")
+
+
 @pytest.mark.parametrize("answer, line", [
     ({"departures": [], "for_the_owner": "All fine?"}, check.OPENING + check.NOTHING),
     ({"departures": [{"what": "x"}], "for_the_owner": "It wrote /home/me/dev/a.py, e.g. twice.\nWas that agreed? No.  It was not. A fifth."},

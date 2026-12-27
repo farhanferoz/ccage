@@ -759,12 +759,29 @@ def next_steps(resume: Path) -> str:
     return found.group(0).strip() if found else ""
 
 
-def _is_plugin_command(row: dict) -> bool:
+def is_plugin_command(row: dict) -> bool:
     """True for the rows of a slash command a plugin ran: `/effort`, which effort-rules runs once a turn is over."""
     origin, message = row.get("origin"), row.get("message")
     if not isinstance(origin, dict) or origin.get("kind") != "plugin" or not isinstance(message, dict):
         return False
     return str(message.get("content")).lstrip().startswith(("<command-name>", "<local-command-"))
+
+
+def saved_at(transcript: Path, token: str, since: float) -> float | None:
+    """Epoch time of the newest reply after `since` that has the token on a line of its own or says the session
+    checkpointed; what followed it does not matter (ended_on asks that). None when there is none. Raises OSError."""
+    for raw in _lines_reversed(transcript, READ_CHUNK_BYTES):
+        row = ccage_plan.json_row(raw)
+        if row is None or row.get("type") != "assistant" or row.get("isSidechain"):
+            continue
+        at, said = epoch(row.get("timestamp")), closing_text(row)
+        if at is None:
+            continue
+        if at <= since:
+            return None
+        if any(line.strip() == token for line in said.splitlines()) or says_checkpointed(said, token):
+            return at
+    return None
 
 
 def ended_on(transcript: Path, token: str) -> float | None:
@@ -775,7 +792,7 @@ def ended_on(transcript: Path, token: str) -> float | None:
         row = ccage_plan.json_row(raw)
         if row is None:
             continue
-        if row.get("type") == "user" and _is_plugin_command(row):
+        if row.get("type") == "user" and is_plugin_command(row):
             continue
         if row.get("type") == "user" or ccage_plan.queued_command(row) is not None:
             return None
