@@ -1161,6 +1161,12 @@ claude() {
     # persisting.) Works identically under bash 3.2 and zsh (both dynamically
     # scope `local` and honor the `-x` export flag).
     local -x CLAUDE_CONFIG_DIR="$dir"
+    # One sign-in for every project, on when this folder exists: Claude Code keeps the sign-in, and
+    # the lock that lets one process at a time renew it, there instead of in the config dir.
+    # The variable is undocumented (measured on 2.1.358, 2026-12-27); lib/ccage_remote.py names the
+    # same folder.
+    local signin="${XDG_CONFIG_HOME:-$HOME/.config}/ccage/signin"
+    [ -d "$signin" ] && local -x CLAUDE_SECURESTORAGE_CONFIG_DIR="$signin"
     _ccage_bootstrap_dir "$CLAUDE_CONFIG_DIR" "$PWD"
     _ccage_seed_session_docs_hooks "$CLAUDE_CONFIG_DIR"
     _ccage_seed_local_hooks "$CLAUDE_CONFIG_DIR"

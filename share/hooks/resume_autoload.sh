@@ -635,7 +635,7 @@ if [ -f "$index" ]; then
 fi
 
 # ---- 3. sign-in about to end ----
-# Every cage signs in on its own, and one whose sign-in has ended stops an unattended
+# Every cage signs in on its own unless the wrapper points all at one sign-in, and one whose sign-in has ended stops an unattended
 # session. `claude auth status` answers locally in well under 0.1 s. No date (signed out,
 # or a Claude Code older than the field) says nothing.
 login_days=$(( 10#$(_setting CCAGE_LOGIN_WARN_DAYS 7) ))   # 10#: a leading zero is not octal
@@ -676,8 +676,15 @@ if [ "${#login_cmd[@]}" -gt 0 ] && [ "$login_days" -gt 0 ] && [ -d "$log_dir" ] 
             login_when="ends in $login_left_days days"
         fi
         if [ "$login_left" -lt $(( login_days * 86400 )) ]; then
-            printf 'NOTE: this project'"'"'s Claude sign-in %s (%s). Tell the user in your next reply; they renew it by typing: CLAUDE_CONFIG_DIR=%q command claude auth login\n' \
-                "$login_when" "${login_end%%T*}" "$log_dir"
+            login_whose="this project's"
+            printf -v login_how 'CLAUDE_CONFIG_DIR=%q command claude auth login' "$log_dir"
+            if [ -n "${CLAUDE_SECURESTORAGE_CONFIG_DIR:-}" ]; then   # one sign-in for all projects
+                login_whose="the shared"
+                if [ "${CCAGE_REMOTE:-}" = 1 ]; then login_how="ccage remote login"
+                else printf -v login_how 'CLAUDE_SECURESTORAGE_CONFIG_DIR=%q command claude auth login' "$CLAUDE_SECURESTORAGE_CONFIG_DIR"; fi
+            fi
+            printf 'NOTE: %s Claude sign-in %s (%s). Tell the user in your next reply; they renew it by typing: %s\n' \
+                "$login_whose" "$login_when" "${login_end%%T*}" "$login_how"
         fi
     fi
 fi

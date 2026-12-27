@@ -832,7 +832,7 @@ CCAGE_SLOT=review  claude    # → ~/.claude-myproject--review
 CCAGE_SLOT=bg      claude    # → ~/.claude-myproject--bg
 ```
 
-Each slot gets its own config dir and requires its own `claude /login` the first time.
+Each slot gets its own config dir and requires its own `claude /login` the first time, unless your projects [share one sign-in](#one-sign-in-for-all-projects).
 
 ---
 
@@ -945,6 +945,24 @@ ccage remote enable my-project
 ccage remote                          # who holds each card
 ```
 
+### One sign-in for all projects
+
+Claude Code keeps a sign-in per config folder, and each one ends after a time limit (30 days when measured in December 2026) however much it is used. With many projects one ends every few days, and its card then says that the environment is gone. To use one sign-in for all of them:
+
+```bash
+mkdir -p -m 700 ~/.config/ccage/signin
+ccage remote login                    # signs in once; every card that was signed out comes back
+```
+
+While that folder exists, the `claude` wrapper and `ccage remote` point every project at it (`CLAUDE_SECURESTORAGE_CONFIG_DIR`). Claude Code keeps its renewal lock there too, so sessions do not spoil each other's sign-in (four at once from four projects, sign-in due for renewal, Claude Code 2.1.358). Sessions that are open keep the sign-in they started with until they are restarted; run `ccage remote restart <project>` for waiting cards.
+
+- To be told on your phone before it ends, set `CCAGE_REMOTE_NOTIFY` (below). You get one message `CCAGE_REMOTE_SIGNIN_NOTICE_DAYS` before the first day on which it can end, and one if it has ended.
+- The variable is not documented by Anthropic. If it stops working, projects ask for a sign-in of their own again; removing the folder also goes back to one sign-in each, once open sessions and waiting cards are restarted.
+- The folder counts as soon as it exists. Until the sign-in in it succeeds, every project that starts is signed out.
+- Never copy a sign-in between folders that stay in use: its renewal key works once.
+- Sign-ins of MCP servers live in the same file, so a server is signed in once for all projects that define it. `/logout` in one project signs out all of them.
+- Only for one account: a project that needs another one cannot use the shared folder.
+
 ### Settings
 
 In `~/.config/ccage/remote.env` as `KEY=value` lines; an environment variable wins over the file. Run `ccage remote restart <project>` after changing one that the listener reads.
@@ -962,6 +980,8 @@ In `~/.config/ccage/remote.env` as `KEY=value` lines; an environment variable wi
 | `CCAGE_REMOTE_ASKED_WITHIN_S` | `86400` | How old your words may be with which a session opens a project (`ccage remote open`). |
 | `CCAGE_REMOTE_SETTLE_S` | `30` | A card lost sooner than this after a start is replaced only after this wait. A terminal newer than this counts as a session starting. |
 | `CCAGE_REMOTE_STOP_TIMEOUT_S` | `15` | A listener that has not stopped by then is killed. |
+| `CCAGE_REMOTE_NOTIFY` | none | Shell command that sends its first argument to your phone, for example `'curl -fsS --max-time 30 -d "$1" https://ntfy.sh/my-topic'`. Used only for the shared sign-in. |
+| `CCAGE_REMOTE_SIGNIN_NOTICE_DAYS` | `3` | How many days before the shared sign-in can end that message goes out. |
 | `CCAGE_REMOTE_API_TIMEOUT_S` | `6` | Limit on one request to Claude's session service. |
 
 ### How it stays right without polling
@@ -1170,7 +1190,7 @@ What is still running comes from the Stop payload's `background_tasks` when Clau
 | `CCAGE_MEMORY_FLAT_INDEX_FILES` | `8` | Memory files past which an index with no `## ` headers is called flat. Read by the auto-read hook and `ccage doctor`. |
 | `CCAGE_PLAN_SPREAD_MIN` | `3` | Live plan files from which the session start prints the PLAN SPREAD line. |
 | `CCAGE_UNSAVED_MESSAGES` | `3` | Messages shown at session start that you wrote after the previous session last saved RESUME; `0` turns it off. |
-| `CCAGE_LOGIN_WARN_DAYS` | `7` | Days before this project's Claude sign-in ends from which the session start says so; `0` turns it off. Needs a Claude Code that reports `loginExpiresAt` (2.1.318). |
+| `CCAGE_LOGIN_WARN_DAYS` | `7` | Days before this project's Claude sign-in (or the shared one) ends from which the session start says so; `0` turns it off. Needs a Claude Code that reports `loginExpiresAt` (2.1.318). |
 | `CCAGE_LOGIN_STATUS_TIMEOUT_S` | `5` | Seconds that check may take. |
 | `CCAGE_AUTOLOAD_MAX_PLANS` | `5` | Plan files named in the read-first plan note the auto-read hook delivers. The count line (`PLAN COUNT`) and the status line's segment cover every listed document regardless. |
 | `CCAGE_PLAN_FIND_PRUNE` | `.git .venv venv node_modules __pycache__ site-packages .tox outputs` | Folder names the on-disk plan search skips. The search runs only when git holds no live plan (a project whose plans live in an untracked `notes/`). |

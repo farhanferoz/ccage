@@ -69,6 +69,8 @@ class Settings:
     asked_within_s: float  # how old the owner's words may be that have a session opened
     settle_s: float  # a card lost sooner than this after a start is not replaced at once
     stop_timeout_s: float  # a listener that has not ended by then is killed
+    notify: str  # shell command that sends its first argument to the owner's phone; "" sends nothing
+    signin_notice_days: float  # how long before the shared sign-in can end the owner is told
     cage_root: Path
     cage_prefix: str
     config_dir: Path
@@ -115,6 +117,8 @@ class Settings:
             asked_within_s=number("ASKED_WITHIN_S", 86400),
             settle_s=number("SETTLE_S", 30),
             stop_timeout_s=number("STOP_TIMEOUT_S", 15),
+            notify=get("NOTIFY", ""),
+            signin_notice_days=number("SIGNIN_NOTICE_DAYS", 3),
             cage_root=Path(values.get("CCAGE_ROOT") or home),
             cage_prefix=values.get("CCAGE_PREFIX") or ".claude-",
             config_dir=config_dir,
@@ -123,6 +127,15 @@ class Settings:
 
     def cage_dir(self, slug: str) -> Path:
         return self.cage_root / f"{self.cage_prefix}{slug}"
+
+    @property
+    def shared_signin(self) -> Path | None:
+        """The folder of the one sign-in all projects use; None when each has its own.
+
+        share/claude-isolation.sh names the same folder.
+        """
+        folder = self.config_dir / "signin"
+        return folder if folder.is_dir() else None
 
     def card_name(self, slug: str) -> str:
         return f"{self.prefix}:{slug}"
@@ -439,7 +452,7 @@ class CardState(enum.Enum):
 
 def _call(settings: Settings, cage_dir: Path, card: str, method: str, action: str = "", body: object = None) -> object:
     """One request about `card`; the reply. Raises OSError, ValueError or KeyError when it fails."""
-    creds = json.loads((cage_dir / ".credentials.json").read_text(encoding="utf-8"))
+    creds = json.loads(((settings.shared_signin or cage_dir) / ".credentials.json").read_text(encoding="utf-8"))
     headers = {**API_HEADERS, "Authorization": f"Bearer {creds['claudeAiOauth']['accessToken']}"}
     with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
         config = json.loads((cage_dir / ".claude.json").read_text(encoding="utf-8"))

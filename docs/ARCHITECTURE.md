@@ -78,7 +78,7 @@ Bash function `claude()` in claude-isolation.sh runs:
 
 | State | Location | Scope | Shared across ccage dirs? |
 |---|---|---|---|
-| Credentials (`.claude.json` OAuth fields) | `<config-dir>/.claude.json` | per dir | No — each dir needs its own `/login` |
+| Credentials (`.claude.json` OAuth fields) | `<config-dir>/.claude.json` | per dir | No — each dir needs its own `/login`, unless `~/.config/ccage/signin` exists (FEATURES.md, "One sign-in for all projects") |
 | Onboarding flag | `<config-dir>/.claude.json` | per dir | N/A — ccage sets it everywhere |
 | Session history | `<config-dir>/projects/<encoded-path>/` | per dir | No |
 | `settings.json` | `<config-dir>/settings.json` | per dir | UI keys only (by doctrine) |

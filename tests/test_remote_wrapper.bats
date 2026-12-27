@@ -65,3 +65,13 @@ check_session() {
     grep -qx "claude --model x" "$CALLS"
     ! grep -q '^ccage' "$CALLS" || false
 }
+
+@test "every project uses the shared sign-in once its folder exists" {
+    printf '#!/bin/sh\necho "signin=$CLAUDE_SECURESTORAGE_CONFIG_DIR" >> "%s"\nexit 7\n' "$CALLS" > "$BIN/claude"
+    unset XDG_CONFIG_HOME CLAUDE_SECURESTORAGE_CONFIG_DIR
+    launch bash --model x
+    grep -qx "signin=" "$CALLS"
+    mkdir -p "$BATS_TEST_TMPDIR/home/.config/ccage/signin"
+    launch bash --model x
+    grep -qx "signin=$BATS_TEST_TMPDIR/home/.config/ccage/signin" "$CALLS"
+}

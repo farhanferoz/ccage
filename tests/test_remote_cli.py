@@ -203,7 +203,7 @@ def test_check_never_asks_claude_whether_it_is_logged_in(home, monkeypatch):
     """That takes a second or more per project, and the check runs on every change."""
     home_dir, calls = home
     turn_on(home_dir)
-    monkeypatch.setattr(cli, "logged_in", lambda cage: pytest.fail("asked"))
+    monkeypatch.setattr(cli, "logged_in", lambda settings, cage: pytest.fail("asked"))
     assert cli.main(["check"]) == 0
     assert "start ccage-remote@proj.service" in calls
 
@@ -212,7 +212,7 @@ def test_enable_makes_terminal_sessions_publish_a_card_unless_the_user_said_no(h
     home_dir, _ = home
     turn_on(home_dir)
     (cli.systemd_dir() / cli.UNITS[0]).touch()
-    monkeypatch.setattr(cli, "logged_in", lambda cage: True)
+    monkeypatch.setattr(cli, "logged_in", lambda settings, cage: True)
     path = home_dir / ".claude-proj/settings.json"
     path.write_text('{"statusLine": 1}')
     assert cli.main(["enable", "proj"]) == 0
@@ -340,3 +340,79 @@ def test_title_is_put_right_once_and_never_over_the_users(home):
     assert titles == [("session_1", "box:proj")]
     check("proj-b2", "auto")  # after a /clear
     assert len(titles) == 2
+
+
+def test_projects_that_share_a_sign_in_ask_about_that_one_and_come_back_together(home, monkeypatch, capsys):
+    home_dir, calls = home
+    turn_on(home_dir)
+    monkeypatch.setattr(cli.shutil, "which", lambda name: None)
+    assert cli.main([]) == 0  # claude cannot be asked: the list is still given
+    assert "NO CARD: see `ccage remote logs proj`" in capsys.readouterr().out
+    monkeypatch.setattr(cli.shutil, "which", lambda name: f"/bin/{name}")
+    ran = []
+    login_code = 1
+
+    def run(argv, **kwargs):
+        ran.append((argv[-1], kwargs["env"].get("CLAUDE_SECURESTORAGE_CONFIG_DIR")))
+        return subprocess.CompletedProcess(argv, login_code if "login" in argv[-1] else 0, '{"loggedIn": false}', "")
+
+    monkeypatch.setattr(cli.subprocess, "run", run)
+    monkeypatch.delenv("CLAUDE_SECURESTORAGE_CONFIG_DIR", raising=False)
+    assert cli.main([]) == 0
+    assert "signed out: run `ccage remote login proj`" in capsys.readouterr().out
+    assert cli.main(["login"]) == 1  # which project's sign-in?
+
+    shared = home_dir / ".config/ccage/signin"
+    shared.mkdir(parents=True)
+    assert cli.main([]) == 0
+    assert "signed out: run `ccage remote login`" in capsys.readouterr().out
+    assert ran == [("--json", None), ("--json", str(shared))]
+    turn_on(home_dir, "second")
+    assert cli.main(["login"]) == 1
+    assert "every project stays signed out" in capsys.readouterr().err
+    assert not [c for c in calls if c.startswith("start")]
+    login_code = 0
+    assert cli.main(["login"]) == 0
+    assert [c for c in calls if c.startswith("start")] == ["start ccage-remote@proj.service", "start ccage-remote@second.service"]
+
+
+def test_requests_about_a_card_use_the_shared_sign_in(home, monkeypatch):
+    home_dir, _ = home
+    shared = home_dir / ".config/ccage/signin"
+    shared.mkdir(parents=True)
+    for folder, token in ((home_dir / ".claude-proj", "own"), (shared, "shared")):
+        (folder / ".credentials.json").write_text(json.dumps({"claudeAiOauth": {"accessToken": token}}))
+    asked = []
+
+    def urlopen(request, timeout):
+        asked.append(request.get_header("Authorization"))
+        raise OSError("no network")
+
+    monkeypatch.setattr(remote.urllib.request, "urlopen", urlopen)
+    remote.archive_card(remote.Settings.load(), home_dir / ".claude-proj", "session_1")
+    assert asked == ["Bearer shared"]
+
+
+def test_the_owner_is_told_once_before_the_shared_sign_in_ends_and_once_when_it_has(home, monkeypatch):
+    home_dir, _ = home
+    shared, box = home_dir / ".config/ccage/signin", home_dir / "phone"
+    status = {"--text": "Sign-in ends: between 2027-01-17 and 2027-01-20 (x)", "--json": '{"loggedIn": true}'}
+    monkeypatch.setattr(cli, "_auth_status", lambda settings, cage, form: status[form])
+    monkeypatch.setenv("CCAGE_REMOTE_NOTIFY", f'printf "%s\\n" "$1" >> {box}')
+
+    def look(day):
+        cli.tell_of_signin_end(remote.Settings.load(), home_dir / ".claude-proj", cli.datetime.date(2027, 1, day))
+        return box.read_text().splitlines() if box.exists() else []
+
+    remote.log(remote.Settings.load(), "allow", "makes the state folder")
+    assert look(16) == []  # each project has its own sign-in
+    shared.mkdir(parents=True)
+    assert look(13) == []
+    with monkeypatch.context() as broken:
+        broken.setenv("CCAGE_REMOTE_NOTIFY", "exit 7")
+        assert look(14) == []
+    assert len(look(14)) == 1 and "17 January" in look(15)[0]  # tried again after the failure, then once
+    status.update({"--text": "Not logged in", "--json": "garbage"})
+    assert len(look(17)) == 1  # an answer that cannot be read is not "ended"
+    status["--json"] = '{"loggedIn": false}'
+    assert "has ended" in look(17)[1] and len(look(18)) == 2

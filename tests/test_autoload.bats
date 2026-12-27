@@ -995,7 +995,7 @@ EOF
 # --- sign-in about to end ---------------------------------------------------
 
 @test "sign-in: warned about inside CCAGE_LOGIN_WARN_DAYS, silent outside it, off at 0" {
-    unset CCAGE_LOGIN_WARN_DAYS
+    unset CCAGE_LOGIN_WARN_DAYS CLAUDE_SECURESTORAGE_CONFIG_DIR
     mkdir -p "$CAGE" "$BATS_TEST_TMPDIR/bin"
     printf '#!/usr/bin/env bash\necho "$*" >> "%s/asked"\nprintf "{\\n  \\"loggedIn\\": true,\\n  \\"loginExpiresAt\\": %%s\\n}\\n" "$(cat "%s/ends")"\n' \
         "$BATS_TEST_TMPDIR" "$BATS_TEST_TMPDIR" > "$BATS_TEST_TMPDIR/bin/claude"
@@ -1009,7 +1009,11 @@ EOF
     run run_hook
     [ "$status" -eq 0 ]
     [[ "$output" == *"sign-in ends in 2 days"* ]]
-    [[ "$output" == *"CLAUDE_CONFIG_DIR=$CAGE command claude auth login"* ]]
+    [[ "$output" == *"typing: CLAUDE_CONFIG_DIR=$CAGE command claude auth login"* ]]
+    CCAGE_REMOTE='' CLAUDE_SECURESTORAGE_CONFIG_DIR=/one/signin run run_hook
+    [[ "$output" == *"the shared Claude sign-in"*"typing: CLAUDE_SECURESTORAGE_CONFIG_DIR=/one/signin command claude auth login"* ]]
+    CCAGE_REMOTE=1 CLAUDE_SECURESTORAGE_CONFIG_DIR=/one/signin run run_hook
+    [[ "$output" == *"typing: ccage remote login"* ]]
     grep -q '^auth status --json$' "$BATS_TEST_TMPDIR/asked"
     ends_in_hours 5
     run run_hook

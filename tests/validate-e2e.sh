@@ -350,6 +350,7 @@ if [ "${1:-}" = "--with-real-claude" ]; then
     else
         # shellcheck disable=SC2031  # parent-shell HOME, not the subshell-local HOME above
         for candidate in \
+            "${XDG_CONFIG_HOME:-$HOME/.config}/ccage/signin/.credentials.json" \
             "${CLAUDE_CONFIG_DIR:-/dev/null}/.credentials.json" \
             "$HOME/.claude/.credentials.json" \
             "$HOME/.claude-ccage/.credentials.json"

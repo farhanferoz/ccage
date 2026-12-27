@@ -5,10 +5,12 @@ from __future__ import annotations
 import argparse
 import contextlib
 import dataclasses
+import datetime
 import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -27,6 +29,8 @@ UNITS = ("ccage-remote@.service", "ccage-remote@.path", "ccage-remote-check@.ser
          "ccage-remote-check-all.service", "ccage-remote-check-all.timer")
 NOT_LOGGED_IN = 3  # the service's RestartPreventExitStatus: a person has to act first
 WHOLE_REQUEST_WORDS = 4  # fewer may be a bare "yes, do it", which says nothing without its question
+# Fact: `claude auth status --text` (2.1.358) gives a span, "Sign-in ends: between 2027-01-17 and 2027-01-20 (...)".
+SIGNIN_ENDS = re.compile(r"Sign-in ends:\D*(\d{4}-\d\d-\d\d)")
 CONSENT_FLAGS = ("hasCompletedOnboarding", "remoteDialogSeen", "hasUsedRemoteControl")
 
 
@@ -107,15 +111,56 @@ def is_slot_of_enabled(settings: Settings, target: Project, enabled: list[str]) 
     return False
 
 
-def logged_in(cage: Path) -> bool:
+def _auth_status(settings: Settings, cage: Path, form: str) -> str:
     if shutil.which("claude") is None:
         raise ValueError(f"claude is not on PATH ({os.environ.get('PATH')}): run `ccage remote install` where it is")
     env = {**os.environ, "CLAUDE_CONFIG_DIR": str(cage)}
-    res = subprocess.run(["claude", "auth", "status"], env=env, capture_output=True, text=True, check=False)
+    if settings.shared_signin:
+        env["CLAUDE_SECURESTORAGE_CONFIG_DIR"] = str(settings.shared_signin)
+    return subprocess.run(["claude", "auth", "status", form], env=env, capture_output=True, text=True, check=False).stdout
+
+
+def _signed_in(settings: Settings, cage: Path) -> bool | None:
+    """None when Claude's answer cannot be read."""
+    text = _auth_status(settings, cage, "--json")
     try:
-        return bool(json.loads(res.stdout[res.stdout.index("{") :])["loggedIn"])
+        return bool(json.loads(text[text.index("{") :])["loggedIn"])
     except (ValueError, KeyError):
-        return False
+        return None
+
+
+def logged_in(settings: Settings, cage: Path) -> bool:
+    return _signed_in(settings, cage) is True
+
+
+def tell_of_signin_end(settings: Settings, cage: Path, today: datetime.date) -> None:
+    """Send the owner one message before the sign-in all projects share ends, and one if it has.
+
+    Every card goes with it, so by then no session on the phone can say so. A message that
+    could not be sent is tried again at the next hourly check.
+    """
+    if not settings.notify or settings.shared_signin is None:
+        return
+    found = SIGNIN_ENDS.search(_auth_status(settings, cage, "--text"))
+    if found:
+        end = datetime.date.fromisoformat(found[1])
+        if (end - today).days > settings.signin_notice_days:
+            return
+        about, text = found[1], f"The Claude sign-in of all projects can end from {end:%-d %B}."
+    elif _signed_in(settings, cage) is False:
+        about, text = "ended", "The Claude sign-in of all projects has ended, and the phone cards with it."
+    else:
+        return
+    sent = settings.state_dir / "signin-notice"
+    if sent.exists() and sent.read_text(encoding="utf-8") == about:
+        return
+    text += f" To renew it, run on {socket.gethostname()}: ccage remote login"
+    res = subprocess.run(["/bin/sh", "-c", settings.notify, "ccage", text], capture_output=True, text=True, check=False)
+    if res.returncode:
+        remote.log(settings, "signin-notice-failed", f"about={about} code={res.returncode} {res.stderr.strip()[:200]}")
+        return
+    remote.log(settings, "signin-notice-sent", f"about={about}")
+    sent.write_text(about, encoding="utf-8")
 
 
 def accept_first_run_screens(target: Project) -> None:
@@ -182,7 +227,7 @@ def listener_argv(settings: Settings, slug: str, shell: str) -> list[str]:
 
 def cmd_serve(settings: Settings, args: argparse.Namespace) -> int:
     target = project(settings, args.project)
-    if not logged_in(target.cage):
+    if not logged_in(settings, target.cage):
         print(f"not logged in: run `ccage remote login {target.slug}`", file=sys.stderr)
         return NOT_LOGGED_IN
     accept_first_run_screens(target)
@@ -220,6 +265,8 @@ def cmd_check(settings: Settings, args: argparse.Namespace) -> int:
             remote.log(settings, "check-failed", f"slug={slug} {exc}")
             print(f"ccage remote: {exc}", file=sys.stderr)
             failed = 1
+    if not args.projects and enabled_slugs():  # the hourly check
+        tell_of_signin_end(settings, settings.cage_dir(enabled_slugs()[0]), datetime.date.today())
     return failed
 
 
@@ -329,7 +376,7 @@ def cmd_enable(settings: Settings, args: argparse.Namespace) -> int:
         target = project(settings, name)
         if not re.fullmatch(r"[A-Za-z0-9_.:-]+", target.slug):
             raise ValueError(f"{target.slug!r}: systemd needs a project name of letters, digits and _ . : - only")
-        if not logged_in(target.cage):
+        if not logged_in(settings, target.cage):
             raise ValueError(f"{target.slug} is not logged in: run `ccage remote login {target.slug}`")
         turn_on(target)
         _check(settings, target.slug)
@@ -346,10 +393,25 @@ def cmd_disable(settings: Settings, args: argparse.Namespace) -> int:
 
 
 def cmd_login(settings: Settings, args: argparse.Namespace) -> int:
-    target = project(settings, args.project)
+    shared = settings.shared_signin is not None
+    if args.project is None and not shared:
+        raise ValueError("each project has its own sign-in here: name the project")
+    if args.project is None and not enabled_slugs():
+        raise ValueError("no project is on: name the project to sign in from")
+    target = project(settings, args.project or enabled_slugs()[0])
     shell = os.environ.get("SHELL") or "/bin/sh"
     env = {**os.environ, "CCAGE_SLOT": remote.slot_of(target.slug, target.path)}
-    return subprocess.run([shell, "-ic", "claude auth login"], cwd=target.path, env=env, check=False).returncode or _back_on(target.slug)
+    code = subprocess.run([shell, "-ic", "claude auth login"], cwd=target.path, env=env, check=False).returncode
+    if not shared:
+        return code or _back_on(target.slug)
+    if code:
+        if not logged_in(settings, target.cage):
+            print("not signed in: every project stays signed out until `ccage remote login` succeeds, or until "
+                  f"{settings.shared_signin} is removed and each uses its own sign-in again", file=sys.stderr)
+        return code
+    for slug in enabled_slugs():  # a running card is left alone; beside an open session `serve` stands down
+        _must("start", unit(slug))
+    return 0
 
 
 def _back_on(slug: str) -> int:
@@ -370,6 +432,16 @@ def cmd_logs(_settings: Settings, args: argparse.Namespace) -> int:
     return subprocess.run(["journalctl", "--user", *units, "-n", str(args.lines)], check=False).returncode
 
 
+def _why_no_card(settings: Settings, slug: str) -> str:
+    try:
+        signed_in = _signed_in(settings, settings.cage_dir(slug))
+    except ValueError:  # claude is not on PATH here: the list still says what is known
+        signed_in = None
+    if signed_in is not False:
+        return f"NO CARD: see `ccage remote logs {slug}`"
+    return "NO CARD, signed out: run `ccage remote login" + ("`" if settings.shared_signin else f" {slug}`")
+
+
 def cmd_status(settings: Settings, _args: argparse.Namespace) -> int:
     slugs = enabled_slugs()
     if not slugs:
@@ -384,7 +456,7 @@ def cmd_status(settings: Settings, _args: argparse.Namespace) -> int:
         elif remote.launch_under_way(settings, slug):
             state = "terminal session starting; if it stays so, a start-up screen is waiting for a key"
         else:
-            state = "waiting for a message" if listener.active(slug) else "NO CARD: see `ccage remote logs`"
+            state = "waiting for a message" if listener.active(slug) else _why_no_card(settings, slug)
         if kept := remote.kept_messages(settings.cage_dir(slug)):
             state += f"; {len(kept)} from other sessions, shown at its next start"
         print(f"{slug:{width}}  {state}")
@@ -492,7 +564,7 @@ def parser() -> argparse.ArgumentParser:
     add("uninstall", cmd_uninstall, "Turn every project off and remove the units.")
     add("enable", cmd_enable, "Turn projects on.").add_argument("projects", nargs="+")
     add("disable", cmd_disable, "Turn projects off.").add_argument("projects", nargs="+")
-    add("login", cmd_login, "Log a project in.").add_argument("project")
+    add("login", cmd_login, "Log a project in; all of them when they share one sign-in.").add_argument("project", nargs="?")
     add("restart", cmd_restart, "Restart a project's listener.").add_argument("projects", nargs="+")
     opened = add("open", cmd_open, "Open a closed project's session with a first message, because the owner asked for it.")
     opened.add_argument("project")

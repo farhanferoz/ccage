@@ -52,7 +52,7 @@ cd ~/dev/api && claude     # config dir ~/.claude-api
 cd ~/dev/web && claude     # config dir ~/.claude-web, independent of the first
 ```
 
-Each config dir has its own credentials, so run `claude /login` once per project. Common commands:
+Each config dir has its own credentials, so run `claude /login` once per project. All projects can also [share one sign-in](docs/FEATURES.md#one-sign-in-for-all-projects). Common commands:
 
 ```sh
 ccage handoff             # brief for a fresh session from the latest session JSONL
@@ -427,7 +427,7 @@ CCAGE_SLOT=review  claude     # ~/.claude-myproject--review
 CCAGE_SLOT=bg      claude     # ~/.claude-myproject--bg
 ```
 
-Each slot has its own credentials and history, so run `claude /login` once per slot.
+Each slot has its own credentials and history, so run `claude /login` once per slot, unless your projects share one sign-in.
 
 **Does this work on macOS?**
 Yes. The wrapper falls back from `sha1sum` to `shasum -a 1` to `openssl dgst -sha1`, and CI runs the suite under stock bash 3.2.
