@@ -539,13 +539,29 @@ def stands_in(quoted: str, text: str) -> bool:
 
 
 def _reply_before(typed: Typed) -> str:
-    """The reply that had ended the turn before the owner typed this, in the same transcript."""
-    for raw in _lines_reversed(typed.transcript, READ_CHUNK_BYTES):
+    """The reply that had ended the turn before the owner typed this, in the same transcript. For their first words after
+    a /clear, the last reply of the session before: a clear starts a new transcript, and the question they answer stays
+    in the old one (automl, 26 Dec 2026: "Both approved.", typed two minutes after it, counted as an answer to nothing)."""
+    if said := _last_reply(typed.transcript, typed.at):
+        return said
+    for path in _transcripts(typed.transcript.parent):
+        try:
+            earlier = path != typed.transcript and path.stat().st_mtime < typed.at
+        except OSError:
+            continue
+        if earlier and not _is_scripted(path):
+            return _last_reply(path, typed.at)
+    return ""
+
+
+def _last_reply(transcript: Path, before: float) -> str:
+    """The newest reply in `transcript` that ended a turn earlier than `before`, "" when there is none."""
+    for raw in _lines_reversed(transcript, READ_CHUNK_BYTES):
         if b'"end_turn"' not in raw:
             continue
         row = ccage_plan.json_row(raw)
         said = closing_text(row) if row else ""
-        if said and (epoch(row.get("timestamp")) or typed.at) < typed.at:
+        if said and (epoch(row.get("timestamp")) or before) < before:
             return said
     return ""
 

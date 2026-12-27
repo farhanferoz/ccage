@@ -142,3 +142,17 @@ def test_few_words_count_in_their_own_project_only(tmp_path):
     assert not t.OwnerWords(here, PROJECT).quote(line, 0.0)[0]
     _session(tmp_path, ".claude-demo--slot", *rows)
     assert t.OwnerWords(here, PROJECT).quote(line, 0.0)[0]
+
+
+@pytest.mark.parametrize("before_the_clear, holds", [
+    (("Shall I build the locks?",), True),
+    (("Shall I build the locks?", "Both batches are done."), False),       # asked earlier, but not what they were answering
+])
+def test_an_answer_typed_after_a_clear_finds_its_question(tmp_path, before_the_clear, holds):
+    """26 December 2026: "Both approved.", typed two minutes after the question with a /clear between, counted as an answer to nothing."""
+    here = _session(tmp_path, ".claude-demo", *(_row((20 - n) * MIN, said, kind="assistant") for n, said in enumerate(before_the_clear)))
+    old = next((here / "projects" / SLUG).glob("*.jsonl"))
+    old.rename(old.with_name("old.jsonl"))
+    os.utime(old.with_name("old.jsonl"), (NOW - 15 * MIN, NOW - 15 * MIN))
+    _session(tmp_path, ".claude-demo", _row(5 * MIN, "Yes, both approved."))
+    assert t.OwnerWords(here, PROJECT).quote('owner: "Yes, both approved.", to "Shall I build the locks?"', 0.0)[0] is holds

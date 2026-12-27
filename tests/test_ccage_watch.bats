@@ -123,6 +123,15 @@ specs() { ls "$CLAUDE_CONFIG_DIR"/watch/*.json 2>/dev/null | wc -l | tr -d ' '; 
     [ "$(specs)" -eq 0 ]
 }
 
+@test "a bash-only condition fires, and one no shell can read is refused" {
+    command -v bash >/dev/null || skip "bash required"
+    python3 "$WATCH" arm --cond 'grep -q x <<<"x"' --interval 1 --ttl 30 >/dev/null
+    wait_for RESUME.md 8 "WATCH FIRED"
+    run python3 "$WATCH" arm --cond 'if true'
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"not armed"* ]]
+}
+
 @test "RESUME.md is created when the project has none" {
     [ ! -f RESUME.md ]
     python3 "$WATCH" arm --cond "true" --interval 1 --ttl 30 >/dev/null

@@ -44,6 +44,7 @@ import os
 import re
 import shlex
 import signal
+import shutil
 import subprocess
 import sys
 import time
@@ -357,9 +358,24 @@ def resume_block(spec, outcome, detail):
 
 # --------------------------------------------------------------------- daemon
 
+def condition_argv(cond, *flags):
+    """The condition as a command: under bash, which is what sessions write, else sh.
+
+    Under Debian's sh a bash-only condition is a syntax error at every look, which
+    reads as "not yet" for ever (2026-12-25: two watchers silent for hours).
+    """
+    return [shutil.which("bash") or "/bin/sh", *flags, "-c", cond]
+
+
+def syntax_error(cond):
+    """What the shell says when it cannot read the condition, "" when it can."""
+    p = subprocess.run(condition_argv(cond, "-n"), capture_output=True, text=True)
+    return (p.stderr.strip() or "syntax error") if p.returncode else ""
+
+
 def run_condition(cond, cwd):
     try:
-        p = subprocess.run(cond, shell=True, cwd=cwd, capture_output=True,
+        p = subprocess.run(condition_argv(cond), cwd=cwd, capture_output=True,
                            text=True, timeout=CONDITION_TIMEOUT_S)
         return p.returncode
     except subprocess.TimeoutExpired:
@@ -444,6 +460,10 @@ def spawn(spec_file):
 # ------------------------------------------------------------------ commands
 
 def cmd_arm(args):
+    if error := syntax_error(args.cond):
+        print(f"ccage-watch: not armed, the shell cannot read --cond, so it could "
+              f"never fire; correct it and arm again.\n{error}", file=sys.stderr)
+        return 2
     cwd = os.getcwd()
     watch_dir(cwd, create=True)
     wid = watch_id(cwd, args.cond)
