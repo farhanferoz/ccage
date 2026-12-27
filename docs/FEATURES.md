@@ -959,7 +959,7 @@ While that folder exists, the `claude` wrapper and `ccage remote` point every pr
 - To be told on your phone before it ends, set `CCAGE_REMOTE_NOTIFY` (below). You get one message `CCAGE_REMOTE_SIGNIN_NOTICE_DAYS` before the first day on which it can end, and one if it has ended.
 - The variable is not documented by Anthropic. If it stops working, projects ask for a sign-in of their own again; removing the folder also goes back to one sign-in each, once open sessions and waiting cards are restarted.
 - The folder counts as soon as it exists. Until the sign-in in it succeeds, every project that starts is signed out.
-- Never copy a sign-in between folders that stay in use: its renewal key works once.
+- Never copy a sign-in between folders that stay in use: its renewal key works once. That holds for the keys of MCP servers too: when both copies are used, the server can cancel both. A session opened before the switch that starts `claude` with another project's `CLAUDE_CONFIG_DIR` still reads the old file, so close such sessions first.
 - Sign-ins of MCP servers live in the same file, so a server is signed in once for all projects that define it. `/logout` in one project signs out all of them.
 - Only for one account: a project that needs another one cannot use the shared folder.
 
