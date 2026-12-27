@@ -14,6 +14,7 @@ const world = async ($: any, on: any, files: Record<string, string> = {}, isInte
   const ran: string[] = []
   let own = 'medium'
   let returns: Promise<void> | undefined
+  let failure: string | undefined
   const logged: string[] = []
   mock.env(on, ENV)
   on('command.register', () => ({ value: { command: 'effort-rules' } }))
@@ -38,6 +39,7 @@ const world = async ($: any, on: any, files: Record<string, string> = {}, isInte
   on('prompt.submit', (_: any, e: any) => ({ text: e.text, context: e.context }))
   on('prompt.compose', () => ({ sections: [{ id: 'lean_body', text: 'x', scope: 'shared' }] }))
   on('command.run', { command: 'effort' }, async (_: any, e: any) => {
+    if (failure !== undefined) throw new Error(failure)
     ran.push(e.args)
     if (!e.args.startsWith('terminal ')) {
       own = e.args === 'max' ? cap : e.args
@@ -69,6 +71,8 @@ const world = async ($: any, on: any, files: Record<string, string> = {}, isInte
     ran,
     /** The lines of the log. */
     logged,
+    /** From here on /effort never runs, or does again. */
+    fails: (text?: string) => void (failure = text),
     /** From here on /effort sets the level but returns only once the promise does. */
     returnsAfter: (promise?: Promise<void>) => void (returns = promise),
     /** The owner moves the slider or picks on the phone, or a model brings its own level: no command runs. */
@@ -411,8 +415,49 @@ test("a turn that starts before our own /effort has returned is not the owner's 
   // The owner's own pick is still theirs; it is logged, and the refusal has the session say so.
   expect(await w.step('low')).toBe('low')
   expect(w.logged.join()).toMatch(/owner\tALLOWED\tpicked low/)
-  expect((await w.skill('analytical')).deny).toMatch(/fixed the effort level \(low\).*your reply.*effort-rules auto/)
+  expect((await w.skill('analytical')).deny).toMatch(/fixed the effort level \(low\).*your reply.*xhigh for analytical work.*effort-rules auto/)
+  // An ultrathink turn's own level is not the one they fixed.
+  await w.effort('low')
+  await w.say('ultrathink about this')
+  await w.step('max')
+  expect((await w.skill('analytical')).deny).not.toMatch(/max/)
 })
+
+test("a level picked while our own /effort waits is the owner's, and so is ours picked later", async ($, on) => {
+  const w = await world($, on)
+  await w.step()
+  await w.skill('analytical')
+  w.returnsAfter(new Promise<void>(() => {}))
+  await w.end()
+  await w.say('next')
+  expect(await w.step('high')).toBe('high')
+  expect((await w.skill('mechanical')).deny).toMatch(/fixed the effort level \(high\)/)
+  // Cleared before it is handed back, so no work is declared and nothing of ours is sent.
+  await $.session.end({ reason: 'clear', sessionId: 's1' } as any)
+  await w.owner('auto')
+  await w.step('high')
+  expect(await w.step('xhigh')).toBe('xhigh')
+  expect((await w.skill('mechanical')).deny).toMatch(/fixed the effort level \(xhigh\)/)
+})
+
+// 16 of 466 were never run ("the session was stopped", "removed from the queue"), 20-27 December 2026.
+for (const isPicked of [true, false])
+  test(`our own /effort never ran: ${isPicked ? "the owner's pick of that level is theirs" : 'it is sent again'}`, async ($, on) => {
+    const w = await world($, on)
+    await w.step()
+    await w.skill('analytical')
+    await w.end()
+    await w.step()
+    await w.skill('mechanical')
+    w.fails('the command was removed from the queue before it ran')
+    await w.end()
+    w.fails()
+    await w.say('next', 'task-notification')
+    expect(await w.step(isPicked ? 'medium' : 'xhigh')).toBe('medium')
+    if (isPicked) return expect((await w.skill('analytical')).deny).toMatch(/fixed the effort/)
+    await w.end()
+    expect(w.ran).toEqual(['xhigh', 'medium'])
+  })
 
 test("/clear goes back to the level the session had before the rules' first one", async ($, on) => {
   const w = await world($, on)

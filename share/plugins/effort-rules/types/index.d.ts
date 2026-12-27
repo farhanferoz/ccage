@@ -21,6 +21,8 @@ export type Session = {
   model?: string
   /** The level last handed to /effort, so that one it cannot set is not asked for at every turn. */
   shown?: Level
+  /** The level our own /effort was sent for and has not answered yet: its arrival is no pick of the owner's. */
+  asking?: Level
   /** The session's own level before the plugin's first /effort: what it goes back to when no level is asked for. */
   before?: string
   /** `baseline` was read in a turn that may have had a level of its own. */

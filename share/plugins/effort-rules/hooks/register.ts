@@ -206,6 +206,7 @@ const lock = async ($: EngineInterface, asked: string) => {
     isPending: false,
     baseline: undefined,
     shown: undefined,
+    asking: undefined,
     before: undefined,
   }))
   await log($, 'owner', asked, { text: "the level is the owner's" })
@@ -230,6 +231,7 @@ const settle = async ($: EngineInterface) => {
  */
 const display = async ($: EngineInterface) => {
   let level: Level | undefined
+  let undo = async () => {}
   try {
     await settle($)
     const s = await read($, session)
@@ -237,17 +239,23 @@ const display = async ($: EngineInterface) => {
     if (level === undefined || level === s.baseline || level === s.shown) return
     // A command's turn may have had a model and a level of its own: neither is the session's.
     if (s.isProvisional || !isUnasked(s.model) || !(await config($)).enabled) return
-    await update($, session, (was: Session) => ({ ...was, shown: level, before: was.before ?? was.baseline }))
+    await update($, session, (was: Session) => ({ ...was, shown: level, asking: level, before: was.before ?? was.baseline }))
+    undo = async () => {
+      await update($, session, (was: Session) => (was.shown === level ? { ...was, shown: s.shown, asking: undefined, before: s.before } : was))
+    }
     const { text } = await $.command.run({ command: 'effort', args: level })
     if (text === LEFT_ALONE) {
-      await update($, session, (was: Session) => (was.shown === level ? { ...was, shown: s.shown, before: s.before } : was))
+      await undo()
       return log($, 'plugin', `/effort ${level}`, { text, isRefused: true })
     }
     const own = IS_SET.exec(text ?? '')?.[2]?.toLowerCase() ?? (await lastSet($))
+    await update($, session, (was: Session) => (was.asking === level ? { ...was, asking: undefined } : was))
     // The level it names may be lower than the one asked for: a cap, or a model without it.
     if (own) await update($, session, (was: Session) => (was.isOwners ? was : { ...was, baseline: own }))
     await log($, 'plugin', `/effort ${level}`, { text: own ? `the session's own level is ${own}` : 'not set' })
   } catch (error) {
+    // It never ran: it is sent again when the next turn ends, and that level, should it come, is the owner's pick.
+    await undo()
     await log($, 'plugin', `/effort ${level}`, { text: String(error), isRefused: true })
   }
 }
@@ -358,17 +366,19 @@ const sessionRequest = async ($: EngineInterface, args: string): Promise<Outcome
   }
   const c = await config($)
   if (!c.enabled) return { text: 'The user switched the effort rules off. Carry on.', isRefused: true }
+  const asked = args.trim()
   if (s.fixed || s.isOwners) {
-    const level = s.fixed ?? s.baseline
+    // A turn with a level of its own (ultrathink, a command) says nothing about the one they fixed.
+    const level = s.fixed ?? (s.isProvisional ? undefined : s.baseline)
+    const wanted = isKind(asked) ? ` (${c[asked]} for ${asked} work)` : ''
     return {
       text:
         `The user fixed the effort level${level ? ` (${level})` : ''}. Carry on at it until they hand it back, and say so ` +
-        'in your reply: the level this work runs at, the one the rules would give it, and that /effort-rules auto hands it back.',
+        `in your reply: the level this work runs at, the one the rules would give it${wanted}, and that /effort-rules auto hands it back.`,
       isRefused: true,
     }
   }
 
-  const asked = args.trim()
   if (isKind(asked)) {
     await update($, session, (was: Session) => ({ ...was, kind: asked, level: c[asked], isAsked: false, calls: 0 }))
     return { text: `Effort is now ${c[asked]} (${asked} work).` }
@@ -629,9 +639,10 @@ export const register: Register = on => {
     const isPlain = !turn.isCommand && !turn.isUltrathink
     let s = await read($, session)
     // The level our own /effort asked for has arrived, though the command has not returned: a turn can start in the
-    // same moment (a task's notice), and four sessions of 21-27 December 2026 took that level for the owner's pick.
-    if (isPlain && own !== s.baseline && isLevel(own) && own === s.shown && s.model === e.model)
-      s = await update($, session, (was: Session) => ({ ...was, baseline: own }))
+    // same moment (a task's notice), and on 2026-12-27 that level was taken for the owner's pick. One the model caps still is:
+    // it cannot be told from a pick, and none of 450 answers was capped.
+    if (isPlain && own !== s.baseline && s.model === e.model && own !== undefined && own === s.asking)
+      s = await update($, session, (was: Session) => ({ ...was, baseline: own, asking: undefined }))
     const isStale = isPlain && (s.baseline !== own || s.model !== e.model)
     if (e.index === 0 && (isStale || s.isProvisional || s.baseline === undefined)) {
       // Same model, another level, and nobody ran a command: the owner used a picker or their phone.
@@ -643,7 +654,7 @@ export const register: Register = on => {
         model: e.model,
         // Each model keeps a level of its own.
         ...(was.model !== e.model ? { shown: undefined, before: undefined } : {}),
-        ...(isPicked ? { fixed: undefined, isOwners: true, shown: undefined, before: undefined } : {}),
+        ...(isPicked ? { fixed: undefined, isOwners: true, shown: undefined, asking: undefined, before: undefined } : {}),
       }))
       if (isPicked) {
         await log($, 'owner', `picked ${own}`, { text: "the level is the owner's" })

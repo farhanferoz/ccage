@@ -4,6 +4,16 @@ All notable changes to ccage. Format follows [Keep a Changelog](https://keepacha
 
 ## [Unreleased]
 
+## [0.42.1] — 2026-12-27
+
+Patch: gaps in 0.42.0's fix to the effort rules.
+
+### Fixed
+
+- **A level you pick is yours also when the plugin's own `/effort` for that level never ran** (the session was stopped, or the command was dropped). It was taken for the plugin's and overwritten at the next switch. A command that never ran is now sent again when the next turn ends.
+- Known: where a model caps the level the plugin asked for, and a turn starts before the answer, the cap still counts as your pick. It has not been seen; `/effort-rules auto` hands the level back.
+- **A refused switch names the level the rules would give**, and no longer names the level of an ultrathink turn as the one you fixed.
+
 ## [0.42.0] — 2026-12-27
 
 Minor: one Claude sign-in for all projects, a third kind of work at low effort, and fixes to when a session is cleared, closed or held at a level.
