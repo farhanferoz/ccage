@@ -514,3 +514,27 @@ test('at the mechanical level a new message, then an analytical call, brings the
   await w.owner('fix medium')
   expect(await beside('Get it ready')).toBe(undefined)
 })
+
+test('routine work runs at low, and a new message or a heavier call asks for more', async ($, on) => {
+  const w = await world($, on)
+  const beside = async (text: string) => ((await w.say(text)) as any).context?.join()
+  await w.step()
+  await w.skill('routine')
+  expect(await w.step()).toBe('low')
+  const asked = await beside('Now mend it')
+  expect(asked).toMatch(/is at low, for routine work.*`analytical`.*`mechanical`/)
+  expect(await w.told('Bash', { command: 'squeue' })).toBe(undefined)
+  expect(await w.told('Edit', { file_path: 'a.py' })).toMatch(/still low, and that call was mechanical.*`mechanical`.*routine work, carry on/)
+  await w.say('go on')
+  expect(await w.told('Skill', { skill: 'writing-style' })).toMatch(/that call was analytical.*`analytical`/)
+  // Edits show nothing at the other levels: they belong to both.
+  for (const kind of ['mechanical', 'analytical']) {
+    await w.skill(kind)
+    await w.say('go on')
+    expect(await w.told('Edit', { file_path: 'a.py' })).toBe(undefined)
+  }
+  await w.owner('routine=medium')
+  await w.skill('routine')
+  expect(await w.step()).toBe('medium')
+  expect(await beside('and this')).not.toMatch(/`mechanical`/)
+})

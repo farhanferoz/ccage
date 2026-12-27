@@ -1,5 +1,5 @@
 export type Level = 'low' | 'medium' | 'high' | 'xhigh' | 'max'
-export type Kind = 'analytical' | 'mechanical'
+export type Kind = 'analytical' | 'mechanical' | 'routine'
 
 export type Session = {
   /** The kind of work the session last declared. */

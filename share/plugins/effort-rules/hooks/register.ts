@@ -7,6 +7,7 @@ type Config = {
   enabled: boolean
   analytical: Level
   mechanical: Level
+  routine: Level
   /** May the session pick a level by its own judgement? */
   discretion: boolean
   /** The highest level that judgement may reach. */
@@ -15,6 +16,8 @@ type Config = {
   mechanicalCalls: readonly string[]
   /** The same for analytical work. */
   analyticalCalls: readonly string[]
+  /** Calls that are mechanical work when the kind in force is routine; at the analytical level they show nothing. */
+  beyondRoutineCalls: readonly string[]
   /** At the analytical level the question comes back after this many calls, whatever they were. */
   askAgainAfter: number
 }
@@ -22,11 +25,12 @@ type Scope = 'session' | 'project' | 'global'
 type Outcome = { text: string; isRefused?: true }
 
 const LEVELS: readonly Level[] = ['low', 'medium', 'high', 'xhigh', 'max']
-const KINDS: readonly Kind[] = ['analytical', 'mechanical']
+const KINDS: readonly Kind[] = ['analytical', 'mechanical', 'routine']
 const DEFAULTS: Config = {
   enabled: true,
   analytical: 'xhigh',
   mechanical: 'medium',
+  routine: 'low',
   discretion: false,
   discretionCeiling: 'xhigh',
   mechanicalCalls: [
@@ -40,6 +44,7 @@ const DEFAULTS: Config = {
     '^EnterPlanMode$',
     String.raw`^Skill (?:\S+:)?(?:brainstorming|systematic-debugging|writing-(?:plans|style)|research-(?:plan|report)|results-note|explainer-page|figure-workflow|programme-plan|methodology-review)$`,
   ],
+  beyondRoutineCalls: ['^(?:Edit|Write|NotebookEdit)$'],
   askAgainAfter: 25,
 }
 const PLUGIN = 'effort-rules'
@@ -58,15 +63,16 @@ const ASKS_NOTHING_FROM_ELSE = 505
 const IS_SET = /^(<local-command-stdout>)?set effort level to (\w+)/i
 
 const USAGE =
-  'status | auto | fix <level> | analytical=<level> mechanical=<level> | discretion on|off | on | off' +
+  'status | auto | fix <level> | analytical=<level> mechanical=<level> routine=<level> | discretion on|off | on | off' +
   ' (add --session, --project or --global to say how far it reaches)'
 
 const SECTION = `# Effort rules
 This session's effort level follows the kind of work, by rules the user set. You switch it yourself: do not ask the user to run /effort. When the kind of work changes, also in the middle of a turn, and before you start it, call the Skill tool with skill \`${SKILL}\` and one of these as args:
 - \`analytical\`: design, planning, debugging, finding a cause, unclear trade-offs, review, interpreting results, writing or explaining for a reader.
-- \`mechanical\`: carrying out a settled spec, commits, moves, renames, formatting, running known commands, status reports. Once a cause is found or a design is settled, building it is mechanical.
+- \`mechanical\`: carrying out a settled spec, editing code or documents, commits, pushes, installs, checkpoints, writing to a shared service. Once a cause is found or a design is settled, building it is mechanical.
+- \`routine\`: very straightforward work, where the steps are known, a mistake shows at once and is easily undone: looking up a value, reading a job's or a repository's state, waiting on something and reporting it, running one known command, moving or renaming files, formatting. If a result is a surprise, or a choice comes up, it is no longer routine. In doubt between this and \`mechanical\`, take \`mechanical\`.
 Make that call alone and wait for its result: anything sent beside it still runs at the old level. Call it at the first piece of work too. Do not call it again while the kind stays the same, nor for a one-line answer. Say the new level in one short line of your reply. A level name as args (\`high\`) is your own choice, and is refused unless the user has permitted that. If a call is refused, carry on at the level in force.
-When the user asks for something about effort in their own words, call the same skill with the request, then their whole sentence copied exactly in double quotes: \`fix <level> "<words>"\` (stay at one level), \`auto "<words>"\` (back to these rules), \`discretion on "<words>"\` or \`discretion off "<words>"\` (you may choose levels yourself, or not), \`analytical=<level> mechanical=<level> "<words>"\` (this project's rules), \`off "<words>"\` or \`on "<words>"\` (this project). Never quote words that do not ask for it.`
+When the user asks for something about effort in their own words, call the same skill with the request, then their whole sentence copied exactly in double quotes: \`fix <level> "<words>"\` (stay at one level), \`auto "<words>"\` (back to these rules), \`discretion on "<words>"\` or \`discretion off "<words>"\` (you may choose levels yourself, or not), \`analytical=<level> mechanical=<level> routine=<level> "<words>"\` (this project's rules; any of the three), \`off "<words>"\` or \`on "<words>"\` (this project). Never quote words that do not ask for it.`
 
 const session = atom({ plugin: 'effort-rules', key: 'session' } as const, {} as Session, {
   shape: 'session-1',
@@ -113,11 +119,11 @@ const signature = (e: any): string => [e.tool, e.tool === 'Bash' ? e.command : e
 /** Keeps the settings a file may hold and drops the rest; a typo falls back to the default. */
 const checked = (raw: any): Partial<Config> => {
   const out: Partial<Config> = {}
-  for (const key of ['analytical', 'mechanical', 'discretionCeiling'] as const)
+  for (const key of [...KINDS, 'discretionCeiling'] as const)
     if (isLevel(raw?.[key])) out[key] = raw[key]
   for (const key of ['enabled', 'discretion'] as const)
     if (typeof raw?.[key] === 'boolean') out[key] = raw[key]
-  for (const key of ['mechanicalCalls', 'analyticalCalls'] as const)
+  for (const key of ['mechanicalCalls', 'analyticalCalls', 'beyondRoutineCalls'] as const)
     if (Array.isArray(raw?.[key])) out[key] = raw[key].filter(isPattern)
   if (Number.isInteger(raw?.askAgainAfter) && raw.askAgainAfter > 0) out.askAgainAfter = raw.askAgainAfter
   return out
@@ -241,6 +247,8 @@ const display = async ($: EngineInterface) => {
   }
 }
 
+const levels = (c: Config): string => `Analytical work: ${c.analytical}. Mechanical work: ${c.mechanical}. Routine work: ${c.routine}`
+
 const status = async ($: EngineInterface): Promise<string> => {
   const c = await config($)
   const s = await read($, session)
@@ -254,7 +262,7 @@ const status = async ($: EngineInterface): Promise<string> => {
         : "the session's starting level; no kind of work declared yet"
   return [
     `Effort rules are ${c.enabled ? 'on' : 'off'}. Now: ${now}.`,
-    `Analytical work: ${c.analytical}. Mechanical work: ${c.mechanical}.`,
+    `${levels(c)}.`,
     `The session's own choice: ${c.discretion ? `permitted, up to ${c.discretionCeiling}` : 'not permitted'}.`,
     `Settings: ${at.project} (this project), over ${at.global} (every project).`,
   ].join('\n')
@@ -326,7 +334,7 @@ const ownerRequest = async ($: EngineInterface, line: string): Promise<Outcome> 
     await save($, reach, change)
     const c = await config($)
     await update($, session, (s: Session) => (s.kind ? { ...s, level: c[s.kind] } : s))
-    return { text: `Analytical work: ${c.analytical}. Mechanical work: ${c.mechanical} (${reach}).${await hidden($, reach, change)}` }
+    return { text: `${levels(c)} (${reach}).${await hidden($, reach, change)}` }
   }
   return usage
 }
@@ -356,7 +364,7 @@ const sessionRequest = async ($: EngineInterface, args: string): Promise<Outcome
   if (isLevel(asked)) {
     if (!c.discretion)
       return {
-        text: 'Choosing a level yourself is not permitted. Use analytical or mechanical.',
+        text: 'Choosing a level yourself is not permitted. Use analytical, mechanical or routine.',
         isRefused: true,
       }
     if (LEVELS.indexOf(asked) > LEVELS.indexOf(c.discretionCeiling))
@@ -365,23 +373,37 @@ const sessionRequest = async ($: EngineInterface, args: string): Promise<Outcome
     return { text: `Effort is now ${asked} (your own choice).` }
   }
   return {
-    text: 'Use analytical or mechanical. Anything else needs the words the user typed, in double quotes.',
+    text: 'Use analytical, mechanical or routine. Anything else needs the words the user typed, in double quotes.',
     isRefused: true,
   }
 }
 
-/** The kind of work in force and the other one, when the session may switch and the switch would change the level. */
-const other = async ($: EngineInterface): Promise<{ level: Level; to: Kind; calls: readonly string[]; askAgainAfter: number } | undefined> => {
+type Next = { level: Level; from: Kind; to: Kind; calls: readonly string[] }
+/**
+ * The kinds the work may have turned into, when the session may switch and the switch would change the level: down one
+ * from analytical, up from the others. Nothing asks for routine: a missed step down from mechanical costs little.
+ */
+const others = async ($: EngineInterface): Promise<{ all: Next[]; askAgainAfter: number }> => {
+  const none = { all: [], askAgainAfter: 0 }
   const s = await read($, session)
-  if (s.fixed || s.isOwners || (s.level && !s.kind)) return
+  if (s.fixed || s.isOwners || (s.level && !s.kind)) return none
   const c = await config($)
   const level = s.level ?? s.baseline
-  if (!c.enabled || !isLevel(level)) return
-  const to = s.kind === 'mechanical' ? 'analytical' : 'mechanical'
-  const change = LEVELS.indexOf(c[to]) - LEVELS.indexOf(level)
-  return (to === 'analytical' ? change > 0 : change < 0) ? { level, to, calls: c[`${to}Calls`], askAgainAfter: c.askAgainAfter } : undefined
+  if (!c.enabled || !isLevel(level)) return none
+  const from = s.kind ?? 'analytical'
+  const isUp = from !== 'analytical'
+  const candidates: Kind[] = from === 'analytical' ? ['mechanical'] : from === 'mechanical' ? ['analytical'] : ['analytical', 'mechanical']
+  const all = candidates
+    .filter(to => (isUp ? LEVELS.indexOf(c[to]) > LEVELS.indexOf(level) : LEVELS.indexOf(c[to]) < LEVELS.indexOf(level)))
+    .map(to => ({
+      level,
+      from,
+      to,
+      calls: to === 'analytical' ? c.analyticalCalls : [...c.mechanicalCalls, ...(from === 'routine' ? c.beyondRoutineCalls : [])],
+    }))
+  return { all, askAgainAfter: c.askAgainAfter }
 }
-const asked = async ($: EngineInterface, about: string, { level, to }: { level: Level; to: Kind }): Promise<string> => {
+const asked = async ($: EngineInterface, about: string, { level, to }: Pick<Next, 'level' | 'to'>): Promise<string> => {
   await update($, session, (was: Session) => ({ ...was, calls: 0 }))
   await log($, 'plugin', about.slice(0, 80), { text: `asked whether the work is ${to} now (${level})` })
   return `call the Skill tool with skill \`${SKILL}\` and args \`${to}\`, alone, before anything else.`
@@ -395,24 +417,25 @@ const asked = async ($: EngineInterface, about: string, { level, to }: { level: 
  * settled script written at xhigh, by commands no pattern names.
  */
 const question = async ($: EngineInterface, e: any): Promise<string | undefined> => {
-  const next = await other($)
-  if (!next) return
+  const { all, askAgainAfter } = await others($)
   const call = signature(e)
-  const isMatch = next.calls.some(pattern => new RegExp(pattern).test(call))
+  const match = all.find(one => one.calls.some(pattern => new RegExp(pattern).test(call)))
+  const next = match ?? all[0]
+  if (!next) return
   let isShown = false
   let isLong = false
   let calls = 0
   // Decided and noted in one step: of two calls that run side by side, one asks.
   await update($, session, (was: Session) => {
     calls = (was.calls ?? 0) + 1
-    isShown = isMatch && !was.isAsked
-    isLong = next.to === 'mechanical' && calls >= next.askAgainAfter
+    isShown = match !== undefined && !was.isAsked
+    isLong = next.from === 'analytical' && calls >= askAgainAfter
     return { ...was, calls: isShown || isLong ? 0 : calls, isAsked: was.isAsked || isShown || isLong }
   })
   if (!isShown && !isLong) return
   const how = await asked($, call, next)
   const why = isShown ? `that call was ${next.to} work` : `${calls} calls have gone by since the kind of work was last considered`
-  return `Effort is still ${next.level}, and ${why}. If what is left to do now is ${next.to} too, ${how} If ${isShown ? 'it was one step inside' : 'it is still'} ${next.to === 'mechanical' ? 'analytical' : 'mechanical'} work, carry on.`
+  return `Effort is still ${next.level}, and ${why}. If what is left to do now is ${next.to} too, ${how} If ${isShown ? 'it was one step inside' : 'it is still'} ${next.from} work, carry on.`
 }
 
 /**
@@ -422,12 +445,18 @@ const question = async ($: EngineInterface, e: any): Promise<string | undefined>
  * ends and its carrying out begins: until 2026-12-24 nothing was asked there, and the work ran on at xhigh.
  */
 const messageQuestion = async ($: EngineInterface, from: string): Promise<string | undefined> => {
-  const next = await other($)
+  const { all } = await others($)
+  const [next] = all
   if (!next) return
   const how = await asked($, `message (${from})`, next)
-  if (next.to === 'mechanical')
+  if (next.from === 'analytical')
     return `Effort is at ${next.level}, for analytical work. If only carrying out what is settled is left, ${how}`
-  return `Effort is at ${next.level}, for mechanical work. If this message needs design, planning, finding a cause, weighing options, review, or writing or explaining for a reader, ${how} If it carries on settled work or needs only a short answer, carry on.`
+  const isAlsoMechanical = next.from === 'routine' && all.some(one => one.to === 'mechanical')
+  const needs = next.to === 'analytical'
+    ? 'needs design, planning, finding a cause, weighing options, review, or writing or explaining for a reader'
+    : 'edits code or documents, commits, installs or writes to a shared service'
+  const or = isAlsoMechanical && next.to === 'analytical' ? ' If it only edits, commits, installs or writes to a shared service, make the same call with `mechanical`.' : ''
+  return `Effort is at ${next.level}, for ${next.from} work. If this message ${needs}, ${how}${or} If it carries on ${next.from === 'routine' ? 'routine' : 'settled'} work or needs only a short answer, carry on.`
 }
 
 export const register: Register = on => {
@@ -444,7 +473,7 @@ export const register: Register = on => {
       await $.command.register({
         name: 'effort-rules',
         description: 'Show or change how the session sets its own effort level',
-        argumentHint: '[status | auto | fix <level> | analytical=<level> | discretion on|off | on | off]',
+        argumentHint: '[status | auto | fix <level> | analytical=<level> | routine=<level> | discretion on|off | on | off]',
       })
       await show($)
     }

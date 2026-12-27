@@ -4,6 +4,10 @@ All notable changes to ccage. Format follows [Keep a Changelog](https://keepacha
 
 ## [Unreleased]
 
+### Added
+
+- **A third kind of work, `routine`, runs at `low`.** With `CCAGE_EFFORT_RULES=1` the session now declares very straightforward work (looking up a value, reading a job's state, one known command, renames) as routine. Such work ran at `medium` with the settled building and the commits. A new message, a file edit, a commit or a planning skill at that level asks for a higher one. `routine=<level>` changes it, as for the other two.
+
 ## [0.41.0] — 2026-12-25
 
 Minor: a session that waits for its jobs stays for a few hours, and you can say how many.

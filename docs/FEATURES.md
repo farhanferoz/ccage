@@ -864,7 +864,7 @@ Create `~/.claude-master/commands/`, `~/.claude-master/agents/`, `~/.claude-mast
 
 ## Effort rules (`CCAGE_EFFORT_RULES=1`)
 
-The session sets its own effort level by the kind of work, under rules you set: analytical work (design, debugging, review) at `xhigh`, mechanical work (a settled spec, commits, renames) at `medium`. It takes effect within the running turn and lasts until the kind of work changes. Effort only: the model is never touched, and the same two levels apply to whichever model runs. Sub-agents keep their own effort settings.
+The session sets its own effort level by the kind of work, under rules you set: analytical work (design, debugging, review) at `xhigh`, mechanical work (a settled spec, code edits, commits) at `medium`, routine work (reading a job's state, renames, one known command: a mistake shows at once and is easily undone) at `low`. It takes effect within the running turn and lasts until the kind of work changes. Effort only: the model is never touched, and the same three levels apply to whichever model runs. Sub-agents keep their own effort settings.
 
 Off by default. `export CCAGE_EFFORT_RULES=1` in your shell rc makes the wrapper load the plugin `install.sh` put in `<prefix>/share/ccage/plugins/effort-rules`. It acts in terminal sessions only: a `claude -p` run, and a session the phone listener itself runs, keep the effort they were started with.
 
@@ -882,7 +882,7 @@ You can also ask in your own words ("stay at low effort", "in this project analy
 
 ### `/effort-rules`
 
-`status` · `auto` · `fix <level>` · `analytical=<level> mechanical=<level>` · `discretion on|off` · `on` · `off`
+`status` · `auto` · `fix <level>` · `analytical=<level> mechanical=<level> routine=<level>` · `discretion on|off` · `on` · `off`
 
 Add `--session`, `--project` or `--global` to say how far it reaches. Left out: levels, `on` and `off` are saved for the project, `discretion` is for the session. `fix` and `auto` are always for the session.
 
@@ -891,12 +891,12 @@ Add `--session`, `--project` or `--global` to say how far it reaches. Left out: 
 `~/.claude/effort-rules.json` for every project; `effort-rules.json` in the project's own config dir (`~/.claude-<project>/`, shared by its slots) over it. Every key is optional, and an unknown value is ignored:
 
 ```json
-{ "enabled": true, "analytical": "xhigh", "mechanical": "medium", "discretion": false, "discretionCeiling": "xhigh" }
+{ "enabled": true, "analytical": "xhigh", "mechanical": "medium", "routine": "low", "discretion": false, "discretionCeiling": "xhigh" }
 ```
 
 ### Limits
 
-- The kind of work is the session's judgement, with a question from the plugin when it may have changed. Each new message, from you or from another session, brings the question with it, before the work begins. At the analytical level it also comes back after every `askAgainAfter` calls (25). A call that shows the other kind of work brings it too, once until your next message or a newly declared kind: `git commit` or `push`, the checkpoint and commit skills or a connector's write at a level above the mechanical one; plan mode or a planning, debugging or writing skill at the mechanical one. `mechanicalCalls` and `analyticalCalls` in a settings file replace those lists: regular expressions matched against `Bash <command>`, `Skill <name>` or the tool's name. Every request, allowed or refused, and every such question, is one line in `logs/effort_rules.log` in the config dir.
+- The kind of work is the session's judgement, with a question from the plugin when it may have changed. Each new message, from you or from another session, brings the question with it, before the work begins. At the analytical level it also comes back after every `askAgainAfter` calls (25). A call that shows the other kind of work brings it too, once until your next message or a newly declared kind: `git commit` or `push`, the checkpoint and commit skills or a connector's write at a level above the mechanical one; plan mode or a planning, debugging or writing skill at the mechanical one; any of these, or a file edit, at the routine one. Nothing asks whether work has become routine. `mechanicalCalls`, `analyticalCalls` and `beyondRoutineCalls` (the file edits) in a settings file replace those lists: regular expressions matched against `Bash <command>`, `Skill <name>` or the tool's name. Every request, allowed or refused, and every such question, is one line in `logs/effort_rules.log` in the config dir.
 - Picking another model keeps the rules in force, even with a level picked beside it: type `/effort` after it to fix one.
 - An `ultrathink` turn is never changed. A skill with an effort of its own keeps it, unless that is also the session's own level: the two cannot be told apart.
 - A level the model lacks, or above a `maxEffortLevel` cap, runs at the highest one allowed.
