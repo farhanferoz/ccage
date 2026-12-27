@@ -4,6 +4,10 @@ All notable changes to ccage. Format follows [Keep a Changelog](https://keepacha
 
 ## [Unreleased]
 
+## [0.42.0] — 2026-12-27
+
+Minor: one Claude sign-in for all projects, a third kind of work at low effort, and fixes to when a session is cleared, closed or held at a level.
+
 ### Added
 
 - **One Claude sign-in for all projects.** Each project signed in on its own, and every sign-in ends after 30 days, so with many projects a phone card died every few days ("environment deleted"). When the folder `~/.config/ccage/signin` exists, all projects use the sign-in in it, and `ccage remote login` renews it for all and brings their cards back. One phone message comes before it ends, through a command you set (`CCAGE_REMOTE_NOTIFY`). Without the folder nothing changes. See `docs/FEATURES.md`, "One sign-in for all projects".
