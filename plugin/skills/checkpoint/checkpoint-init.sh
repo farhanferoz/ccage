@@ -226,10 +226,24 @@ EOF
         audit="$(dirname "$(readlink -f "$0")")/../../scripts/end_of_work_audit.py"
         if [ -f "$audit" ]; then
             python3 "$audit" .
-            if [ $? -eq 1 ] && [ -z "${CHECKPOINT_AUDIT_ACCEPT:-}" ]; then
-                printf 'NOT marked done: fix the FIX lines above, or re-run with CHECKPOINT_AUDIT_ACCEPT="<why they stay>"\n' >&2
-                exit 3
-            fi
+            audited=$?
+            accept="${CHECKPOINT_AUDIT_ACCEPT:-}"
+            case $audited in
+                0)  ;;
+                1)  if [ -z "$accept" ]; then
+                        printf 'NOT marked done: fix the FIX lines above, or re-run with CHECKPOINT_AUDIT_ACCEPT="<why they stay>"\n' >&2
+                        exit 3
+                    fi ;;
+                4)  # No sentence covers these: 27 of them let one branch wait 14 days (2026-12-27).
+                    printf 'NOT marked done: deal with each MERGE line above by itself, then run this again\n' >&2
+                    exit 3 ;;
+                *)  # The check broke. Only a sentence that says so passes, never one written for its findings.
+                    case $accept in
+                        "check failed: "?*) ;;
+                        *)  printf 'NOT marked done: the audit itself failed (exit %s), so nothing is known. Mend what it names and run this again. If that cannot be mended now, look at the branches by hand and re-run with CHECKPOINT_AUDIT_ACCEPT="check failed: <what failed, and what you saw>"\n' "$audited" >&2
+                            exit 3 ;;
+                    esac ;;
+            esac
         fi
         # Then the live-jobs audit (scripts/live_jobs_audit.py): a submission still
         # running here, or a queued/running job no live ccage-watch names, refuses
