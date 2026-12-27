@@ -8,12 +8,18 @@ All notable changes to ccage. Format follows [Keep a Changelog](https://keepacha
 
 - **One Claude sign-in for all projects.** Each project signed in on its own, and every sign-in ends after 30 days, so with many projects a phone card died every few days ("environment deleted"). When the folder `~/.config/ccage/signin` exists, all projects use the sign-in in it, and `ccage remote login` renews it for all and brings their cards back. One phone message comes before it ends, through a command you set (`CCAGE_REMOTE_NOTIFY`). Without the folder nothing changes. See `docs/FEATURES.md`, "One sign-in for all projects".
 - **`ccage remote` says when a closed project has no card because it is signed out**, with the command that mends it.
+- **A third kind of work, `routine`, runs at `low`.** With `CCAGE_EFFORT_RULES=1` the session now declares very straightforward work (looking up a value, reading a job's state, one known command, renames) as routine. Such work ran at `medium` with the settled building and the commits. A new message, a file edit, a commit or a planning skill at that level asks for a higher one. `routine=<level>` changes it, as for the other two.
 
 ### Fixed
 
 - **`ccage-watch` fires on a condition written for bash.** Conditions ran under `sh`, where bash-only syntax fails at every look and counted as "not yet": the watcher stayed armed and silent. They now run under bash where it is installed, and `arm` refuses a condition the shell cannot read.
+- **A clear no longer cuts off a turn you have just begun.** After its request to checkpoint, `ccage-auto` cleared the session at its next look, also when you had written in between: 8 of 19 such messages in a week had their turn interrupted (the next session was still shown them). Your turn now goes on, at the hard limit too, and a new checkpoint is asked for. A session you cleared by hand after its checkpoint is no longer cleared a second time.
+- **A finished session closes at once also when its effort level was set after the last answer.** The `/effort` of the effort rules was taken for a running turn, and the session stayed open for ten minutes.
+- **The independent check's line is asked for once.** When a helper's late message brought a second closing reply, that one was refused for want of a line you had just been shown (117 of 148 refusals), and the check ran again.
+- **Every line of `ccage-autock.log` carries its date**, and the closing line says when a draft in the box was what held it.
+- **The effort rules no longer take their own level for yours.** When a turn started in the same moment as the plugin's own `/effort`, that level counted as picked by you, and the session's next switch was refused: analysis ran at `medium` for an hour. A level you pick in a menu or on the phone is now a line in the log, and a refused switch has the session tell you which level it runs at and how to hand it back.
+- **At the analytical level the effort rules ask only beside a short message of yours**, up to 12 words (`goAheadWords`): a "yes, do it" is where building begins. Beside every message, 19 questions in 20 led to nothing. The question that comes with a call, and after every 25 calls, stays.
 - **An answer typed just after a `/clear` counts as an answer.** "Both approved." as the first words of a new conversation was matched to no question, since the question stood in the one before. The last reply of that conversation is now read.
-- **A third kind of work, `routine`, runs at `low`.** With `CCAGE_EFFORT_RULES=1` the session now declares very straightforward work (looking up a value, reading a job's state, one known command, renames) as routine. Such work ran at `medium` with the settled building and the commits. A new message, a file edit, a commit or a planning skill at that level asks for a higher one. `routine=<level>` changes it, as for the other two.
 
 ## [0.41.0] — 2026-12-25
 

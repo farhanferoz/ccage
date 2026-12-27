@@ -13,6 +13,8 @@ const world = async ($: any, on: any, files: Record<string, string> = {}, isInte
   const sent: (string | undefined)[] = []
   const ran: string[] = []
   let own = 'medium'
+  let returns: Promise<void> | undefined
+  const logged: string[] = []
   mock.env(on, ENV)
   on('command.register', () => ({ value: { command: 'effort-rules' } }))
   on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
@@ -23,7 +25,10 @@ const world = async ($: any, on: any, files: Record<string, string> = {}, isInte
   on('session.cwd', () => ({ value: '/repo' }))
   on('ui.status', () => ({ value: undefined }))
   on('ui.toast', () => ({ value: undefined }))
-  on('process.run', () => ({ value: { exitCode: 0, stdout: '', stderr: '' } }))
+  on('process.run', (_: any, e: any) => {
+    logged.push(String((e.command ?? e.argv ?? e.args)?.at(-1)))
+    return { value: { exitCode: 0, stdout: '', stderr: '' } }
+  })
   on('fs.exists', (_: any, e: any) => ({ value: e.path in files }))
   on('fs.read', (_: any, e: any) => ({ value: files[e.path] }))
   on('fs.write', (_: any, e: any) => {
@@ -32,10 +37,11 @@ const world = async ($: any, on: any, files: Record<string, string> = {}, isInte
   })
   on('prompt.submit', (_: any, e: any) => ({ text: e.text, context: e.context }))
   on('prompt.compose', () => ({ sections: [{ id: 'lean_body', text: 'x', scope: 'shared' }] }))
-  on('command.run', { command: 'effort' }, (_: any, e: any) => {
+  on('command.run', { command: 'effort' }, async (_: any, e: any) => {
     ran.push(e.args)
     if (!e.args.startsWith('terminal ')) {
       own = e.args === 'max' ? cap : e.args
+      await returns
       return { text: `Set effort level to ${own} (saved as your default for new sessions)` }
     }
     // A terminal answers the hook with no text and writes the result into the conversation.
@@ -61,6 +67,10 @@ const world = async ($: any, on: any, files: Record<string, string> = {}, isInte
     files,
     step,
     ran,
+    /** The lines of the log. */
+    logged,
+    /** From here on /effort sets the level but returns only once the promise does. */
+    returnsAfter: (promise?: Promise<void>) => void (returns = promise),
     /** The owner moves the slider or picks on the phone, or a model brings its own level: no command runs. */
     set: (level: string) => void (own = level),
     ours: (args: string) =>
@@ -377,6 +387,33 @@ for (const how of ['low', 'terminal Set effort level to low (this session only)'
     expect(w.ran).toEqual([how])
   })
 
+test("a turn that starts before our own /effort has returned is not the owner's pick", async ($, on) => {
+  // Session ffd2bf73, 2026-12-27: a task's notice started a turn in the same moment, and an hour of analysis ran at medium.
+  const w = await world($, on)
+  await w.step()
+  await w.skill('analytical')
+  await w.end()
+  await w.step()
+  await w.skill('mechanical')
+  let done = () => {}
+  w.returnsAfter(new Promise<void>(resolve => void (done = resolve)))
+  await w.end()
+  expect(w.ran).toEqual(['xhigh', 'medium'])
+  await w.say('a task finished', 'task-notification')
+  expect(await w.step()).toBe('medium')
+  expect((await w.skill('analytical')).deny).toBe(undefined)
+  expect(await w.step('medium', { index: 1 })).toBe('xhigh')
+  done()
+  w.returnsAfter()
+  await w.end()
+  expect(await w.step()).toBe('xhigh')
+  expect(w.logged.join()).not.toMatch(/picked/)
+  // The owner's own pick is still theirs; it is logged, and the refusal has the session say so.
+  expect(await w.step('low')).toBe('low')
+  expect(w.logged.join()).toMatch(/owner\tALLOWED\tpicked low/)
+  expect((await w.skill('analytical')).deny).toMatch(/fixed the effort level \(low\).*your reply.*effort-rules auto/)
+})
+
 test("/clear goes back to the level the session had before the rules' first one", async ($, on) => {
   const w = await world($, on)
   await w.step()
@@ -505,6 +542,8 @@ test('at the mechanical level a new message, then an analytical call, brings the
   await w.skill('analytical')
   // Session 46a5d226, 2026-12-24: the design was approved with this one letter, and was built at xhigh.
   expect(await beside('y')).toMatch(/is at xhigh.*`mechanical`/)
+  expect(await beside('y', 'peer')).toBe(undefined)
+  expect(await beside('I do not follow the second figure, so say again what each of its three lines is')).toBe(undefined)
   expect(await beside('a task finished', 'task-notification')).toBe(undefined)
   expect(await w.told('Skill', { skill: 'writing-style' })).toBe(undefined)
   await w.skill('mechanical')

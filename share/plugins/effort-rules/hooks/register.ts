@@ -20,6 +20,8 @@ type Config = {
   beyondRoutineCalls: readonly string[]
   /** At the analytical level the question comes back after this many calls, whatever they were. */
   askAgainAfter: number
+  /** At the analytical level a message of the owner's of up to this many words brings the question: a "yes, do it". */
+  goAheadWords: number
 }
 type Scope = 'session' | 'project' | 'global'
 type Outcome = { text: string; isRefused?: true }
@@ -46,12 +48,14 @@ const DEFAULTS: Config = {
   ],
   beyondRoutineCalls: ['^(?:Edit|Write|NotebookEdit)$'],
   askAgainAfter: 25,
+  goAheadWords: 12,
 }
 const PLUGIN = 'effort-rules'
 const SKILL = 'effort-rules:set'
 const TYPED_KEPT = 30
 // Who can hand the session new work: the owner, or another session. Notices and scheduled prompts cannot.
-const SENDERS: readonly string[] = ['composer', 'bridge', 'sdk', 'peer', 'peer-send-message']
+const OWNERS: readonly string[] = ['composer', 'bridge', 'sdk']
+const SENDERS: readonly string[] = [...OWNERS, 'peer', 'peer-send-message']
 // Fact (bin/ccage-auto): what the wrapper types itself begins with one of these.
 const IS_WRAPPERS = /^\[(?:auto-checkpoint|keep-warm|supervisor|weekly-limit floor)\]/
 const LEFT_ALONE = 'Left as it is: the level was changed meanwhile.'
@@ -126,6 +130,7 @@ const checked = (raw: any): Partial<Config> => {
   for (const key of ['mechanicalCalls', 'analyticalCalls', 'beyondRoutineCalls'] as const)
     if (Array.isArray(raw?.[key])) out[key] = raw[key].filter(isPattern)
   if (Number.isInteger(raw?.askAgainAfter) && raw.askAgainAfter > 0) out.askAgainAfter = raw.askAgainAfter
+  if (Number.isInteger(raw?.goAheadWords) && raw.goAheadWords >= 0) out.goAheadWords = raw.goAheadWords
   return out
 }
 
@@ -353,8 +358,15 @@ const sessionRequest = async ($: EngineInterface, args: string): Promise<Outcome
   }
   const c = await config($)
   if (!c.enabled) return { text: 'The user switched the effort rules off. Carry on.', isRefused: true }
-  if (s.fixed || s.isOwners)
-    return { text: 'The user fixed the effort level. Carry on at it until they hand it back.', isRefused: true }
+  if (s.fixed || s.isOwners) {
+    const level = s.fixed ?? s.baseline
+    return {
+      text:
+        `The user fixed the effort level${level ? ` (${level})` : ''}. Carry on at it until they hand it back, and say so ` +
+        'in your reply: the level this work runs at, the one the rules would give it, and that /effort-rules auto hands it back.',
+      isRefused: true,
+    }
+  }
 
   const asked = args.trim()
   if (isKind(asked)) {
@@ -442,12 +454,16 @@ const question = async ($: EngineInterface, e: any): Promise<string | undefined>
  * The same beside a new message, at either level. At the mechanical one: 19 of the 23 long mechanical stretches of 20-21 December
  * had one, and most that drifted into design or writing did so there, with no call to show it. It comes before the
  * work, and does not use up the question a call may bring. At the analytical one, a "yes" or "go on" is where a design
- * ends and its carrying out begins: until 2026-12-24 nothing was asked there, and the work ran on at xhigh.
+ * ends and its carrying out begins (2026-12-24: a build ran on at xhigh after a "y"). Only beside the owner's short
+ * messages: asked beside every one, from 24 to 27 December, it was followed by a switch in 8% of those of up to 12
+ * words, 3% of the longer ones and 5% of other sessions' messages, 860 questions for nothing.
  */
-const messageQuestion = async ($: EngineInterface, from: string): Promise<string | undefined> => {
+const messageQuestion = async ($: EngineInterface, from: string, text: string): Promise<string | undefined> => {
   const { all } = await others($)
   const [next] = all
   if (!next) return
+  const isGoAhead = OWNERS.includes(from) && sentences(text).join(' ').split(' ').length <= (await config($)).goAheadWords
+  if (next.from === 'analytical' && !isGoAhead) return
   const how = await asked($, `message (${from})`, next)
   if (next.from === 'analytical')
     return `Effort is at ${next.level}, for analytical work. If only carrying out what is settled is left, ${how}`
@@ -515,14 +531,14 @@ export const register: Register = on => {
     if (isUltrathink) turn = { ...turn, isUltrathink }
     if (isActive) await settle($)
     const kind = e.origin.kind
-    if (isActive && (kind === 'composer' || kind === 'bridge' || kind === 'sdk'))
+    if (isActive && OWNERS.includes(kind))
       await update($, session, (s: Session) => ({
         ...s,
         typed: [...(s.typed ?? []), e.text].slice(-TYPED_KEPT),
         isAsked: false,
       }))
     const isWork = isActive && SENDERS.includes(kind) && !e.command && !isUltrathink && !IS_WRAPPERS.test(e.text)
-    const beside = isWork ? await messageQuestion($, kind).catch(() => undefined) : undefined
+    const beside = isWork ? await messageQuestion($, kind, e.text).catch(() => undefined) : undefined
     return next(beside === undefined ? e : { ...e, context: [...(e.context ?? []), beside] })
   })
 
@@ -612,6 +628,10 @@ export const register: Register = on => {
     // A command or ultrathink may bring a level of its own, which says nothing about the session's.
     const isPlain = !turn.isCommand && !turn.isUltrathink
     let s = await read($, session)
+    // The level our own /effort asked for has arrived, though the command has not returned: a turn can start in the
+    // same moment (a task's notice), and four sessions of 21-27 December 2026 took that level for the owner's pick.
+    if (isPlain && own !== s.baseline && isLevel(own) && own === s.shown && s.model === e.model)
+      s = await update($, session, (was: Session) => ({ ...was, baseline: own }))
     const isStale = isPlain && (s.baseline !== own || s.model !== e.model)
     if (e.index === 0 && (isStale || s.isProvisional || s.baseline === undefined)) {
       // Same model, another level, and nobody ran a command: the owner used a picker or their phone.
@@ -625,7 +645,10 @@ export const register: Register = on => {
         ...(was.model !== e.model ? { shown: undefined, before: undefined } : {}),
         ...(isPicked ? { fixed: undefined, isOwners: true, shown: undefined, before: undefined } : {}),
       }))
-      if (isPicked) await show($)
+      if (isPicked) {
+        await log($, 'owner', `picked ${own}`, { text: "the level is the owner's" })
+        await show($)
+      }
     }
     isMoved = own !== s.baseline
     const level = target(s)
