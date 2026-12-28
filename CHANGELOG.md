@@ -4,6 +4,10 @@ All notable changes to ccage. Format follows [Keep a Changelog](https://keepacha
 
 ## [Unreleased]
 
+### Added
+
+- **A fourth kind of work, `writing`, runs at `high`** (`CCAGE_EFFORT_RULES=1`): notes, figures and explanations of what is already settled, which ran at the analytical `xhigh`. The writing and figure skills now ask for it; all 44 questions that a skill had raised in the logs since 20 December came from those. The rules also say that a choice about what to say or show, inside mechanical work, needs a switch first. Set it with `/effort-rules writing=<level>`.
+
 ### Fixed
 
 - **The PLAN SPREAD line at session start no longer counts test fixtures.** Plan files under a `fixtures/` folder are a test's input; in ccage's own repository they were named as five live plans, and hid the real ones.

@@ -373,7 +373,7 @@ It writes a git-excluded control file (`.ccage-autock.conf`) in the project dir,
 
 ## Effort rules (`CCAGE_EFFORT_RULES=1`)
 
-The session raises and lowers its own effort by the kind of work: analytical at `xhigh`, mechanical at `medium`, routine at `low`, all yours to change per project. Your own `/effort` always wins. See [docs/FEATURES.md](docs/FEATURES.md#effort-rules-ccage_effort_rules1).
+The session raises and lowers its own effort by the kind of work: analytical at `xhigh`, writing at `high`, mechanical at `medium`, routine at `low`, all yours to change per project. Your own `/effort` always wins. See [docs/FEATURES.md](docs/FEATURES.md#effort-rules-ccage_effort_rules1).
 
 ## Phone cards (`ccage remote`)
 
