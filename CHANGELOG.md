@@ -4,8 +4,18 @@ All notable changes to ccage. Format follows [Keep a Changelog](https://keepacha
 
 ## [Unreleased]
 
+## [0.43.0] — 2026-12-29
+
+Minor: analytical work runs at high, a hard piece at xhigh with its reason, and writing is a kind of its own.
+
+### Added
+
+- **Analytical work runs at `high`, and only a hard piece at `xhigh`, with a reason** (`CCAGE_EFFORT_RULES=1`). One level for all analytical work had sessions plan, review and read results at `xhigh`. A session now declares `hard: <reason>` for a piece where a wrong answer is expensive and would not show by itself (a new method, a derivation that later work rests on, a cause still unclear after a real try); without a reason the switch is refused, and the reason goes into the log. After 25 calls it is asked whether the work is only analytical by now. Set the levels with `/effort-rules hard=<level> analytical=<level>`; `analytical=xhigh writing=xhigh` brings the old way back.
+- **A fourth kind of work, `writing`, runs at `high`** (`CCAGE_EFFORT_RULES=1`): notes, figures and explanations of what is already settled, which ran at the analytical `xhigh`. The writing and figure skills now ask for it; all 44 questions that a skill had raised in the logs since 20 December came from those. The rules also say that a choice about what to say or show, inside mechanical work, needs a switch first. Set it with `/effort-rules writing=<level>`.
+
 ### Fixed
 
+- **A session no longer takes the plugin's own `/effort` line for yours.** That line reaches the session looking as if you had typed it. In nine days about 8 of 373 sessions told the owner that they had set the level, and four stayed at it for that reason. The rules now say whose line it is, and that it comes after the switch. On copies of such a conversation the old rules credited the owner in 6 answers of 6, the new ones in none of 6.
 - **The PLAN SPREAD line at session start no longer counts test fixtures.** Plan files under a `fixtures/` folder are a test's input; in ccage's own repository they were named as five live plans, and hid the real ones.
 
 ## [0.42.1] — 2026-12-27

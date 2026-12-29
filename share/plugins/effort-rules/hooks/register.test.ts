@@ -9,7 +9,10 @@ const FACTS = {
 }
 
 /** Stands for the engine: files in memory, `sent` the effort each request went out with, `own` the session's own level. */
-const world = async ($: any, on: any, files: Record<string, string> = {}, isInteractive = true, cap = 'max') => {
+// Analytical work at xhigh, as before 29 December 2026: a level above the others, which most of these tests need.
+const RAISED = { [GLOBAL]: '{"analytical":"xhigh"}' }
+const world = async ($: any, on: any, given: Record<string, string> = {}, isInteractive = true, cap = 'max') => {
+  const files: Record<string, string> = { ...RAISED, ...given }
   const sent: (string | undefined)[] = []
   const ran: string[] = []
   let own = 'medium'
@@ -582,7 +585,7 @@ test('at the mechanical level a new message, then an analytical call, brings the
   expect(await beside('[keep-warm] Automated cache refresh')).toBe(undefined)
   expect(await beside('/cost', 'composer', { command: { name: 'cost', args: '' } })).toBe(undefined)
   expect(await w.told('Bash', { command: 'git commit -m x' })).toBe(undefined)
-  expect(await w.told('Skill', { skill: 'writing-style' })).toMatch(/still medium.*`analytical`/)
+  expect(await w.told('Skill', { skill: 'writing-style' })).toMatch(/still medium, and that call was writing.*`writing`/)
   expect(await w.told('Skill', { skill: 'my-plugin:writing-plans' })).toBe(undefined)
   await w.skill('analytical')
   // Session 46a5d226, 2026-12-24: the design was approved with this one letter, and was built at xhigh.
@@ -590,13 +593,24 @@ test('at the mechanical level a new message, then an analytical call, brings the
   expect(await beside('y', 'peer')).toBe(undefined)
   expect(await beside('I do not follow the second figure, so say again what each of its three lines is')).toBe(undefined)
   expect(await beside('a task finished', 'task-notification')).toBe(undefined)
-  expect(await w.told('Skill', { skill: 'writing-style' })).toBe(undefined)
+  expect(await w.told('Skill', { skill: 'writing-plans' })).toBe(undefined)
   await w.skill('mechanical')
   await w.owner('analytical=medium')
   expect(await beside('Same level for both')).toBe(undefined)
   await w.owner('analytical=xhigh')
   await w.owner('fix medium')
   expect(await beside('Get it ready')).toBe(undefined)
+})
+
+test('writing runs at high: asked for from both sides, and left once only settled work remains', async ($, on) => {
+  const w = await world($, on)
+  await w.skill('analytical')
+  expect(await w.told('Skill', { skill: 'results-note' })).toMatch(/still xhigh, and that call was writing.*`writing`/)
+  await w.skill('writing')
+  expect(await w.step()).toBe('high')
+  expect(await w.told('Skill', { skill: 'systematic-debugging' })).toMatch(/still high, and that call was analytical.*`analytical`/)
+  await w.skill('writing')
+  expect(await w.told('Bash', { command: 'git commit -m x' })).toMatch(/still high, and that call was mechanical.*`mechanical`/)
 })
 
 test('routine work runs at low, and a new message or a heavier call asks for more', async ($, on) => {
@@ -610,7 +624,7 @@ test('routine work runs at low, and a new message or a heavier call asks for mor
   expect(await w.told('Bash', { command: 'squeue' })).toBe(undefined)
   expect(await w.told('Edit', { file_path: 'a.py' })).toMatch(/still low, and that call was mechanical.*`mechanical`.*routine work, carry on/)
   await w.say('go on')
-  expect(await w.told('Skill', { skill: 'writing-style' })).toMatch(/that call was analytical.*`analytical`/)
+  expect(await w.told('Skill', { skill: 'writing-style' })).toMatch(/that call was writing.*`writing`/)
   // Edits show nothing at the other levels: they belong to both.
   for (const kind of ['mechanical', 'analytical']) {
     await w.skill(kind)
@@ -621,4 +635,31 @@ test('routine work runs at low, and a new message or a heavier call asks for mor
   await w.skill('routine')
   expect(await w.step()).toBe('medium')
   expect(await beside('and this')).not.toMatch(/`mechanical`/)
+})
+
+test('hard work runs at xhigh, only with a reason, and analytical work at high', async ($, on) => {
+  const w = await world($, on, { [GLOBAL]: '{}' })
+  await w.step()
+  await w.skill('analytical')
+  expect(await w.step()).toBe('high')
+  for (const bare of ['hard', 'hard:', 'hard: ']) expect((await w.skill(bare)).deny).toMatch(/needs its reason/)
+  expect(await w.step()).toBe('high')
+  expect((await w.skill('hard: the loss of a new model, whose fault no test would show')).deny).toBe(undefined)
+  expect(await w.step()).toBe('xhigh')
+  expect(w.logged.join()).toMatch(/hard: the loss of a new model/)
+  // A planning skill is no reason to leave it, a commit or a go-ahead is.
+  expect(await w.told('Skill', { skill: 'systematic-debugging' })).toBe(undefined)
+  expect(await w.told('Bash', { command: 'git commit -m x' })).toMatch(/still xhigh, and that call was mechanical/)
+  expect(((await w.say('y')) as any).context?.join()).toMatch(/for hard work.*`mechanical`/)
+  await w.owner('analytical=max')
+  await w.skill('hard: the same "loss"')
+  expect(await w.step()).toBe('max')
+})
+
+test('a long stretch of hard work is asked whether it is only analytical by now', async ($, on) => {
+  const w = await world($, on, { [GLOBAL]: '{"askAgainAfter":3}' })
+  await w.step()
+  await w.skill('hard: a proof')
+  expect(await w.told('Bash', { command: 'ls' })).toBe(undefined)
+  expect(await w.told('Bash', { command: 'ls' })).toMatch(/3 calls have gone by.*`analytical`/)
 })
