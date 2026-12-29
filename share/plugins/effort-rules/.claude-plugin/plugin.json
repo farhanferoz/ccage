@@ -1,7 +1,7 @@
 {
   "name": "effort-rules",
   "version": "0.1.0",
-  "description": "The session sets its own effort level by the kind of work, under the owner's rules: one level each for analytical, writing, mechanical and routine work.",
+  "description": "The session sets its own effort level by the kind of work, under the owner's rules: one level each for hard, analytical, writing, mechanical and routine work.",
   "author": { "name": "Farhan Feroz" },
   "homepage": "https://github.com/farhanferoz/ccage",
   "license": "MIT",

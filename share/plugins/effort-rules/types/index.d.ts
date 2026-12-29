@@ -1,5 +1,5 @@
 export type Level = 'low' | 'medium' | 'high' | 'xhigh' | 'max'
-export type Kind = 'analytical' | 'writing' | 'mechanical' | 'routine'
+export type Kind = 'hard' | 'analytical' | 'writing' | 'mechanical' | 'routine'
 
 export type Session = {
   /** The kind of work the session last declared. */
@@ -29,7 +29,7 @@ export type Session = {
   isProvisional?: boolean
   /** A call of the other kind of work was seen and the session was asked about it, since the owner's last message. */
   isAsked?: boolean
-  /** Calls made at the analytical or writing level since the session was last asked, or last declared its work. */
+  /** Calls made at the hard, analytical or writing level since the session was last asked, or last declared its work. */
   calls?: number
   /** What the owner typed lately, for checking a quote. */
   typed?: string[]

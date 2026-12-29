@@ -4,8 +4,13 @@ All notable changes to ccage. Format follows [Keep a Changelog](https://keepacha
 
 ## [Unreleased]
 
+## [0.43.0] — 2026-12-29
+
+Minor: analytical work runs at high, a hard piece at xhigh with its reason, and writing is a kind of its own.
+
 ### Added
 
+- **Analytical work runs at `high`, and only a hard piece at `xhigh`, with a reason** (`CCAGE_EFFORT_RULES=1`). One level for all analytical work had sessions plan, review and read results at `xhigh`. A session now declares `hard: <reason>` for a piece where a wrong answer is expensive and would not show by itself (a new method, a derivation that later work rests on, a cause still unclear after a real try); without a reason the switch is refused, and the reason goes into the log. After 25 calls it is asked whether the work is only analytical by now. Set the levels with `/effort-rules hard=<level> analytical=<level>`; `analytical=xhigh writing=xhigh` brings the old way back.
 - **A fourth kind of work, `writing`, runs at `high`** (`CCAGE_EFFORT_RULES=1`): notes, figures and explanations of what is already settled, which ran at the analytical `xhigh`. The writing and figure skills now ask for it; all 44 questions that a skill had raised in the logs since 20 December came from those. The rules also say that a choice about what to say or show, inside mechanical work, needs a switch first. Set it with `/effort-rules writing=<level>`.
 
 ### Fixed

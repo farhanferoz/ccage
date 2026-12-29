@@ -9,7 +9,10 @@ const FACTS = {
 }
 
 /** Stands for the engine: files in memory, `sent` the effort each request went out with, `own` the session's own level. */
-const world = async ($: any, on: any, files: Record<string, string> = {}, isInteractive = true, cap = 'max') => {
+// Analytical work at xhigh, as before 29 December 2026: a level above the others, which most of these tests need.
+const RAISED = { [GLOBAL]: '{"analytical":"xhigh"}' }
+const world = async ($: any, on: any, given: Record<string, string> = {}, isInteractive = true, cap = 'max') => {
+  const files: Record<string, string> = { ...RAISED, ...given }
   const sent: (string | undefined)[] = []
   const ran: string[] = []
   let own = 'medium'
@@ -632,4 +635,31 @@ test('routine work runs at low, and a new message or a heavier call asks for mor
   await w.skill('routine')
   expect(await w.step()).toBe('medium')
   expect(await beside('and this')).not.toMatch(/`mechanical`/)
+})
+
+test('hard work runs at xhigh, only with a reason, and analytical work at high', async ($, on) => {
+  const w = await world($, on, { [GLOBAL]: '{}' })
+  await w.step()
+  await w.skill('analytical')
+  expect(await w.step()).toBe('high')
+  for (const bare of ['hard', 'hard:', 'hard: ']) expect((await w.skill(bare)).deny).toMatch(/needs its reason/)
+  expect(await w.step()).toBe('high')
+  expect((await w.skill('hard: the loss of a new model, whose fault no test would show')).deny).toBe(undefined)
+  expect(await w.step()).toBe('xhigh')
+  expect(w.logged.join()).toMatch(/hard: the loss of a new model/)
+  // A planning skill is no reason to leave it, a commit or a go-ahead is.
+  expect(await w.told('Skill', { skill: 'systematic-debugging' })).toBe(undefined)
+  expect(await w.told('Bash', { command: 'git commit -m x' })).toMatch(/still xhigh, and that call was mechanical/)
+  expect(((await w.say('y')) as any).context?.join()).toMatch(/for hard work.*`mechanical`/)
+  await w.owner('analytical=max')
+  await w.skill('hard: the same "loss"')
+  expect(await w.step()).toBe('max')
+})
+
+test('a long stretch of hard work is asked whether it is only analytical by now', async ($, on) => {
+  const w = await world($, on, { [GLOBAL]: '{"askAgainAfter":3}' })
+  await w.step()
+  await w.skill('hard: a proof')
+  expect(await w.told('Bash', { command: 'ls' })).toBe(undefined)
+  expect(await w.told('Bash', { command: 'ls' })).toMatch(/3 calls have gone by.*`analytical`/)
 })
