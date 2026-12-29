@@ -10,6 +10,7 @@ All notable changes to ccage. Format follows [Keep a Changelog](https://keepacha
 
 ### Fixed
 
+- **A session no longer takes the plugin's own `/effort` line for yours.** That line reaches the session looking as if you had typed it. In nine days about 8 of 373 sessions told the owner that they had set the level, and four stayed at it for that reason. The rules now say whose line it is, and that it comes after the switch. On copies of such a conversation the old rules credited the owner in 6 answers of 6, the new ones in none of 6.
 - **The PLAN SPREAD line at session start no longer counts test fixtures.** Plan files under a `fixtures/` folder are a test's input; in ccage's own repository they were named as five live plans, and hid the real ones.
 
 ## [0.42.1] — 2026-12-27
